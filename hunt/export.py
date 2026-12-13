@@ -2,16 +2,23 @@
 
     python -m hunt export-site [--out /data/site]
 
+Pages: Results (finds, totals, one row per night), one page per night (every search of that night), Method and
+Testing (calibration runs and validation results).
+
 Meant to be served by a plain web server (e.g. nginx, see deploy/) and exposed to the internet. Deliberately leaves out
 everything that is private or could be misused:
   * sky positions, times and motion directions of UNCONFIRMED candidates (status PASS/UNCHECKED/low/DUP): someone
-    could otherwise report possible discoveries to the MPC first. Shown: images, brightness, speed, checks.
+    could otherwise report possible discoveries to the MPC first. Shown: images, brightness, speed, score.
     Known (catalogued) and already-reported objects are shown in full.
   * review notes, logs, settings, file paths, job queue, archived runs.
-Calibration runs (injected / scrambled) get a summary and the recovery table only.
+
+The "Finds" section comes from $DATA_DIR/finds.json, written by hand: a list of {title, text, status
+(reported|confirmed|candidate|dropped), status_text, image: {run, id}}. Never put positions in it.
+Without the file the section is left out.
 
 Only writes inside --out, and only deletes files inside it if it carries this exporter's marker file.
 """
+import datetime as dt
 import html
 import json
 import shutil
@@ -23,20 +30,52 @@ from astropy.table import Table
 
 RUNS = Path("/data/runs")
 LINKS = Path("/data/links/links.ecsv")
+FINDS = Path("/data/finds.json")
+VALID = Path("/data/validation")
 MARKER = ".asteroid-hunt-site"
 CONFIRMED = ("KNOWN", "REPORTED")
-SHOW = ("PASS", "UNCHECKED", "KNOWN", "REPORTED")
+LEADS = ("PASS", "UNCHECKED")
+
+NOTES = {   # sanity-check code -> (short note, explanation)
+    "many_candidates": ("many false alarms", "Far more unconfirmed detections than usual: mostly noise or artefacts."),
+    "search_limit": ("search capped", "The search kept only its best results, so some faint objects may be missing."),
+    "odd_directions": ("image artefacts", "Many detections move the same way, a sign of streaks or bad pixels."),
+    "background": ("bright sky", "Moonlight or twilight brightened the sky, so the search could not go as faint."),
+    "known_check_failed": ("catalogue offline", "The known-object lookup failed at the time of the search."),
+}
 
 CSS = """
-body{font:14px/1.45 system-ui,sans-serif;margin:0;background:#0f1419;color:#d8dee6}
-main{max-width:1150px;margin:0 auto;padding:18px}
-a{color:#6cb6ff}h1,h2,h3{font-weight:600}h1{font-size:22px}h2{font-size:18px;margin-top:26px}
-table{border-collapse:collapse;width:100%;margin:8px 0}th,td{padding:4px 8px;border-bottom:1px solid #26303b;text-align:left}
-th{color:#9aa7b4;font-weight:500}td.n{text-align:right;font-variant-numeric:tabular-nums}
-.card{background:#151c24;border:1px solid #26303b;border-radius:8px;padding:12px 14px;margin:10px 0}
-.warn{color:#e3b341}.ok{color:#56d364}.mute{color:#8b98a5}.pass{color:#56d364;font-weight:600}
-.badge{display:inline-block;padding:0 7px;border-radius:9px;background:#26303b;font-size:12px}
-nav a{margin-right:14px}img{max-width:100%;border-radius:4px}
+*{box-sizing:border-box}html{background:#fff;color:#111}
+body{margin:0;font:16px/1.6 "Inter","Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.w{max-width:880px;margin:0 auto;padding:56px 28px 80px}a{color:#111}
+header{display:flex;justify-content:space-between;align-items:baseline;gap:20px;flex-wrap:wrap;margin-bottom:64px}
+header b a{text-decoration:none;font-weight:600}header nav a{text-decoration:none;margin-left:22px;font-size:15px}
+header nav a.on{text-decoration:underline;text-underline-offset:4px}
+.intro{font-size:26px;line-height:1.35;letter-spacing:-.01em;max-width:720px;margin:0 0 64px}
+.intro em{font-style:normal;color:#c8102e}
+h1{font-size:30px;font-weight:600;letter-spacing:-.01em;margin:0 0 8px}
+h2{font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:#777;margin:64px 0 20px}
+h3{font-size:18px;font-weight:600;margin:0 0 10px}
+p{margin:0 0 14px}.mute{color:#777}.small{font-size:14px}.red{color:#c8102e}
+.find{display:grid;grid-template-columns:120px 1fr;gap:24px;padding:22px 0;border-top:1px solid #e5e5e5}
+.finds .find:last-child{border-bottom:1px solid #e5e5e5}.find h3{margin-bottom:4px}.find p{margin:0 0 8px;color:#333}
+.st{font-size:14px;color:#777}.dim{opacity:.45}
+img.px{image-rendering:pixelated;display:block;background:#eee}
+.find img.px{width:120px;height:120px}
+.nums{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
+.nums div{font-size:14px;color:#777}.nums b{display:block;font-size:34px;font-weight:500;color:#111;letter-spacing:-.02em;
+ font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums;margin:0 0 12px}
+th{text-align:left;font-weight:500;color:#777;padding:0 10px 8px 0;border-bottom:1px solid #111}
+td{padding:9px 10px 9px 0;border-bottom:1px solid #eee}.r{text-align:right}td.m{color:#999}
+.search{padding:28px 0;border-top:1px solid #e5e5e5}
+.thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:16px 14px;margin:14px 0}
+.thumbs a{text-decoration:none;font-size:12px;color:#777;line-height:1.35}.thumbs img.px{width:100%;aspect-ratio:1;margin-bottom:4px}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 20px;margin:0 0 14px;font-size:15px}dt{color:#777}dd{margin:0}
+footer{margin-top:80px;font-size:13px;color:#999}
+@media(max-width:640px){.w{padding:28px 20px 60px}header{margin-bottom:40px}header nav a{margin:0 16px 0 0}
+ .intro{font-size:21px;margin-bottom:44px}.find{grid-template-columns:72px 1fr;gap:16px}.find img.px{width:72px;height:72px}
+ .nums{grid-template-columns:1fr 1fr}.m{display:none}}
 """
 
 
@@ -52,41 +91,31 @@ def _f(x, d=1):
     return "" if not np.isfinite(x) else f"{x:.{d}f}"
 
 
-def _page(title, body, depth=0):
+def _date(s):
+    try:
+        return dt.date.fromisoformat(str(s)[:10]).strftime("%-d %b %Y")
+    except ValueError:
+        return str(s)
+
+
+def _page(title, body, depth=0, on=""):
     up = "../" * depth
+    nav = "".join(f'<a class="{"on" if k == on else ""}" href="{up}{k}.html">{v}</a>'
+                  for k, v in (("index", "Results"), ("method", "Method"), ("testing", "Testing")))
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>{_e(title)}</title><link rel="stylesheet" href="{up}style.css"></head>
-<body><main><nav><a href="{up}index.html">Runs</a><a href="{up}links.html">Seen on several nights</a><a href="{up}about.html">About</a></nav>
+<body><div class=w><header><b><a href="{up}index.html">Asteroid Hunt</a></b><nav>{nav}</nav></header>
 {body}
-<p class="mute" style="margin-top:30px">Read-only snapshot, generated {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}.
-Positions of unconfirmed candidates are withheld.</p></main></body></html>"""
+<footer>Images: Dark Energy Camera (NOIRLab Astro Data Archive) and Zwicky Transient Facility (IRSA).
+Positions of unconfirmed detections are withheld. Updated {time.strftime('%-d %B %Y', time.gmtime())}.</footer>
+</div></body></html>"""
 
 
-def _table(headers, rows, num=()):
-    h = "".join(f"<th>{_e(x)}</th>" for x in headers)
-    out = []
-    for r in rows:
-        out.append("<tr>" + "".join(f"<td{' class=n' if i in num else ''}>{c}</td>" for i, c in enumerate(r)) + "</tr>")
-    return f"<table><tr>{h}</tr>{''.join(out)}</table>"
-
-
-def _flags_html(flags):
-    if flags is None:
-        return ""
-    if not flags:
-        return '<div class="card"><b>Checks</b><br><span class="ok">nothing unusual</span></div>'
-    items = "".join(f'<div style="margin:4px 0"><span class="{"warn" if f["level"] == "warn" else "mute"}">'
-                    f'{"⚠" if f["level"] == "warn" else "ℹ"} <b>{_e(f["code"].replace("_", " "))}</b></span> {_e(f["msg"])}</div>'
-                    for f in flags)
-    return f'<div class="card"><b>Checks</b>{items}</div>'
-
-
-def _unit(i):
-    if i.get("survey") == "decam":
-        return f"DECam {i.get('night')} · field RA {_f(i.get('ra'))} Dec {_f(i.get('dec'))} · CCD {i.get('ccdnum')} · {i.get('filter')}"
-    if i.get("field") is not None:
-        return f"ZTF field {i.get('field')} / ccd {i.get('ccd')} / q{i.get('qid')} · {i.get('filter')}"
-    return ""
+def _table(headers, rows, right=(), muted=()):
+    cls = lambda i: " ".join(c for c, s in (("r", right), ("m", muted)) if i in s)
+    h = "".join(f'<th class="{cls(i)}">{_e(x)}</th>' for i, x in enumerate(headers))
+    b = "".join("<tr>" + "".join(f'<td class="{cls(i)}">{c}</td>' for i, c in enumerate(r)) + "</tr>" for r in rows)
+    return f"<table><tr>{h}</tr>{b}</table>"
 
 
 def _is_calib(i):
@@ -94,113 +123,58 @@ def _is_calib(i):
     return bool(s.get("inject") or s.get("scramble"))
 
 
-def _run_page(d, i, outdir):
-    calib = _is_calib(i)
-    parts = [f"<h1>{_e(d.name)}</h1>",
-             f'<p>{_e(_unit(i))}{" · <span class=badge>calibration test</span>" if calib else ""}</p>',
-             _flags_html(i.get("flags"))]
-    kv = [("search", {"night": "single night", "tno": "slow (TNO)", "mba": "asteroids"}.get(i.get("mode"), i.get("mode"))),
-          ("speeds searched", f"{_f(i['settings'].get('vmin_arcsec_h'))}–{_f(i['settings'].get('vmax_arcsec_h'))} ″/h"
-           if i.get("settings", {}).get("vmin_arcsec_h") is not None else ""),
-          ("epochs", i.get("epochs")), ("single-image depth", f"{_f(i.get('maglim_median'), 2)} mag"),
-          ("unknown candidates passing", f'<span class="pass">{i.get("n_pass")}</span>' if i.get("n_pass") else i.get("n_pass")),
-          ("known objects found", ", ".join(i.get("known_recovered") or []) or "–"),
-          ("expected known objects missed", ", ".join(i.get("known_missed") or []) or "none")]
-    parts.append('<div class="card">' + "".join(f"<div><span class=mute>{_e(k)}:</span> {v if isinstance(v, str) and v.startswith('<') else _e(v)}</div>"
-                                                for k, v in kv if v not in (None, "")) + "</div>")
-    if calib:
-        inj = d / "injection.ecsv"
-        if inj.exists():
-            t = Table.read(inj)
-            bins = np.arange(np.floor(np.min(t["mag"])), np.max(t["mag"]) + 0.5, 0.5)
-            rows = []
-            for lo, hi in zip(bins[:-1], bins[1:]):
-                m = (t["mag"] >= lo) & (t["mag"] < hi)
-                if m.sum():
-                    rows.append([f"{lo:.1f}–{hi:.1f}", f"{np.mean(t['passed'][m]):.0%}", int(m.sum())])
-            parts.append("<h2>Synthetic objects recovered</h2>" + _table(["magnitude", "found", "n"], rows, num=(1, 2)))
-        return parts
-    cf = d / "candidates.ecsv"
-    if not cf.exists():
-        return parts
-    c = Table.read(cf)
-    st = np.asarray(c["status"]).astype(str)
-    c = c[np.isin(st, SHOW)]
-    st = np.asarray(c["status"]).astype(str)
-    (outdir / "cands").mkdir(parents=True, exist_ok=True)
-    conf_rows, unc_rows = [], []
-    g = lambda r, k: r[k] if k in c.colnames else None
-    for r, s in zip(c, st):
-        cid = int(r["id"])
-        png = d / "cands" / f"{cid:04d}.png"
-        img = ""
-        if png.exists():
-            dst = outdir / "cands" / png.name
-            if not dst.exists() or dst.stat().st_mtime < png.stat().st_mtime or dst.stat().st_size != png.stat().st_size:
-                shutil.copy2(png, dst)
-            img = f'<a href="cands/{png.name}">image</a>'
-        if s in CONFIRMED:
-            name = str(r["known"]) if "known" in c.colnames and str(r["known"]) not in ("", "--") else ""
-            if not name and "mpc_dup_desig" in c.colnames:
-                name = str(r["mpc_dup_desig"])
-            conf_rows.append([cid, _e(s.lower()), _e(name), _f(g(r, "mag"), 2), _f(g(r, "rate_arcsec_h"), 1),
-                              _f(g(r, "ra_mid"), 5), _f(g(r, "dec_mid"), 5), _f(g(r, "mjd_mid"), 4), img])
-        else:
-            unc_rows.append([cid, _f(g(r, "lh"), 1), _f(g(r, "mag"), 2), _f(g(r, "rate_arcsec_h"), 1),
-                             g(r, "nobs") if g(r, "nobs") is not None else "", img])
-    parts.append("<h2>Unconfirmed candidates</h2><p class=mute>Passed all cuts but not in any catalogue and not reported "
-                 "before. Positions are withheld until confirmed. Single-night candidates need a second night.</p>"
-                 + (_table(["#", "score", "mag", "speed ″/h", "epochs", ""], unc_rows, num=(1, 2, 3, 4)) if unc_rows else "<p>none</p>"))
-    parts.append("<h2>Known / already reported objects</h2>"
-                 + (_table(["#", "status", "object", "mag", "speed ″/h", "RA (deg)", "Dec (deg)", "MJD", ""], conf_rows,
-                           num=(3, 4, 5, 6, 7)) if conf_rows else "<p>none</p>"))
-    return parts
+def _night(i):
+    return str(i.get("night") or i.get("settings", {}).get("start") or "")[:10]
 
 
-def _links_page(public_runs):
-    if not LINKS.exists():
-        return "<h1>Seen on several nights</h1><p>No links yet.</p>"
-    t = Table.read(LINKS)
-    if len(t) == 0 or "run" not in t.colnames:
-        return "<h1>Seen on several nights</h1><p>No object has been linked across nights yet.</p>"
-    rows = []
-    for g in sorted(set(t["link"])):
-        m = t[t["link"] == g]
-        known = str(m["known"][0]) if "known" in m.colnames and str(m["known"][0]) not in ("", "--") else ""
-        statuses = set(np.asarray(m["status"]).astype(str))
-        confirmed = bool(known) or bool(statuses & set(CONFIRMED))
-        for r in m:
-            run = str(r["run"])
-            rlink = f'<a href="runs/{_e(run)}/index.html">{_e(run)}</a>' if run in public_runs else _e(run)
-            rows.append([g, _e(known or ("reported" if confirmed else "unconfirmed")), _e(r["night"]), rlink, int(r["id"]),
-                         _f(r["mag"], 2),
-                         _f(np.hypot(r["ra_rate"], r["dec_rate"]), 1),
-                         _f(r["ra"], 5) if confirmed else "withheld", _f(r["dec"], 5) if confirmed else "withheld"])
-    return ("<h1>Seen on several nights</h1><p class=mute>Candidates from different nights that move consistently: "
-            "the same object seen again. This is how single-night candidates get confirmed.</p>"
-            + _table(["link", "object", "night", "run", "#", "mag", "speed ″/h", "RA", "Dec"], rows, num=(4, 5, 6)))
+def _kind(i):
+    v = i.get("settings", {}).get("vmin_arcsec_h")
+    if v is not None:
+        return "asteroids" if float(v) >= 6 else "distant objects"
+    return {"tno": "distant objects", "mba": "asteroids"}.get(i.get("mode"), i.get("mode") or "")
 
 
-ABOUT = """<h1>About</h1>
-<p>A hobby search for faint asteroids and objects beyond Neptune in public archival telescope images (Dark Energy
-Camera in Chile via NOIRLab, and the Zwicky Transient Facility via IRSA).</p>
-<p>Many images of the same patch of sky taken during one night are shifted along thousands of possible
-directions and speeds and added up ("shift-and-stack", using KBMOD on a graphics card). An object too faint to
-see in any single image builds up into a visible dot when the shift matches its motion. Every candidate is then
-checked: shape, brightness consistency, both halves of the night, known objects (SkyBoT, JPL) and observations
-already published at the Minor Planet Center.</p>
-<p>"Checks" are automatic warnings about results that look suspicious. Calibration tests add synthetic objects
-(to measure how faint the search reaches) or scramble the image order (to count false alarms).</p>"""
+_const_cache = {}
 
 
-def export(out="/data/site", log=print):
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
-    if any(out.iterdir()) and not (out / MARKER).exists():
-        raise SystemExit(f"{out} is not empty and was not created by export-site; refusing to write there")
-    (out / MARKER).write_text("written by python -m hunt export-site\n")
-    (out / "style.css").write_text(CSS)
-    rows, public = [], set()
+def _where(i):
+    if i.get("ra") is not None and i.get("dec") is not None:
+        k = (round(float(i["ra"]), 2), round(float(i["dec"]), 2))
+        if k not in _const_cache:
+            from astropy.coordinates import SkyCoord, get_constellation
+            _const_cache[k] = str(get_constellation(SkyCoord(k[0], k[1], unit="deg")))
+        return _const_cache[k]
+    if i.get("field") is not None:
+        return f"ZTF field {i['field']}"
+    return ""
+
+
+def _detector(i):
+    if i.get("survey") == "decam" or i.get("ccdnum") is not None:
+        return f"DECam detector {i.get('ccdnum')}"
+    if i.get("field") is not None:
+        return f"ZTF field {i.get('field')}, CCD {i.get('ccd')}, quadrant {i.get('qid')}"
+    return ""
+
+
+def _stamp(src, dst):
+    """Crop the stacked ('mean') panel out of a candidate mosaic PNG (bottom-left square, see vet.plot_candidate)
+    and save it as a small negative image: dark object on light sky, as astronomers often view faint things."""
+    from PIL import Image, ImageOps
+    if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
+        return True
+    try:
+        im = Image.open(src).convert("L")
+        w, h = im.size
+        n = int(round(25 * w / (12 * 27)))       # 25-px stamps on a 27-px grid, 12 columns
+        ImageOps.autocontrast(ImageOps.invert(im.crop((0, h - n, n, h))), cutoff=1).save(dst)
+        return True
+    except Exception:
+        return False
+
+
+def _load_runs():
+    real, calib = [], []
     for d in sorted(RUNS.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
         rj = d / "run.json"
         if not d.is_dir() or not rj.exists() or (d / "ARCHIVED").exists():
@@ -215,34 +189,281 @@ def export(out="/data/site", log=print):
             from . import sanity
             sanity.update(d, log=lambda *a: None)
             i = json.loads(rj.read_text())
-        cf = d / "candidates.ecsv"
-        if cf.exists() and not _is_calib(i):   # count from the list itself (older run.json could be stale)
-            ct = Table.read(cf)
-            st = np.asarray(ct["status"]).astype(str)
-            i["n_pass"] = int(np.isin(st, ["PASS", "UNCHECKED"]).sum())
-            if "known" in ct.colnames:
-                i["known_recovered"] = sorted({str(k) for k, s_ in zip(ct["known"], st)
+        i["_dir"] = d
+        if _is_calib(i):
+            calib.append(i)
+            continue
+        c = Table.read(d / "candidates.ecsv") if (d / "candidates.ecsv").exists() else None
+        i["_cands"] = c
+        if c is not None:             # count from the list itself (older run.json could be stale)
+            st = np.asarray(c["status"]).astype(str)
+            i["n_pass"] = int(np.isin(st, LEADS).sum())
+            if "known" in c.colnames:
+                i["known_recovered"] = sorted({str(k) for k, s_ in zip(c["known"], st)
                                                if s_ == "KNOWN" and str(k) not in ("", "--", "None")})
-        od = out / "runs" / d.name
-        od.mkdir(parents=True, exist_ok=True)
-        (od / "index.html").write_text(_page(d.name, "\n".join(_run_page(d, i, od)), depth=2))
-        public.add(d.name)
-        w = [f for f in i.get("flags") or [] if f["level"] == "warn"]
-        rows.append([f'<a href="runs/{_e(d.name)}/index.html">{_e(d.name)}</a>' + (" <span class=badge>calibration</span>" if _is_calib(i) else ""),
-                     _e(_unit(i)), i.get("epochs") or "", _f(i.get("maglim_median"), 2),
-                     "–" if _is_calib(i) else (f'<span class="pass">{i["n_pass"]}</span>' if i.get("n_pass") else (i.get("n_pass") or 0)),
-                     _e(", ".join(i.get("known_recovered") or [])),
-                     (f'<span class="warn">⚠ {_e(", ".join(f["code"].replace("_", " ") for f in w))}</span>' if w
-                      else ('<span class="ok">ok</span>' if i.get("flags") is not None else ""))])
-    # remove pages of runs that are gone / archived (only inside our own marked folder)
-    for od in (out / "runs").iterdir() if (out / "runs").exists() else []:
-        if od.is_dir() and od.name not in public:
-            shutil.rmtree(od)
-    body = ("<h1>Asteroid hunt: results</h1><p class=mute>Each row is one search of one detector on one night. "
-            "\"pass\" = unknown candidates that passed every cut (unconfirmed until seen again).</p>"
-            + _table(["run", "data", "epochs", "depth (mag)", "pass", "known objects found", "checks"], rows, num=(2, 3, 4)))
-    (out / "index.html").write_text(_page("Asteroid hunt", body))
-    (out / "links.html").write_text(_page("Seen on several nights", _links_page(public)))
-    (out / "about.html").write_text(_page("About", ABOUT))
-    log(f"export-site: {len(public)} runs -> {out}")
+        real.append(i)
+    # the same night + detector + kind searched more than once (reruns with other settings): keep the newest
+    seen, keep = set(), []
+    for i in real:                    # newest first
+        k = (i.get("survey"), _night(i), i.get("ccdnum") or (i.get("field"), i.get("ccd"), i.get("qid")), _kind(i))
+        if k not in seen:
+            seen.add(k)
+            keep.append(i)
+    return keep, calib
+
+
+def _search_block(i, outdir):
+    """One search (detector + speed range) on a night page. Images go to outdir/img/."""
+    d, c = i["_dir"], i.get("_cands")
+    s = i.get("settings", {})
+    speeds = (f"{_f(s.get('vmin_arcsec_h'), 0)}–{_f(s.get('vmax_arcsec_h'), 0)}″ per hour"
+              if s.get("vmin_arcsec_h") is not None else "")
+    known = i.get("known_recovered") or []
+    missed = i.get("known_missed") or []
+    dl = [("Looking for", _kind(i) + (f", {speeds}" if speeds else "")),
+          ("Images", f"{i.get('epochs')} in filter {i.get('filter')}" if i.get("filter") else i.get("epochs")),
+          ("Depth", f"magnitude {_f(i.get('maglim_median'), 1)} in a single image"),
+          ("Known objects", f"{len(known)} found again" + (f", {len(missed)} expected but missed" if missed else "")),
+          ("Leads", i.get("n_pass", 0))]
+    warn = [f for f in i.get("flags") or [] if f["level"] == "warn"]
+    notes = "".join(f'<p class=small><span class=red>{_e(NOTES[f["code"]][0] if f["code"] in NOTES else f["code"])}.</span> '
+                    f'{_e(NOTES[f["code"]][1] if f["code"] in NOTES else f.get("msg", ""))}</p>' for f in warn)
+    parts = [f'<div class=search><h3>{_e(_detector(i))} · {_e(_kind(i))}</h3>',
+             "<dl>" + "".join(f"<dt>{_e(k)}</dt><dd>{_e(v)}</dd>" for k, v in dl) + "</dl>", notes]
+    if c is None:
+        return "".join(parts) + "</div>"
+    st = np.asarray(c["status"]).astype(str)
+    g = lambda r, k: r[k] if k in c.colnames else None
+    leads = [r for r, s_ in zip(c, st) if s_ in LEADS]
+    conf = [r for r, s_ in zip(c, st) if s_ in CONFIRMED]
+    if conf:
+        rows, seen = [], set()
+        for r in sorted(conf, key=lambda r: -float(g(r, "lh") or 0)):   # one row per object: its strongest track
+            name = str(r["known"]) if "known" in c.colnames and str(r["known"]) not in ("", "--") else ""
+            if not name and "mpc_dup_desig" in c.colnames and str(r["mpc_dup_desig"]) not in ("", "--"):
+                name = str(r["mpc_dup_desig"])
+            if name and name in seen:
+                continue
+            seen.add(name)
+            rows.append([_e(name or "reported earlier"), _f(g(r, "mag"), 1), _f(g(r, "rate_arcsec_h"), 1),
+                         _f(g(r, "ra_mid"), 4), _f(g(r, "dec_mid"), 4), _f(g(r, "mjd_mid"), 4)])
+        parts.append('<p class="small mute" style="margin-top:22px">Known objects found again</p>'
+                     + _table(["Object", "Mag", "″/hour", "RA°", "Dec°", "MJD"], rows,
+                              right=(1, 2, 3, 4, 5), muted=(3, 4, 5)))
+    if leads:
+        (outdir / "img").mkdir(parents=True, exist_ok=True)
+        th = []
+        for r in sorted(leads, key=lambda r: -float(g(r, "lh") or 0)):
+            cid = int(r["id"])
+            png = d / "cands" / f"{cid:04d}.png"
+            cap = f"#{cid} · mag {_f(g(r, 'mag'), 1)}<br>{_f(g(r, 'rate_arcsec_h'), 1)}″/h · score {_f(g(r, 'lh'), 0)}"
+            if png.exists():
+                full = outdir / "img" / f"{d.name}_{cid:04d}.png"
+                small = outdir / "img" / f"{d.name}_{cid:04d}_s.png"
+                if not full.exists() or full.stat().st_mtime < png.stat().st_mtime:
+                    shutil.copy2(png, full)
+                img = f'<img class=px loading=lazy alt="" src="img/{small.name}">' if _stamp(png, small) else ""
+                th.append(f'<a href="img/{full.name}">{img}{cap}</a>')
+            else:
+                th.append(f"<a>{cap}</a>")
+        parts.append('<p class="small mute" style="margin-top:22px">Leads: unconfirmed, positions withheld. Each image '
+                     'is all exposures added up along the detected motion; click one to see every exposure.</p>'
+                     f'<div class=thumbs>{"".join(th)}</div>')
+    return "".join(parts) + "</div>"
+
+
+def _finds_html(out):
+    if not FINDS.exists():
+        return "", []
+    try:
+        finds = json.loads(FINDS.read_text())
+    except ValueError:
+        return "", []
+    (out / "img").mkdir(parents=True, exist_ok=True)
+    rows = []
+    for f in finds:
+        im = "<div></div>"
+        if f.get("image"):
+            run, cid = f["image"]["run"], int(f["image"]["id"])
+            src = RUNS / run / "cands" / f"{cid:04d}.png"
+            dst = out / "img" / f"find_{run}_{cid:04d}.png"
+            if src.exists() and _stamp(src, dst):
+                im = f'<img class=px alt="" src="img/{dst.name}">'
+        st = [_e(x) for x in (f.get("status_text") or "").split(" · ") if x]
+        if f.get("status") in ("reported", "confirmed") and st:
+            st[0] = f"<span class=red>{st[0]}</span>"
+        rows.append(f'<div class="find{" dim" if f.get("status") == "dropped" else ""}">{im}<div>'
+                    f'<h3>{_e(f.get("title"))}</h3><p>{_e(f.get("text"))}</p>'
+                    + (f"<div class=st>{' · '.join(st)}</div>" if st else "") + "</div></div>")
+    return f'<h2>Finds</h2><div class=finds>{"".join(rows)}</div>', finds
+
+
+def _intro(finds):
+    n = lambda s: sum(1 for f in finds if f.get("status") == s)
+    word = lambda k: {1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}.get(k, str(k))
+    pl = lambda k, s: f"{word(k)} {s}{'s' if k > 1 else ''}"
+    bits = []
+    if n("confirmed"):
+        bits.append(f"<em>{pl(n('confirmed'), 'new asteroid')}</em> confirmed")
+    if n("reported"):
+        bits.append(f"<em>{pl(n('reported'), 'new asteroid')}</em> reported")
+    if n("candidate"):
+        bits.append(f"{pl(n('candidate'), 'candidate')} waiting for a second night")
+    so_far = (" So far: " + ", ".join(bits) + ".") if bits else ""
+    return ("<p class=intro>We search old public telescope images for asteroids too faint to see in any single "
+            f"picture.{so_far}</p>")
+
+
+METHOD = """<h1>Method</h1>
+<p>Big survey telescopes photograph the same patch of sky many times a night. An asteroid moves a little between
+pictures. If it is faint, it is lost in the noise of every single picture.</p>
+<p>We shift each picture along a guessed path and add them all up. When the guess matches the real motion, the
+object's light piles up in one spot and a dot appears out of the noise; wrong guesses only add noise. A graphics card
+tries many thousands of guesses (directions and speeds) for every patch of sky. This is called shift-and-stack; we
+use the KBMOD software.</p>
+<p>Two speed ranges are searched separately: slow, for objects far beyond Neptune that barely move in a night, and
+fast, for main-belt asteroids between Mars and Jupiter.</p>
+<h2>Checks</h2>
+<p>Every detection then has to pass: a star-like shape, steady brightness, a signal in both halves of the night, and
+no bad pixels or star trails along its path. What survives is compared with the catalogues of known objects (SkyBoT,
+JPL) and with everything already sent to the Minor Planet Center.</p>
+<p>What is left is a <b>lead</b>: an unconfirmed detection. Most leads are still noise. Only seeing the same object
+again on another night, where its motion predicts, confirms it. New objects are reported to the Minor Planet Center
+by hand, after a visual check.</p>
+<h2>Notes in the tables</h2>
+<dl>{notes}</dl>
+<h2>Why positions are withheld</h2>
+<p>Positions of unconfirmed detections are not published here, so nobody can report them before they are checked.
+Known objects are shown in full.</p>
+<h2>Data</h2>
+<p>Dark Energy Camera images from the NOIRLab Astro Data Archive and Zwicky Transient Facility images from IRSA, both
+public. The code is open source.</p>"""
+
+
+def _testing(calib, real):
+    parts = ["<h1>Testing</h1><p>How we know the search works, and how faint it reaches.</p>"]
+    known = sorted({k for i in real for k in (i.get("known_recovered") or [])})
+    missed = sorted({k for i in real for k in (i.get("known_missed") or [])})
+    parts.append("<h2>Known objects</h2><p>Every search is checked against the catalogues of known asteroids and "
+                 f"moons. So far <b>{len(known)}</b> different known objects were found again"
+                 + (f"; {len(missed)} that the catalogues said should be visible were missed (often too close to "
+                    "the edge or a bright star, or with an uncertain catalogue position)." if missed else ".") + "</p>")
+    inj = VALID / "injection_depth.ecsv"
+    if inj.exists():
+        t = Table.read(inj)
+        rows = [[_date(r["night"]), _e("distant objects" if r["mode"] == "tno" else "asteroids"), int(r["exposures"]),
+                 _f(r["est"], 1), f"<b>{_f(r['m50'], 1)}</b>", f"{float(r['plateau']):.0%}"] for r in t]
+        parts.append("<h2>Fake objects</h2><p>We add a few hundred artificial moving objects of known brightness to "
+                     "the real images and run the search again. The magnitude where half of them are found is the "
+                     "real depth of the search. Stacking reaches about one magnitude fainter than a single image.</p>"
+                     + _table(["Night", "Search", "Images", "Single image", "Search depth (50%)", "Bright ones found"],
+                              rows, right=(2, 3, 4, 5)))
+    scr = [i for i in calib if i.get("settings", {}).get("scramble")]
+    if scr:
+        rows = []
+        for i in sorted(scr, key=_night, reverse=True):
+            c = i["_dir"] / "candidates.ecsv"
+            n = int(np.isin(np.asarray(Table.read(c)["status"]).astype(str), LEADS).sum()) if c.exists() else ""
+            rows.append([_date(_night(i)), _e(_detector(i)), _e(_kind(i)), n])
+        parts.append("<h2>Scrambled time order</h2><p>We shuffle the times of the images, so nothing real can move "
+                     "along a straight path any more, and search again. Every lead that still turns up is a false "
+                     "alarm. This shows how much noise gets through the checks.</p>"
+                     + _table(["Night", "Detector", "Search", "False alarms"], rows, right=(3,)))
+    tno = VALID / "tno_direction.ecsv"
+    if tno.exists():
+        t = Table.read(tno)
+        kind = np.asarray(t["kind"]).astype(str)
+        phys = np.asarray(t["physical"]).astype(bool)
+        rows = [[lab, int((kind == k).sum()), int((phys & (kind == k)).sum())]
+                for k, lab in (("known", "Known distant objects"), ("scrambled", "False alarms (scrambled)"),
+                               ("real", "Unconfirmed leads"))]
+        parts.append("<h2>Direction test for distant objects</h2><p>Seen from Earth, something far beyond Neptune "
+                     "can only drift in a narrow range of directions, set mostly by Earth's own motion around the "
+                     "Sun. A slow lead moving any other way cannot be real.</p>"
+                     + _table(["Group", "Tested", "Possible direction"], [r for r in rows if r[1]], right=(1, 2)))
+    return "".join(parts)
+
+
+def _links_section(finds):
+    if not LINKS.exists():
+        return ""
+    t = Table.read(LINKS)
+    if len(t) == 0 or "run" not in t.colnames:
+        return ""
+    rows = []
+    for g in sorted(set(t["link"])):
+        m = t[t["link"] == g]
+        known = str(m["known"][0]) if "known" in m.colnames and str(m["known"][0]) not in ("", "--") else ""
+        known = ", ".join(x.strip() for x in known.split(","))
+        find = next((f for f in finds if f.get("image") and any(
+            (str(r["run"]), int(r["id"])) == (f["image"]["run"], int(f["image"]["id"])) for r in m)), None)
+        st = set(np.asarray(m["status"]).astype(str))
+        label = (known or (f'{find["title"]} (see Finds)' if find else None)
+                 or ("reported earlier by others" if "REPORTED" in st else "unconfirmed"))
+        nights = ", ".join(_date(x) for x in sorted(set(np.asarray(m["night"]).astype(str))))
+        rows.append([_e(label), nights, len(m)])
+    return ("<h2>Seen on several nights</h2><p class='small mute'>Detections on different nights that move "
+            "consistently, so they are the same object. This is how a lead gets confirmed.</p>"
+            + _table(["Object", "Nights", "Detections"], rows, right=(2,)))
+
+
+def export(out="/data/site", log=print):
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()) and not (out / MARKER).exists():
+        raise SystemExit(f"{out} is not empty and was not created by export-site; refusing to write there")
+    (out / MARKER).write_text("written by python -m hunt export-site\n")
+    (out / "style.css").write_text(CSS)
+    real, calib = _load_runs()
+
+    by = {}
+    for i in real:
+        by.setdefault(_night(i), []).append(i)
+    (out / "nights").mkdir(exist_ok=True)
+    nrows, written = [], set()
+    for n in sorted(by, reverse=True):
+        rs = sorted(by[n], key=lambda i: (str(i.get("ccdnum") or i.get("field")), _kind(i)))
+        where = ", ".join(dict.fromkeys(_where(i) for i in rs))
+        inst = rs[0].get("instrument") or ("DECam" if rs[0].get("survey") == "decam" else "")
+        body = (f"<h1>{_e(_date(n))}</h1><p class=mute>{_e(where)} · {len(rs)} search{'es' if len(rs) > 1 else ''}"
+                f"{' · ' + _e(inst) if inst else ''}</p>" + "".join(_search_block(i, out / "nights") for i in rs))
+        (out / "nights" / f"{n}.html").write_text(_page(_date(n), body, depth=1))
+        written.add(f"{n}.html")
+        notes = sorted({NOTES[f["code"]][0] for i in rs for f in i.get("flags") or []
+                        if f["level"] == "warn" and f["code"] in NOTES})
+        nrows.append([f'<a href="nights/{n}.html">{_e(_date(n))}</a>', _e(where), max(i.get("epochs") or 0 for i in rs),
+                      _f(max(float(i.get("maglim_median") or 0) for i in rs), 1),
+                      len({k for i in rs for k in (i.get("known_recovered") or [])}),
+                      sum(i.get("n_pass") or 0 for i in rs), _e(", ".join(notes))])
+
+    finds_html, finds = _finds_html(out)
+    known = {k for i in real for k in (i.get("known_recovered") or [])}
+    fields = {(_night(i), i.get("ccdnum") or (i.get("field"), i.get("ccd"), i.get("qid"))) for i in real}
+    depth = max((float(i.get("maglim_median") or 0) for i in real), default=0)
+    body = (_intro(finds) + finds_html
+            + "<h2>So far</h2><div class=nums>"
+            + f"<div><b>{len(by)}</b>nights searched</div><div><b>{len(fields)}</b>detector fields</div>"
+            + f"<div><b>{len(known)}</b>known objects found again</div><div><b>{depth:.1f}</b>deepest magnitude</div></div>"
+            + "<h2>Nights</h2>"
+            + _table(["Night", "Constellation", "Images", "Depth", "Known", "Leads", "Notes"], nrows,
+                     right=(2, 3, 4, 5), muted=(6,))
+            + "<p class='small mute'>Depth is the faintest magnitude reached in a single image; stacking goes about "
+              "one magnitude deeper. Leads are unconfirmed detections: most are noise, and only a second night can "
+              "confirm one. Notes are explained on the <a href='method.html'>Method</a> page.</p>"
+            + _links_section(finds))
+    (out / "index.html").write_text(_page("Asteroid Hunt", body, on="index"))
+    notes = "".join(f"<dt>{_e(a)}</dt><dd>{_e(b)}</dd>" for a, b in NOTES.values())
+    (out / "method.html").write_text(_page("Method", METHOD.replace("{notes}", notes), on="method"))
+    (out / "testing.html").write_text(_page("Testing", _testing(calib, real), on="testing"))
+
+    # remove what earlier exports (incl. the old layout) wrote but this one did not; only inside our marked folder
+    keep = {"style.css", MARKER, "index.html", "method.html", "testing.html", "img", "nights"}
+    for p in list(out.iterdir()):
+        if p.name not in keep:
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+    used = written | {"img"}
+    for p in list((out / "nights").iterdir()):
+        if p.name not in used:
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+    log(f"export-site: {len(real)} searches on {len(by)} nights, {len(calib)} calibration runs -> {out}")
     return out

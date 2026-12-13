@@ -99,6 +99,19 @@ settings and archived runs. A user systemd timer (`asteroid-site-sync.timer` -> 
 copies it every 10 min to a network share, only when that share is mounted; a small nginx container behind a
 TLS reverse proxy serves it (templates in `deploy/`). The live dashboard stays on 127.0.0.1.
 
+Pages: Results (finds, totals, one row per night), one page per night (each search with its known objects and
+lead thumbnails), Method and Testing (injection depth, scrambled runs, TNO direction test from
+`$DATA_DIR/validation/`). Reruns of the same night, detector and speed range show only the newest run.
+The "Finds" section is written by hand in `$DATA_DIR/finds.json`; never put positions in it:
+
+```json
+[{"title": "Main-belt asteroid, about 360 m", "text": "Seen on two nights ...",
+  "status": "reported", "status_text": "Reported to the Minor Planet Center · 12 Dec 2026 · awaiting review",
+  "image": {"run": "decam_2019-08-31_348.7_-6.0_c28_mba", "id": 118}}]
+```
+
+`status` is `reported`, `confirmed`, `candidate` or `dropped`. It sets the opening sentence and the colour.
+
 ## Identity checks
 
 (`mpc-check`, automatic after every real search with passing candidates; 2 small queries,

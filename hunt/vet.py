@@ -184,14 +184,14 @@ def _jpl_name(raw):
 def known_from_jpl(stack, cen, corners, tmid):
     """Known objects from JPL's Small-Body Identification API, as a table with SkyBoT's columns (Name, Number,
     Type, RA, DEC, RA_rate, DEC_rate, V, posunc). Same cache and politeness as mpc-check (hunt/mpc.py)."""
-    from astropy.table import Table
+    from astropy.table import QTable
     from .mpc import sb_ident
     dra, dde = cen.spherical_offsets_to(corners)
     hw_ra = float(np.max(np.abs(dra.deg))) + 0.02
     hw_de = float(np.max(np.abs(dde.deg))) + 0.02
     rows, _ = sb_ident(float(cen.ra.deg), float(cen.dec.deg), hw_ra, hw_de, float(tmid), stack.mpc_code)
     names = [_jpl_name(r["name"]) for r in rows]
-    t = Table()
+    t = QTable()          # Quantity columns, like the SkyBoT result
     t["Name"] = [n for n, _ in names]
     t["Number"] = [num if num is not None else 0 for _, num in names]
     t["Type"] = ["?"] * len(rows)

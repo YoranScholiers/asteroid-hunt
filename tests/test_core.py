@@ -97,6 +97,23 @@ class TestVet(unittest.TestCase):
         self.assertEqual(V._jpl_name("(2019 QE112)"), ("2019 QE112", None))
         self.assertEqual(V._jpl_name("136472 Makemake (2005 FY9)"), ("Makemake", 136472))
 
+    def test_jpl_fallback_table_has_quantity_columns(self):
+        """known_completeness/match_known call .to()/.to_value() on RA, DEC, rates: needs Quantity columns."""
+        from unittest import mock
+        import astropy.units as u
+        from astropy.coordinates import SkyCoord
+        rows = [dict(name="433 Eros (A898 PA)", ra=10.0, dec=-1.0, ra_rate=20.0, dec_rate=-5.0, V=21.0,
+                     err_arcsec=0.5)]
+        stack = type("S", (), {"mpc_code": "W84"})()
+        cen = SkyCoord(10.0, -1.0, unit="deg")
+        corners = SkyCoord([9.9, 10.1], [-1.1, -0.9], unit="deg")
+        with mock.patch("hunt.mpc.sb_ident", return_value=(rows, None)):
+            t = V.known_from_jpl(stack, cen, corners, 60000.0)
+        self.assertAlmostEqual(t["RA"].to_value(u.deg)[0], 10.0)
+        self.assertAlmostEqual(t["RA_rate"].to(u.arcsec / u.h).value[0], 20.0)
+        self.assertAlmostEqual(t["posunc"].to(u.arcsec).value[0], 0.5)
+        self.assertEqual(t["Name"][0], "Eros")
+
 
 class TestReproject(unittest.TestCase):
     def test_bilinear_matches_exact_reprojection(self):
