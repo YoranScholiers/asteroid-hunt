@@ -30,6 +30,18 @@ docker compose down               # stop
 JupyterLab runs at http://127.0.0.1:8888 (localhost only). The token is in `.env`,
 or open `http://127.0.0.1:8888/lab?token=$(grep TOKEN .env | cut -d= -f2)`.
 
+## Other GPUs (untested)
+
+Only tested on an RTX 3080 (10 GB). For another NVIDIA card:
+
+- Set the CUDA architecture KBMOD is compiled for: `docker compose build --build-arg CUDA_ARCH=89` (the default 86
+  is RTX 30xx; 75 = RTX 20xx, 89 = RTX 40xx, 80 = A100). Check yours with
+  `nvidia-smi --query-gpu=compute_cap --format=csv` (8.6 -> 86).
+- RTX 50xx (architecture 120) needs a newer CUDA base image than the 12.6 in the `Dockerfile` (12.8 or later).
+- With less than 10 GB of VRAM, lower the search sizes (`--n-refine`, fewer exposures per stack); with more, it
+  just works.
+- AMD and Apple GPUs are not supported: KBMOD needs CUDA.
+
 ## Dashboard (web UI)
 
 ```bash
