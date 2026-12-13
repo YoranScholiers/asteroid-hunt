@@ -29,4 +29,8 @@ MPC codes used (checked against the MPC's list of valid ADES values): `astCat` G
 5. **Archival data:** measurements from public archives (e.g. DECam, code W84) need approval from the MPC's
    Singletons and Archival Observations Committee (SARC). Contact the SARC member listed for that archive *before*
    submitting: https://docs.minorplanetcenter.net/mpc-ops-docs/data-and-services/sarc/
-6. Submit with the MPC's test form first (submit_psv_test), then the real one (submit_psv).
+6. Validate with the official IAU tools (in the image): `psvtoxml.py draft.psv draft.xml && valsubmit.py draft.xml`
+   should print "submit is OK".
+7. Submit with the MPC's test form first (submit_psv_test), then the real one (submit_psv).
+8. Follow the observations with WAMO (MPC "Where Are My Observations", web form or
+   `https://data.minorplanetcenter.net/api/wamo` with the observation IDs).

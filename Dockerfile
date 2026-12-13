@@ -5,7 +5,7 @@ ARG JPL_EPH_REF=a73f25e54d02b99b1c0d9a9d6c61acfbb2fa3a26
 ARG LUNAR_REF=110ab53d46e3e5f1952318360e7bb01cb4884674
 ARG SAT_CODE_REF=2814ea074e814d0f69b4ec1aab03425ea7a6d342
 ARG FIND_ORB_REF=dc55f7c78add4acfa308db1a94269d4759eee12c
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential git ca-certificates libncurses-dev zlib1g-dev \
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential git ca-certificates curl libncurses-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 RUN for r in jpl_eph:${JPL_EPH_REF} lunar:${LUNAR_REF} sat_code:${SAT_CODE_REF} find_orb:${FIND_ORB_REF}; do \
@@ -18,6 +18,13 @@ RUN cd jpl_eph && make PREFIX=$P libjpl.a && make PREFIX=$P install
 RUN cd lunar && make PREFIX=$P integrat
 RUN cd sat_code && make PREFIX=$P && make PREFIX=$P install
 RUN cd find_orb && make PREFIX=$P && make PREFIX=$P install
+# JPL DE440 planetary ephemeris (1550-2650, ~100 MB, downloaded once at build time) so Find_Orb doesn't fall
+# back to its built-in approximations
+RUN mkdir -p $P/de440 && curl -fsSL -A "asteroid-hunt/0.1 (python-requests)" \
+        -o $P/de440/linux_p1550p2650.440 https://ssd.jpl.nasa.gov/ftp/eph/planets/Linux/de440/linux_p1550p2650.440 \
+    && test "$(stat -c %s $P/de440/linux_p1550p2650.440)" = 102272352 \
+    && sed -i "s#^LINUX_JPL_FILENAME=.*#LINUX_JPL_FILENAME=$P/de440/linux_p1550p2650.440#" $P/share/findorb/data/environ.def \
+    && grep -q "^LINUX_JPL_FILENAME=$P/de440/" $P/share/findorb/data/environ.def
 
 # KBMOD (GPU shift-and-stack) + astro tooling + JupyterLab
 # CUDA 12.6 devel image: provides nvcc for building KBMOD's kernels.
@@ -51,6 +58,9 @@ RUN git clone https://github.com/dirac-institute/kbmod.git /opt/kbmod \
 
 # Astro + notebook tooling
 RUN pip install astropy astroquery sep jupyterlab
+
+# Official IAU ADES tools (valsubmit etc.): check PSV/XML files against the MPC's schema before submitting
+RUN pip install iau-ades
 
 # Find_Orb from the build stage above (`fo` copies its data files to ~/.find_orb on first use)
 COPY --from=findorb /opt/findorb /opt/findorb
