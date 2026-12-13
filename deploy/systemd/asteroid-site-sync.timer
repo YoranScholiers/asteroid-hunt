@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy the asteroid-hunt read-only site to the web server every 10 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,122 @@
+# DECam (NOIRLab Astro Data Archive)
+
+Public DECam images (4 m Blanco telescope, CTIO, MPC station W84) from the NOIRLab Astro Data Archive. Many programs
+(DEEP and others) took 100+ exposures of one field in a single night: about 4 magnitudes deeper than ZTF, in one night.
+
+## How it works
+
+Everything is one CCD of one night (one *unit*):
+1. `find_exposures`: one cached metadata query per night (and proposal). Images still under the proprietary period
+   (release date in the future) are never requested.
+2. `fetch`: one CCD per exposure (`retrieve/<md5>/?hdus=0,<ccd>`, ~5 MB) plus the mask file. Polite by design:
+   at most 2 connections, ≥ 1 s between requests, backoff 20/40/80/160 s on errors, and a stop (`ArchiveDown`,
+   batch exit code 3) after 5 failures in a row. Everything is cached under `/data/decam/cache`; re-runs and
+   revets download nothing. The archive is slow (~10–25 s per CCD request on their side), so downloads are the
+   bottleneck: ~15 min for a 115-exposure CCD.
+3. `load_sequence`: sky-subtract, scale to ZP 26, reproject onto one CCD grid; the night's median is the template.
+   Stars and galaxies found in the median are masked (15–20% of a CCD). CP mask value 7 ("transient") is kept:
+   it flags exactly the moving objects. Each difference epoch then gets a smooth 64-px background fit
+   (`BKG_MESH`); the log reports the residuals on 64-px scales before/after (1 = pure noise).
+   - **Exposures without MAGZERO** (the CP calibration failed, e.g. in cloud; half of some 2013 nights) are not
+     dropped: they are registered to a template of the calibrated exposures with an affine star fit (their WCS
+     is not star-fitted either: SCAMPNUM missing) and put on the flux scale with the stars (aperture ratios).
+     Dropped only if the fit is worse than 0.3 px or the zero point is > 1.5 mag below the median.
+     Tested by distorting calibrated DEEP frames: 14.6 px shift + rotation corrected to < 0.07 px, zero points
+     to 0.04 mag rms.
+4. Search in single-night mode (velocity annulus in ″/h), vetting as for ZTF plus two DECam-specific rules:
+   - **mask rule**: tracks that pass near masks in > 25% of epochs must also show the source at S/N ≥ 5 in ≥ 5
+     epochs away from masks (DECam masks so much that a fixed limit rejected real objects);
+   - **aliases**: a weaker track that runs within 6 px of a much stronger one in ≥ 25% of epochs is marked `DUP`.
+
+## Commands
+
+```bash
+python -m hunt decam-plan                                   # plan from the cached sequence list (no archive request)
+python -m hunt decam-batch /data/plans/decam_n30_b15.ecsv --top 1 --ccds 28     # resumable, like batch
+python -m hunt decam-run --night 2022-08-23 --ra 357.5 --dec -2.7 --proposal 2019A-0337 --ccd 28   # one unit
+python -m hunt link                                         # link candidates across nights
+python -m hunt decam-recover <run> --nights 2022-08-21 2022-08-22   # forced search on other nights
+python -m hunt ades <run> --ids 4 [--horizons <id>]         # DECam: 3 positions per night (--segments)
+python -m hunt mpc-check <run> [<run> ...]                  # JPL catalogue + MPC published observations
+```
+
+`decam-batch` runs `tno` (1–6″/h, all exposures grouped to ≤ 40 epochs, ~30 s GPU per CCD) and `mba` (6–60″/h,
+40 exposures without grouping to avoid trailing, ~2 min per CCD with the 4×4 binned coarse search) per unit; the next unit downloads while the
+current one is on the GPU. A full DECam field (59 working CCDs) is ~36 GB and ~15 h of downloads per night: start
+with a few CCDs (`--ccds 25-36`), and tell NOIRLab before large campaigns.
+
+## Calibration
+
+Field: DEEP, 2022-08-23, RA 357.5 Dec −2.7, VR, 115 × 120 s, seeing 1.2″.
+
+| | asteroids (CCD 28, 40 exposures, 10–60″/h) | TNOs (1–6″/h, 115 exposures → 40 epochs) |
+|---|---|---|
+| known objects recovered | 3/3 expected (+ 2022 QD95, partly on the CCD) | 3/3: 2019 QE112 (V 23.8), QY110 (24.9), QV110 (25.5) |
+| 50% injection completeness | ~26.1 mag (94–100% to 25.5, 83% at 25.5–26.0) with 4×4 coarse binning; ~25.9 with 2×2 | ~26.6 mag (90–100% to 26.5); ~26.2 before the refine limit became adaptive |
+| false positives (scrambled order) | 0 (both binnings, with and without the background fit) | 0, 0, 0 (3 seeds); 0 with the background fit |
+| time per CCD (stack + search) | ~28 s + ~100 s with 4×4 (was 65 s + 1700 s) | ~65 s + ~30 s (was 170 s + 25 s) |
+
+## Search limits
+
+The coarse search keeps up to 2 M results (paged, sorted by likelihood) and refines up to
+10 × `--n-refine` (30,000) distinct tracks. A run that still hits a limit logs a `WARNING` and records it in
+`run.json` (`search_caps`): in such a field faint objects can be lost. Seen in a cloudy DECaLS night with
+Neptune on the CCD (2013-08-06, RA 336.4, CCD 28): there the old fixed limits (400k / 3000) were full, and 8 of 9
+"passing" TNO candidates were background residuals that vanished with the background fit (the scrambled
+test cannot catch those: it destroys motion, not structure in the images).
+
+## Notes
+
+4×4 vs 2×2 on the real CCD 28 asteroid run (`decam_c28_mba_bin4` vs `…_c28_mba`): the same 18 unknown/reported
+tracks and 3/3 known objects with identical lh (refinement is at native resolution either way). 2×2 was slightly
+*less* complete in the injection test because bright fakes filled its 400k coarse-result cap.
+
+Astrometry: `ades … --ids 1 --horizons "2007 TO274"` gives O−C −0.055″ (RA·cosDec) and +0.006″ (Dec), scatter
+0.01″, over 3 segment positions at S/N 96–124. Recovery on another night: 2019 QE112 found on 2022-08-21 with
+3 exposures at S/N 15.0 (expected 16.4, flux ratio 1.00, 3.4″ from the linear prediction over 2.1 days).
+
+Magnitudes are on the pipeline scale, ~0.3 mag fainter than catalogue V. Scrambling cannot imitate slow, smooth
+artefacts (e.g. residuals that drift with refraction during the night), so for TNO speeds it is a lower bound:
+faint single-night TNO candidates need `decam-recover` on another night or a cross-night `link`.
+
+## Sanity flags
+
+(`hunt/sanity.py`, automatic after every search and identity check; `flags [runs]` recomputes,
+also for old runs). Plain-language warnings in `run.json["flags"]`, shown on the dashboard (run list column
+"checks", "Checks" box on the run page): search limit reached, unclean background (> 3x noise on 64 px), many
+exposures unusable, few epochs, expected known objects missed, more unknown candidates than expected per CCD /
+quadrant (heuristic: DECam > 5 at TNO speeds, > 40 at asteroid speeds; ZTF > 3 / > 15), candidates moving in
+directions unlike the known asteroids in the field, pile-up at the edge of the speed range, identity check
+missing or failed. Flags never change candidates; they say where to look before trusting a run.
+`decam-batch` also runs `link` over all DECam runs at the end (`--no-link` to skip).
+
+## Public read-only site
+
+(`python -m hunt export-site`, automatic at the end of every `decam-batch`): plain HTML +
+candidate images in `/data/site` (host: `$DATA_DIR/site`), no scripts or server code. Leaves out the
+positions/times/directions of unconfirmed candidates (so nobody can report them first), review notes, logs,
+settings and archived runs. A user systemd timer (`asteroid-site-sync.timer` -> `scripts/sync_site.sh`)
+copies it every 10 min to a network share, only when that share is mounted; a small nginx container behind a
+TLS reverse proxy serves it (templates in `deploy/`). The live dashboard stays on 127.0.0.1.
+
+## Identity checks
+
+(`mpc-check`, automatic after every real search with passing candidates; 2 small queries,
+nothing is submitted, no personal data sent):
+- **JPL Small-Body Identification API** (`sb_ident`, two-pass = numerically integrated positions) lists every
+  catalogued object (JPL SBDB, i.e. the MPC's numbered and unnumbered orbits, updated daily) in the field at the
+  run's mid time from the run's station. A candidate within 15″ with matching motion becomes `KNOWN`; 15–60″ is
+  shown as "possible" without changing the status. MPChecker itself has no API (its form refuses scripts); this
+  is the scriptable equivalent and catches objects SkyBoT misses (e.g. 2022 QM186 in the test field).
+- **MPC Check Near-Duplicates API** (`/api/cnd`): every epoch position as an obs80 record against all published
+  MPC observations (≤ 60 s, ≤ 5″). A match means someone already reported detections from the same exposures
+  (often the survey team, under their own tracklet IDs): status `REPORTED`.
+- In the test field this turned 4 of the 18 "unknown" asteroid candidates into 1 catalogued object + 3 already
+  reported; 14 remain unknown to both services. Known objects matched at 0.1–5″.
+
+## Recovery on other nights
+
+(`decam-recover`): stacks the other night's exposures (even 2–6 are enough) along each candidate's
+predicted path, differenced against the discovery night's median, over a box that allows for rate errors and
+curvature. Verdicts compare the peak with the same statistic at 200 random places on the CCD ("control 99%").
+

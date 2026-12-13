@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>asteroid-hunt</title>
+<style>
+:root{--bg:#0f1319;--panel:#171c24;--panel2:#1e2530;--line:#2a3340;--txt:#dfe6ee;--mute:#8b98a8;--acc:#5aa9ff;
+--ok:#3fbf7f;--warn:#e7b53c;--bad:#ef5f5f;--pass:#b58cff}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt)}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+header{display:flex;align-items:center;gap:18px;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header h1{font-size:16px;margin:0 10px 0 0;letter-spacing:.3px}
+nav a{padding:6px 12px;border-radius:6px;color:var(--mute)}nav a.on{background:var(--panel2);color:var(--txt)}
+main{padding:18px 20px;max-width:1500px;margin:0 auto}
+h2{font-size:18px;margin:4px 0 14px}h3{font-size:15px;margin:22px 0 8px;color:#c9d4e0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.card .k{color:var(--mute);font-size:12px;text-transform:uppercase;letter-spacing:.5px}
+.card .v{font-size:20px;margin:4px 0}
+.mute{color:var(--mute)}.small{font-size:12px}
+table{border-collapse:collapse;width:100%;background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+th,td{padding:6px 9px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{background:var(--panel2);font-weight:600;color:#c3cdd8;cursor:default;position:sticky;top:0}
+tr.click{cursor:pointer}tr.click:hover{background:#1b2230}tr.sel{background:#202a3a}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+.badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:#2a3340;color:var(--txt)}
+.b-ok,.b-done,.b-KNOWN{background:#1f4632;color:#9ff0c3}.b-running,.b-queued{background:#1d3a5e;color:#a9d1ff}
+.b-failed,.b-bad,.b-interrupted{background:#5a2323;color:#ffb3b3}.b-PASS{background:#3c2a63;color:#dcc8ff}.b-DUP{background:#333;color:#999}.b-REPORTED{background:#23405a;color:#bfe0ff}
+.b-UNCHECKED{background:#5a4a1a;color:#ffe39a}.b-low,.b-cancelled{background:#2a3038;color:#9aa6b4}
+.b-warn,.b-incomplete,.b-stopped{background:#5a4a1a;color:#ffe39a}.b-calibration{background:#253041;color:#9fb4cc}
+button,.btn{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer;font:inherit}
+button:hover{border-color:var(--acc)}button.primary{background:#1f4d86;border-color:#2f6bb5}button.danger{background:#5a2323;border-color:#7a3333}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,select,textarea{background:#0c1016;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit}
+input[type=number]{width:90px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.log{background:#090c10;border:1px solid var(--line);border-radius:8px;padding:10px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;
+white-space:pre-wrap;word-break:break-all;max-height:520px;overflow:auto;margin:0}
+.chips button{border-radius:14px;padding:3px 12px}.chips button.on{background:#1f4d86;border-color:#2f6bb5}
+.cand{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:14px;background:#121821;padding:12px;border-bottom:1px solid var(--line)}
+.cand img{max-width:100%;border-radius:6px;background:#000;image-rendering:pixelated}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:13px}.kv div:nth-child(odd){color:var(--mute)}
+.form{display:grid;grid-template-columns:150px minmax(0,420px);gap:8px 12px;align-items:center}
+.cmd{font:12px ui-monospace,monospace;background:#090c10;border:1px solid var(--line);padding:8px;border-radius:6px;word-break:break-all}
+.err{color:var(--bad)}.okc{color:var(--ok)}.warnc{color:var(--warn)}
+.bar{height:6px;background:#2a3340;border-radius:3px;overflow:hidden;margin-top:6px}.bar>div{height:100%;background:var(--acc)}
+.scroll{max-height:560px;overflow:auto;border-radius:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>☄ asteroid-hunt</h1>
+  <nav id="nav">
+    <a href="#/overview">Overview</a><a href="#/runs">Runs</a><a href="#/jobs">Jobs</a>
+    <a href="#/plans">Plans</a><a href="#/links">Links</a><a href="#/sky">Sky</a><a href="#/help">Help</a>
+  </nav>
+  <label class="mute small" style="margin-left:auto" title="Pause the automatic page refresh"><input type="checkbox" id="autoref"> auto-refresh</label>
+  <span id="clock" class="mute small" style="margin-left:12px"></span>
+</header>
+<main id="app">Loading…</main>
+<script>
+"use strict";
+// ---------------------------------------------------------------- utilities
+const $ = (s, el=document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = (v, d=1) => v == null || v === "" ? "–" : (typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(d)) : esc(v));
+const badge = s => `<span class="badge b-${esc(String(s).split(" ")[0])}">${esc(s)}</span>`;
+const when = t => { if (!t) return "–"; const d = new Date(t * 1000);
+  return d.toLocaleString(undefined, {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"}); };
+const ago = t => { if (!t) return "–"; const s = Date.now()/1000 - t;
+  return s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s/60)} min ago` : s < 172800 ? `${Math.round(s/3600)} h ago` : new Date(t*1000).toLocaleString(); };
+const dur = s => s == null ? "–" : s < 120 ? `${Math.round(s)} s` : s < 7200 ? `${Math.round(s/60)} min` : `${(s/3600).toFixed(1)} h`;
+const gb = b => b == null ? "–" : (b/1e9).toFixed(b > 1e11 ? 0 : 1) + " GB";
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} :
+    {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  if (r.status === 401) { location.href = "/"; throw new Error("not logged in"); }
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+let timers = [];
+// Auto-refresh that stays out of the way: skipped while the tab is hidden, while typing in a field, while
+// text is selected, or when paused (header toggle). Scroll position is kept; unchanged HTML is not re-rendered.
+const autoOn = () => localStorage.getItem("autorefresh") !== "off";
+function userBusy() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== "checkbox") return true;
+  const sel = window.getSelection && window.getSelection();
+  return !!(sel && String(sel).length);
+}
+const every = (ms, fn) => { timers.push(setInterval(async () => {
+  if (document.hidden || !autoOn() || userBusy()) return;
+  const x = window.scrollX, y = window.scrollY, app = $("#app");
+  app.style.minHeight = app.offsetHeight + "px";      // no collapse while re-rendering -> no scroll jump
+  try { await fn(); } finally { window.scrollTo(x, y); app.style.minHeight = ""; }
+}, ms)); };
+// replace an element's HTML only when it actually changed (keeps focus, hover, open panels)
+function setHTML(el, html) { if (!el || el._html === html) return false; el.innerHTML = html; el._html = html; return true; }
+const clearTimers = () => { timers.forEach(clearInterval); timers = []; logViewers = []; };
+function table(rows, cols, opts={}) {
+  if (!rows.length) return `<p class="mute">${opts.empty || "Nothing yet."}</p>`;
+  const head = cols.map(c => `<th class="${c.num?"num":""}">${esc(c.t)}</th>`).join("");
+  const body = rows.map((r, i) => `<tr class="${opts.click?"click":""}" data-i="${i}">` +
+    cols.map(c => `<td class="${c.num?"num":""}">${c.f ? c.f(r) : fmt(r[c.k], c.d ?? 1)}</td>`).join("") + "</tr>").join("");
+  return `<div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+function bindRows(el, rows, fn) { el.querySelectorAll("tr.click").forEach(tr => tr.onclick = () => fn(rows[+tr.dataset.i], tr)); }
+
+// live log viewer: polls the file and appends new text
+let logViewers = [];
+function logViewer(el, path, live=true) {
+  const v = {el, path, offset:-1, busy:false};
+  async function poll() {
+    if (v.busy) return; v.busy = true;
+    try {
+      const r = await api(`/api/log?path=${encodeURIComponent(path)}&offset=${v.offset}`);
+      if (!r.exists) { el.textContent = "(no log yet)"; }
+      else if (r.text) {
+        const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+        if (v.offset < 0) el.textContent = r.text; else el.textContent += r.text;
+        if (atBottom || v.offset < 0) el.scrollTop = el.scrollHeight;
+      }
+      v.offset = r.offset;
+    } catch(e) { el.textContent += `\n[${e.message}]`; }
+    v.busy = false;
+  }
+  poll(); if (live) every(2500, poll);
+}
+
+// ---------------------------------------------------------------- pages
+const pages = {};
+
+// Sanity checks are information, not to-dos. Three kinds:
+//  caution: the data is harder than usual, so trust single-night candidates of this run less
+//  auto:    a check could not run (service down); the pipeline/autopilot retries it by itself
+//  look:    something unexplained that Claude/the maintainer should look into (not the user)
+const FLAG_KIND = {background:"caution", many_candidates:"caution", odd_directions:"caution", weak_candidates:"caution",
+  rate_edge:"caution", search_limit:"caution", exposures_dropped:"caution", few_epochs:"caution",
+  identity_check_incomplete:"auto", not_identity_checked:"auto", known_check_failed:"auto", exposures_rescued:"auto",
+  incomplete:"auto", known_missed:"look"};
+const KIND_TXT = {caution:"caution: trust single-night candidates here less", auto:"being handled automatically",
+  look:"for Claude to look into"};
+const flagKind = f => f.reviewed ? "reviewed" : (FLAG_KIND[f.code] || (f.level === "warn" ? "caution" : "auto"));
+KIND_TXT.reviewed = "looked into (explained)";
+const checksCell = r => {
+  const fl = r.flags || []; if (!fl.length) return r.flags ? `<span class="okc">clean</span>` : "";
+  const by = k => fl.filter(f => flagKind(f) === k);
+  const tip = fl.map(f => `${f.code.replace(/_/g," ")} (${KIND_TXT[flagKind(f)]}): ${f.msg}`).join("\n\n");
+  const parts = [];
+  if (by("look").length) parts.push(`<span class="warnc">look</span>`);
+  if (by("caution").length) parts.push(`<span class="mute">caution ×${by("caution").length}</span>`);
+  if (by("auto").length) parts.push(`<span class="mute">auto ×${by("auto").length}</span>`);
+  if (by("reviewed").length) parts.push(`<span class="okc">explained ×${by("reviewed").length}</span>`);
+  return `<span title="${esc(tip)}">${parts.join(" · ")}</span>`;
+};
+
+pages.overview = async (app) => {
+  const draw = async () => {
+    const o = await api("/api/overview");
+    const g = o.gpu, d = o.disk, ir = o.irsa;
+    const irsaTxt = ir.ok == null ? `<span class="mute">not checked</span>` : ir.ok ? `<span class="okc">reachable</span>` : `<span class="err">not responding</span>`;
+    const holder = g.holder ? `in use: <b>${esc(g.holder.what)}</b> <span class="mute">(${ago(g.holder.since)})</span>`
+      : (+g.util > 30 ? `<span class="warnc">busy</span> <span class="mute">(a run started outside the GPU lock, or another program)</span>` : `<span class="okc">free</span>`);
+    const usedPct = d ? Math.round(100 * d.used / d.total) : 0;
+    const nd = o.needs || {links:[], submitted:[]};
+    const needsHtml = nd.links.length
+      ? nd.links.map(l => `<div style="margin:6px 0"><b class="warnc">Unknown object seen on ${l.nights} nights</b> · ` +
+          l.members.map(m => `<a href="#/run/${encodeURIComponent(m.run)}?c=${m.id}">${esc(m.night)} #${m.id}</a> (mag ${fmt(m.mag,1)})`).join(" + ") +
+          ` <span class="mute small">→ ask Claude to check it and draft an MPC report</span></div>`).join("")
+      : `<div class="okc">Nothing. The search runs by itself; you get a phone notification when something needs you.</div>`;
+    const subHtml = nd.submitted.length ? `<div class="small mute" style="margin-top:8px">Reported by you: ` +
+        nd.submitted.map(l => `${l.members.map(m => `${esc(m.night)} #${m.id}`).join(" + ")} (${esc(l.note)})`).join("; ") + `</div>` : "";
+    setHTML(app, `
+    <h2>Overview</h2>
+    <div class="card" style="margin-bottom:14px"><div class="k">Needs you</div>${needsHtml}${subHtml}</div>
+    <div class="grid">
+      <div class="card"><div class="k">IRSA (ZTF archive)</div><div class="v">${irsaTxt}</div>
+        <div class="small mute">${esc(ir.detail)} ${ir.checked ? "· " + ago(ir.checked) : ""}</div>
+        <div style="margin-top:8px"><button id="probe">Check now</button> <span class="small mute">one small request</span></div></div>
+      <div class="card"><div class="k">GPU</div><div class="v">${fmt(g.util)}% <span class="small mute">${esc(g.name||"")}</span></div>
+        <div class="small">${holder}</div>
+        <div class="small mute">${fmt(g.mem_used)}/${fmt(g.mem_total)} MiB · ${fmt(g.temp)} °C · ${fmt(g.power)} W · ${fmt(g.clock)} MHz</div></div>
+      <div class="card"><div class="k">Data drive</div><div class="v">${gb(d?.free)} free</div>
+        <div class="bar"><div style="width:${usedPct}%"></div></div>
+        <div class="small mute" style="margin-top:6px">${Object.entries(d?.dirs||{}).map(([k,v])=>`${esc(k)} ${gb(v)}`).join(" · ")}</div></div>
+      <div class="card"><div class="k">Sky searched</div><div class="v">${fmt(o.coverage.deg2)} deg²</div>
+        <div class="small mute">${o.coverage.quadrants} quadrants · ${o.coverage.units} search units · ${o.coverage.calibration} calibration runs</div>
+        <div style="margin-top:6px"><a href="#/sky">sky map →</a></div></div>
+    </div>
+    <h3>Running now</h3>
+    ${o.jobs_running.length || o.running_runs.length || o.jobs_queued.length ? "" : `<p class="mute">Nothing running.</p>`}
+    ${o.jobs_running.map(j => `<div class="card" style="margin-bottom:8px"><div class="row">${badge("running")}
+       <b>${esc(j.cmd)}</b> <span class="mute">${esc(j.args.join(" "))}</span>
+       <span class="mute small">started ${ago(j.started)}</span><a href="#/job/${esc(j.id)}">log →</a></div></div>`).join("")}
+    ${o.running_runs.map(r => `<div class="card" style="margin-bottom:8px"><div class="row">${badge("running")}
+       run <b>${esc(r.name)}</b> <span class="mute small">log updated ${ago(r.mtime)}</span><a href="#/run/${encodeURIComponent(r.name)}">open →</a></div></div>`).join("")}
+    ${o.jobs_queued.length ? `<p class="mute">${o.jobs_queued.length} job(s) queued · <a href="#/jobs">jobs →</a></p>` : ""}
+    <h3>Single-night candidates <span class="mute small">(optional browsing: unconfirmed until seen on another night)</span></h3>
+    <div id="rev"></div>
+    <h3>Latest runs</h3><div id="lat"></div>`);
+    $("#probe").onclick = async (e) => { e.target.disabled = true; e.target.textContent = "checking…";
+      try { await api("/api/irsa_probe", {}); } catch(err) { alert(err.message); } draw(); };
+    const rv = o.review;
+    setHTML($("#rev"), table(rv, [{t:"run",k:"run"},{t:"#",k:"id",num:1},{t:"status",f:r=>badge(r.status)},
+      {t:"score",k:"lh",num:1},{t:"mag",k:"mag",num:1,d:2}], {click:1, empty:"Nothing to review."}));
+    bindRows($("#rev"), rv, r => location.hash = `#/run/${encodeURIComponent(r.run)}?c=${r.id}`);
+    setHTML($("#lat"), runsTable(o.latest_runs));
+    bindRows($("#lat"), o.latest_runs, r => location.hash = `#/run/${encodeURIComponent(r.name)}`);
+  };
+  await draw(); every(10000, draw);
+};
+
+function runsTable(rows) {
+  return table(rows, [
+    {t:"run", f:r=>`<b>${esc(r.name)}</b>${r.archived?' <span class="badge">archived</span>':""}`}, {t:"state", f:r=>badge(r.state)},
+    {t:"kind", f:r=>r.kind==="calibration"?badge("calibration"):""}, {t:"mode",k:"mode"},
+    {t:"unit", f:r=>r.survey==="decam"?`DECam ${esc(r.night)} ${fmt(r.ra)},${fmt(r.dec)} ccd${r.ccdnum} ${esc(r.filter||"")}`
+        :(r.field!=null?`ZTF ${r.field}/c${String(r.ccd).padStart(2,"0")}/q${r.qid} ${esc(r.filter||"")}`:"–")},
+    {t:"epochs",k:"epochs",num:1}, {t:"depth (1 img)",k:"maglim",num:1,d:2},
+    {t:"pass",f:r=>r.n_pass?`<b style="color:var(--pass)">${r.n_pass}</b>`:fmt(r.n_pass),num:1},
+    {t:"known found",f:r=>esc((r.known_recovered||[]).join(", "))},
+    {t:"known missed",f:r=>(r.known_missed||[]).length?`<span class="warnc">${esc(r.known_missed.join(", "))}</span>`:""},
+    {t:"checks",f:checksCell},
+    {t:"notes",k:"n_notes",num:1}, {t:"ran",f:r=>`<span title="${r.ran?ago(r.ran):""}">${when(r.ran)}</span>`}, {t:"took",f:r=>dur(r.total_s),num:1},
+    {t:"updated",f:r=>ago(r.mtime)}], {click:1});
+}
+
+pages.runs = async (app) => {
+  app.innerHTML = `<h2>Runs</h2><div class="row" style="margin-bottom:10px">
+    <input id="q" placeholder="filter by name…" style="width:260px">
+    <label><input type="checkbox" id="hidecal"> hide calibration runs</label>
+    <label><input type="checkbox" id="showarch"> show archived</label></div><div id="tbl"></div>`;
+  let rows = [];
+  const draw = () => {
+    const q = $("#q").value.toLowerCase(), hc = $("#hidecal").checked, sa = $("#showarch").checked;
+    const f = rows.filter(r => r.name.toLowerCase().includes(q) && !(hc && r.kind === "calibration") && (sa || !r.archived));
+    setHTML($("#tbl"), runsTable(f));
+    bindRows($("#tbl"), f, r => location.hash = `#/run/${encodeURIComponent(r.name)}`);
+  };
+  const load = async () => { rows = await api("/api/runs"); draw(); };
+  $("#q").oninput = draw; $("#hidecal").onchange = draw; $("#showarch").onchange = draw;
+  await load(); every(15000, load);
+};
+
+pages.run = async (app, name, params) => {
+  let R = await api(`/api/run/${encodeURIComponent(name)}`);
+  let filter = "interesting", open = params.get("c") ? +params.get("c") : null;
+  const i = R.info || {}, t = i.timing_s || {};
+  const fileUrl = p => `/files/${p.split("/").map(encodeURIComponent).join("/")}`;
+  const runFile = f => fileUrl(`runs/${name}/${f}`);
+  const kv = (pairs) => `<div class="kv">${pairs.filter(p => p[1] != null && p[1] !== "").map(([k,v]) => `<div>${esc(k)}</div><div>${v}</div>`).join("")}</div>`;
+  const ren = i.noise_renorm_native || [];
+  app.innerHTML = `
+  <div class="row"><h2 style="margin:0">${esc(name)}</h2>${badge(R.state)}
+    ${(i.settings||{}).inject || (i.settings||{}).scramble ? badge("calibration") : ""}
+    <span style="flex:1"></span>
+    <button id="arch" title="archived runs leave the review list and the default run list; nothing is deleted">${R.archived ? "Unarchive" : "Archive"}</button>
+    ${R.has_index ? `<a class="btn" target="_blank" href="${runFile("index.html")}">HTML report ↗</a>` : ""}
+    <span class="row"><input id="lhmin" type="number" step="0.5" value="${fmt((i.settings||{}).lh_min)}" title="minimum score">
+    <button id="revet" ${R.revetable?"":"disabled title='no saved search results (run made before this feature)'"}>Re-check with this minimum score</button></span>
+  </div>
+  ${i.flags ? `<div class="card" style="margin-top:14px"><div class="k">Checks</div>${i.flags.length
+      ? `<div class="small mute" style="margin-bottom:6px">Information about this run's data. Nothing here needs action from you.</div>` +
+        ["look","caution","auto","reviewed"].map(k => { const fs = i.flags.filter(f => flagKind(f) === k); return fs.length
+          ? `<div style="margin:6px 0 2px"><b class="${k==="look"?"warnc":""}">${KIND_TXT[k]}</b></div>` + fs.map(f =>
+            `<div style="margin:2px 0 2px 12px"><b>${esc(f.code.replace(/_/g," "))}</b> <span class="mute">${esc(f.msg)}</span>` +
+            (f.reviewed ? `<div style="margin-left:12px">→ ${esc(f.reviewed)}</div>` : "") + `</div>`).join("")
+          : ""; }).join("")
+      : `<span class="okc">nothing unusual</span>`}</div>` : ""}
+  <div class="grid" style="margin-top:14px">
+    <div class="card"><div class="k">Data</div>${kv([["unit", i.survey==="decam"?`DECam night ${esc(i.night)} · RA ${fmt(i.ra,2)} Dec ${fmt(i.dec,2)} · CCD ${i.ccdnum} · ${esc(i.filter)} · ${esc(i.proposal)}`
+        :(i.field!=null?`ZTF ${i.field} / ccd ${i.ccd} / q${i.qid} · ${esc(i.filter)}`:null)],
+      ["searched", R.ran ? `${when(R.ran)} <span class="mute">(${ago(R.ran)})</span>` : null],
+      ["mode", esc(i.mode)], ["images", `${R.n_images} listed · ${fmt(i.epochs)} used`], ["time span", i.baseline_days!=null?`${fmt(i.baseline_days)} d`:null],
+      ["single-image depth", i.maglim_median!=null?`${fmt(i.maglim_median,2)} mag (median)`:null],
+      ["static mask", i.static_masked_frac!=null?`${(100*i.static_masked_frac).toFixed(2)} %`:null],
+      ["noise factor", ren.length?`median ${fmt(ren.slice().sort((a,b)=>a-b)[ren.length>>1],2)} (range ${fmt(Math.min(...ren),2)}–${fmt(Math.max(...ren),2)})`:null]])}</div>
+    <div class="card"><div class="k">Result</div>${kv([["passing unknown", i.n_pass!=null?`<b style="color:var(--pass)">${i.n_pass}</b>`:null],
+      ["candidates listed", R.candidates.length], ["minimum score", fmt((i.settings||{}).lh_min)],
+      ["known-object check", i.known_check_ok===false?`<span class="err">SkyBoT failed – unchecked</span>`:i.known_check_ok?`<span class="okc">ok</span> (${fmt(i.known_in_field)} in field)`:null],
+      ["known recovered", esc((i.known_recovered||[]).join(", "))],
+      ["known missed", (i.known_missed||[]).length?`<span class="warnc">${esc(i.known_missed.join(", "))}</span>`:(i.known_expected?"none":null)]])}</div>
+    <div class="card"><div class="k">Timing</div>${kv(Object.entries(t).map(([k,v])=>[k, dur(v)]).concat([["IRSA requests", fmt((i.irsa_usage||{}).requests)], ["downloaded", (i.irsa_usage||{}).megabytes!=null?`${fmt(i.irsa_usage.megabytes)} MB`:null]]))}</div>
+  </div>
+  ${R.injection.length ? `<h3>Injection recovery (synthetic objects)</h3><div id="inj"></div>` : ""}
+  <h3>Candidates</h3>
+  <div class="row chips" id="chips" style="margin-bottom:8px"></div>
+  <div id="cands"></div>
+  ${R.recovery.length ? `<h3>Recovery on other nights</h3><p class="mute small">Forced shift-and-stack along each candidate's predicted path.
+     "recovered" = peak above what noise gives at random places (control 99%) with consistent brightness;
+     "not seen" = should have been visible but nothing there; "too shallow" = too few/short exposures to tell.</p><div id="rec"></div>` : ""}
+  ${R.links.length ? `<h3>Linked across nights</h3><div id="lnk"></div>` : ""}
+  ${R.known.length ? `<h3>Known objects in the field (SkyBoT)</h3><div id="known"></div>` : ""}
+  ${R.ades.length ? `<h3>ADES files</h3><ul>${R.ades.map(p=>`<li><a target="_blank" href="${fileUrl(p)}">${esc(p.split("/").pop())}</a></li>`).join("")}</ul>` : ""}
+  <h3>Log</h3><div class="row chips" style="margin-bottom:6px"><button class="on" id="lg1">search log</button>
+    ${R.has_revet_log?`<button id="lg2">re-check log</button>`:""}</div>
+  <pre class="log" id="log"></pre>`;
+
+  // injection table by magnitude
+  if (R.injection.length) {
+    const bins = {};
+    for (const r of R.injection) { const b = Math.floor(r.mag*2)/2; (bins[b] ||= {n:0,f:0,p:0}); bins[b].n++; bins[b].f += r.found?1:0; bins[b].p += r.passed?1:0; }
+    const rows = Object.keys(bins).map(Number).sort((a,b)=>a-b).map(b => ({mag:`${b.toFixed(1)}–${(b+.5).toFixed(1)}`, n:bins[b].n,
+      found:`${Math.round(100*bins[b].f/bins[b].n)}%`, passed:`${Math.round(100*bins[b].p/bins[b].n)}%`}));
+    $("#inj").innerHTML = table(rows, [{t:"magnitude",k:"mag"},{t:"n",k:"n",num:1},{t:"found",k:"found",num:1},{t:"passed all cuts",k:"passed",num:1}]);
+  }
+  if (R.recovery.length) {
+    const vc = v => v==="recovered"?"okc":v==="not seen"?"err":v==="inconclusive"?"warnc":"mute";
+    $("#rec").innerHTML = table(R.recovery, [{t:"#",k:"id",num:1,d:0},{t:"status",k:"status"},{t:"known",k:"known"},{t:"night",k:"night"},
+      {t:"exp",k:"n_exp",num:1,d:0},{t:"Δt (d)",k:"dt_days",num:1,d:2},{t:"verdict",f:r=>`<span class="${vc(r.verdict)}">${esc(r.verdict)}</span>`},
+      {t:"S/N",k:"snr",num:1,d:1},{t:"expected",k:"snr_exp",num:1,d:1},{t:"control 99%",k:"control_p99",num:1,d:1},
+      {t:"flux ratio",k:"flux_ratio",num:1,d:2},{t:"offset \"",k:"offset_arcsec",num:1,d:1},
+      {t:"image",f:r=>r.png?`<a target="_blank" href="${fileUrl(r.png)}">view</a>`:""}]);
+  }
+  if (R.links.length) {
+    $("#lnk").innerHTML = table(R.links, [{t:"link",k:"link",num:1,d:0},{t:"nights",k:"n_nights",num:1,d:0},{t:"known",k:"known"},
+      {t:"run",f:r=>`<a href="#/run/${encodeURIComponent(r.run)}">${esc(r.run)}</a>`},{t:"#",k:"id",num:1,d:0},{t:"status",k:"status"},
+      {t:"night",k:"night"},{t:"mag",k:"mag",num:1,d:2},{t:"ambiguous",f:r=>r.ambiguous?`<span class="warnc">yes</span>`:""}]);
+  }
+  if (R.known.length) {
+    const cols = Object.keys(R.known[0]).slice(0, 10).map(k => ({t:k, k, num: typeof R.known[0][k] === "number", d:2}));
+    $("#known").innerHTML = table(R.known, cols);
+  }
+  const filters = {interesting: c => c.status==="PASS"||c.status==="UNCHECKED", KNOWN: c=>c.status==="KNOWN", REPORTED: c=>c.status==="REPORTED", noted: c=>R.notes[c.id], all: c=>true};
+  const drawChips = () => {
+    $("#chips").innerHTML = Object.keys(filters).map(k => `<button data-k="${k}" class="${k===filter?"on":""}">${k==="interesting"?"passing":k} (${R.candidates.filter(filters[k]).length})</button>`).join("");
+    $("#chips").querySelectorAll("button").forEach(b => b.onclick = () => { filter = b.dataset.k; drawChips(); drawCands(); });
+  };
+  const drawCands = () => {
+    const rows = R.candidates.filter(filters[filter]).sort((a,b) => (b.lh??0)-(a.lh??0));
+    $("#cands").innerHTML = table(rows, [
+      {t:"#",k:"id",num:1}, {t:"status",f:c=>badge(c.status)}, {t:"score",k:"lh",num:1}, {t:"mag",k:"mag",num:1,d:2},
+      {t:"epochs",k:"nobs",num:1}, {t:"rate ″/h",k:"rate_arcsec_h",num:1,d:2}, {t:"dist hyp AU",k:"dist_hyp",num:1},
+      {t:"PSF corr",k:"psf_corr",num:1,d:2}, {t:"near mask",k:"near_mask",num:1,d:2},
+      {t:"halves (obs / exp)",f:c=>`${fmt(c.lh_half1)}/${fmt(c.lh_half2)} <span class="mute">(${fmt(c.exp_half1)}/${fmt(c.exp_half2)})</span>`},
+      {t:"known",f:c=>esc(c.known||"")}, {t:"note",f:c=>R.notes[c.id]?badge(R.notes[c.id].label||"note"):""}],
+      {click:1, empty: filter==="interesting" ? "No candidates pass all cuts." : "None."});
+    bindRows($("#cands"), rows, (c, tr) => { open = open === c.id ? null : c.id; drawCands(); });
+    if (open != null) {
+      const tr = [...$("#cands").querySelectorAll("tr.click")].find(tr => rows[+tr.dataset.i].id === open);
+      if (tr) { tr.classList.add("sel"); const c = rows[+tr.dataset.i]; const x = document.createElement("tr");
+        x.innerHTML = `<td colspan="12" style="padding:0;white-space:normal">${candPanel(c)}</td>`; tr.after(x); bindPanel(c); }
+    }
+  };
+  const candPanel = c => {
+    const n = R.notes[c.id] || {};
+    const id4 = String(c.id).padStart(4,"0");
+    return `<div class="cand"><div>${c.png ? `<img src="${runFile(`cands/${id4}.png`)}" alt="stamps">` :
+      `<p class="mute">No image for this candidate (only the top 60 are plotted).</p>`}
+      <p class="small mute">Top row: mean stack, median stack and the individual epochs along the track. A real object is a
+      compact source in the stacks and appears in most epochs; artefacts are often one bright epoch or a smear.</p></div>
+      <div>${kv([["position (mid)", `${fmt(c.ra_mid,5)}, ${fmt(c.dec_mid,5)}`], ["score", fmt(c.lh)], ["magnitude", fmt(c.mag,2)],
+        ["epochs used", fmt(c.nobs)], ["rate", `${fmt(c.rate_arcsec_h,2)} ″/h`], ["distance hypothesis", `${fmt(c.dist_hyp)} AU`],
+        ["PSF correlation", fmt(c.psf_corr,2)], ["positive epochs", fmt(c.frac_pos,2)], ["mean/median", fmt(c.mean_med,2)],
+        ["known object", c.known ? `${esc(c.known)}${c.known_sep!=null?` (${fmt(c.known_sep)}″)`:""}` : "none matched"],
+        ["JPL catalogue", c.jpl_match ? esc(c.jpl_match) : c.jpl_possible ? `<span class="warnc">possibly ${esc(c.jpl_possible)}</span>` : (c.jpl_match===""?"no match":null)],
+        ["MPC published obs.", c.mpc_dup ? `<span class="warnc">${fmt(c.mpc_dup,0)} near-duplicate(s): already reported</span>` : (c.mpc_dup===0?"none (not reported from these exposures)":null)]])}
+        <p><a target="_blank" href="${runFile(`cands/${id4}_astrometry.csv`)}">per-epoch positions (CSV) ↗</a></p>
+        <div class="row" style="margin-top:10px">${["interesting","artefact","known","follow-up","reported"].map(l =>
+          `<button class="lab ${n.label===l?"primary":""}" data-l="${l}">${l}</button>`).join("")}</div>
+        <textarea id="ntext" rows="3" style="width:100%;margin-top:8px" placeholder="note…">${esc(n.text||"")}</textarea>
+        <div class="row" style="margin-top:6px"><button id="nsave">Save note</button><button id="nclear">Clear</button><span id="nmsg" class="small mute"></span></div>
+        <div class="row" style="margin-top:14px"><button id="ades" class="primary">Measure astrometry + ADES draft</button></div>
+        <p class="small mute">Queues <code>hunt ades ${esc(name)} --ids ${c.id}</code>. Nothing is ever submitted to the MPC.</p>
+      </div></div>`;
+  };
+  const bindPanel = c => {
+    let label = (R.notes[c.id]||{}).label || "";
+    const save = async (lab, text) => {
+      try { R.notes = await api(`/api/run/${encodeURIComponent(name)}/note`, {id:c.id, label:lab, text});
+        $("#nmsg").textContent = "saved"; drawChips(); drawCands(); } catch(e) { $("#nmsg").textContent = e.message; } };
+    document.querySelectorAll("button.lab").forEach(b => b.onclick = () => { label = b.dataset.l; save(label, $("#ntext").value); });
+    $("#nsave").onclick = () => save(label, $("#ntext").value);
+    $("#nclear").onclick = () => save("", "");
+    $("#ades").onclick = async () => { const j = await api("/api/jobs", {cmd:"ades", args:[name, "--ids", String(c.id)], label:`ADES ${name} #${c.id}`});
+      location.hash = `#/job/${j.id}`; };
+  };
+  $("#arch").onclick = async () => { await api(`/api/run/${encodeURIComponent(name)}/archive`, {archived: !R.archived}); route(); };
+  $("#revet").onclick = async () => {
+    const v = $("#lhmin").value; if (!v) return;
+    const j = await api("/api/jobs", {cmd:"revet", args:[name, "--lh-min", String(v)], label:`re-check ${name} at score ${v}`});
+    location.hash = `#/job/${j.id}`;
+  };
+  if (open != null && !R.candidates.filter(filters[filter]).some(c => c.id === open)) filter = "all";
+  drawChips(); drawCands();
+  logViewer($("#log"), `runs/${name}/log.txt`, R.state === "running");
+  if (R.has_revet_log) {
+    $("#lg1").onclick = () => { $("#lg1").classList.add("on"); $("#lg2").classList.remove("on"); clearTimers(); logViewer($("#log"), `runs/${name}/log.txt`, false); };
+    $("#lg2").onclick = () => { $("#lg2").classList.add("on"); $("#lg1").classList.remove("on"); clearTimers(); logViewer($("#log"), `runs/${name}/revet_log.txt`, false); };
+  }
+  if (R.state === "running") every(20000, async () => { const n = await api(`/api/run/${encodeURIComponent(name)}`); if (n.state !== "running") route(); });
+};
+
+// ---------------------------------------------------------------- jobs
+const FORMS = {
+  run: {help:"Search one quadrant over a time window.", fields:[
+    ["mode","select","tno",["tno","mba"]],["field","number","626"],["ccd","number","2"],["qid","number","1"],
+    ["start","text","2021-03-20"],["days","number","16"],["filter","select","zr",["zr","zg","zi"]],["name","text",""],
+    ["offline","check",false,"use cached images only (no IRSA)"],["scramble","check",false,"false-positive test"],
+    ["inject","number",""],["inject-mag","text","19.5 23","two numbers, with inject"],["lh-min","number",""],["extra","text",""]]},
+  revet: {help:"Re-apply the cuts to a finished run without searching again (about a minute).", fields:[["run","run",""],["lh-min","number","10"]]},
+  plan: {help:"Ask IRSA which quadrants have enough images in a window and rank them. Needs IRSA.", fields:[
+    ["mode","select","tno",["tno","mba"]],["start","text",""],["days","number","15"],["filter","select","zr",["zr","zg","zi"]],
+    ["box","text","","RA1 RA2 DEC1 DEC2 (optional; default: around opposition)"],["min-epochs","number","12"],["min-nights","number","5"],["extra","text",""]]},
+  batch: {help:"Run the top N units of a plan. Resumable; stops cleanly if IRSA goes down.", fields:[["plan","plan",""],["top","number","5"],["extra","text",""]]},
+  "decam-pointings": {help:"DECam: list the pointings of one night that have many exposures (one small archive query).", fields:[
+    ["night","text","2022-08-23","YYYY-MM-DD (date at the start of the night)"],["proposal","text","","optional, e.g. 2019A-0337"],["min-n","number","20"]]},
+  "decam-run": {help:"DECam: search one CCD of one night's sequence. Downloads only that CCD (~5 MB per exposure), slowly and politely.", fields:[
+    ["night","text","2022-08-23"],["ra","number","357.5"],["dec","number","-2.7"],["ccd","number","28","CCDNUM; 28 = S4 near the centre"],
+    ["proposal","text","","optional"],["name","text",""],["vmax-arcsec-h","number","6"],["max-exposures","number",""],
+    ["scramble","check",false,"false-positive test"],["inject","number",""],["inject-mag","text","22 26","two numbers, with inject"],["lh-min","number",""],["extra","text",""]]},
+  ades: {help:"Nightly astrometry + ADES draft for candidates (DECam: several positions per night). Never submits anything.", fields:[["run","run",""],["ids","text","","candidate numbers, space separated"],["horizons","text","","optional: known object id for an accuracy check"],["segments","number","","DECam: positions per night (default 3)"]]},
+  "decam-plan": {help:"DECam: make a plan from the cached list of long single-night sequences (no archive request).", fields:[
+    ["min-n","number","30","min exposures in the night"],["max-beta","number","15","max |ecliptic latitude|"],["min-gal-b","number","15","skip crowded Milky Way fields"],["proposal","text","","optional"],["extra","text",""]]},
+  "decam-batch": {help:"DECam: run (sequence × CCD) units of a plan. Resumable; the next unit downloads politely while this one is on the GPU.", fields:[
+    ["plan","plan",""],["top","number","1","first N sequences"],["ccds","text","28","'all', '28,35' or '25-36'"],["modes","text","tno,mba","tno ~1.5 min per CCD, mba ~2-4 min; candidates are linked across nights at the end"],["extra","text",""]]},
+  "mpc-check": {help:"Check a run's candidates against the JPL small-body catalogue and the MPC's published observations (2 small queries; runs automatically after every real search).", fields:[["extra","text","","run names, space separated"]]},
+  "flags": {help:"Recompute the sanity checks (plain-language warnings such as 'many candidates' or 'search limit reached') for the given runs, or all runs if empty. Reads local files only; runs automatically after every search.", fields:[["extra","text","","run names, space separated (empty = all)"]]},
+  link: {help:"Link candidates of different nights (same object seen again). Fast, no downloads.", fields:[["extra","text","","optional: run names"]]},
+  "decam-recover": {help:"DECam: look for a run's candidates on other nights with a forced stack (few downloads: one CCD of the other nights).", fields:[
+    ["run","run",""],["ids","text","","optional: candidate numbers (default all passing + known)"],["nights","text","","optional: YYYY-MM-DD list (default ± days)"],["days","number","2"]]},
+};
+function buildArgs(cmd, vals) {
+  const a = [];
+  const pos = {revet:["run"], batch:["plan"], ades:["run"], "decam-batch":["plan"], "decam-recover":["run"]}[cmd] || [];
+  for (const p of pos) if (vals[p]) a.push(vals[p]);
+  for (const [k, type] of FORMS[cmd].fields) {
+    const v = vals[k];
+    if (pos.includes(k) || k === "extra") continue;
+    if (type === "check") { if (v) a.push(`--${k}`); continue; }
+    if (v === "" || v == null) continue;
+    if (k === "inject-mag" && !vals.inject) continue;
+    if (k === "box" || k === "ids" || k === "inject-mag" || k === "nights") { a.push(`--${k}`, ...String(v).trim().split(/\s+/)); continue; }
+    a.push(`--${k}`, String(v));
+  }
+  if (vals.extra) a.push(...vals.extra.trim().split(/\s+/));
+  return a;
+}
+pages.jobs = async (app) => {
+  const [runs, plans] = await Promise.all([api("/api/runs"), api("/api/plans")]);
+  app.innerHTML = `<h2>Jobs</h2>
+   <div class="card"><div class="row"><b>New job</b><select id="cmd">${Object.keys(FORMS).map(k=>`<option>${k}</option>`).join("")}</select>
+    <span id="fhelp" class="mute small"></span></div><div id="form" class="form" style="margin-top:12px"></div>
+    <div class="cmd" id="preview" style="margin-top:10px"></div>
+    <div class="row" style="margin-top:10px"><button class="primary" id="submit">Queue job</button><span id="msg" class="small"></span></div>
+    <p class="small mute">Jobs run one at a time. Searches also wait for the GPU if a command-line run is using it.</p></div>
+   <h3>Queue and history</h3><div id="jobs"></div>`;
+  const runOpts = runs.map(r => `<option ${r.revetable?"":"data-old=1"}>${esc(r.name)}</option>`).join("");
+  const planOpts = plans.map(p => `<option value="${esc(p.path)}">${esc(p.name)} (${p.done}/${p.units} done)</option>`).join("");
+  const vals = () => { const o = {}; document.querySelectorAll("#form [data-k]").forEach(el => o[el.dataset.k] = el.type === "checkbox" ? el.checked : el.value); return o; };
+  const preview = () => { const c = $("#cmd").value; $("#preview").textContent = `python -m hunt ${c} ${buildArgs(c, vals()).join(" ")}`; };
+  const drawForm = () => {
+    const c = $("#cmd").value; $("#fhelp").textContent = FORMS[c].help;
+    $("#form").innerHTML = FORMS[c].fields.map(([k, type, def, extra, hint]) => {
+      let inp;
+      if (type === "select") inp = `<select data-k="${k}">${extra.map(o=>`<option ${o===def?"selected":""}>${o}</option>`).join("")}</select>`;
+      else if (type === "check") inp = `<label><input type="checkbox" data-k="${k}" ${def?"checked":""}> <span class="small mute">${esc(extra||"")}</span></label>`;
+      else if (type === "run") inp = `<select data-k="${k}">${runOpts}</select>`;
+      else if (type === "plan") inp = plans.length ? `<select data-k="${k}">${planOpts}</select>` : `<span class="mute">no plans yet – make one with “plan”</span>`;
+      else inp = `<input data-k="${k}" type="${type==="number"?"number":"text"}" value="${esc(def)}" placeholder="${esc(typeof extra==="string"?extra:"")}" style="width:100%">`;
+      return `<label>${esc(k)}</label><div>${inp}</div>`;
+    }).join("");
+    $("#form").querySelectorAll("[data-k]").forEach(el => el.oninput = el.onchange = preview); preview();
+  };
+  $("#cmd").onchange = drawForm; drawForm();
+  $("#submit").onclick = async () => {
+    const c = $("#cmd").value, args = buildArgs(c, vals());
+    try { const j = await api("/api/jobs", {cmd:c, args, label:""}); location.hash = `#/job/${j.id}`; }
+    catch(e) { $("#msg").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  };
+  const load = async () => {
+    const js = await api("/api/jobs");
+    setHTML($("#jobs"), table(js, [{t:"id",k:"id"},{t:"status",f:j=>badge(j.status)},{t:"command",f:j=>`<b>${esc(j.cmd)}</b> <span class="mute">${esc(j.args.join(" "))}</span>`},
+      {t:"queued",f:j=>ago(j.created)},{t:"duration",f:j=>j.started?dur((j.ended||Date.now()/1000)-j.started):"–",num:1}], {click:1, empty:"No jobs yet."}));
+    bindRows($("#jobs"), js, j => location.hash = `#/job/${j.id}`);
+  };
+  await load(); every(5000, load);
+};
+pages.job = async (app, id) => {
+  const draw = async () => {
+    const js = await api("/api/jobs"); const j = js.find(x => x.id === id);
+    if (!j) { app.innerHTML = "<p>Job not found.</p>"; return null; }
+    return j;
+  };
+  const j = await draw(); if (!j) return;
+  app.innerHTML = `<div class="row"><h2 style="margin:0">Job ${esc(j.id)}</h2><span id="st"></span><span style="flex:1"></span>
+    <button class="danger" id="cancel">Cancel</button><a class="btn" href="#/jobs">← all jobs</a></div>
+    <div class="cmd" style="margin:12px 0">python -m hunt ${esc(j.cmd)} ${esc(j.args.join(" "))}</div>
+    <div id="links" class="row" style="margin-bottom:8px"></div><pre class="log" id="log"></pre>`;
+  const upd = async () => {
+    const k = await draw(); if (!k) return;
+    setHTML($("#st"), `${badge(k.status)} <span class="mute small">${k.started?"started "+ago(k.started):"waiting"}${k.ended?" · took "+dur(k.ended-k.started):""}${k.rc!=null?" · exit "+k.rc:""}</span>`);
+    $("#cancel").disabled = !(k.status === "queued" || k.status === "running");
+    const runArg = (k.cmd === "revet" || k.cmd === "ades") ? k.args[0] : null;
+    setHTML($("#links"), runArg ? `<a href="#/run/${encodeURIComponent(runArg)}">open run ${esc(runArg)} →</a>` : "");
+  };
+  $("#cancel").onclick = async () => { if (confirm("Cancel this job?")) { await api(`/api/jobs/${id}/cancel`, {}); upd(); } };
+  await upd(); every(4000, upd);
+  logViewer($("#log"), j.log, true);
+};
+
+// ---------------------------------------------------------------- plans / sky / help
+pages.plans = async (app) => {
+  const ps = await api("/api/plans");
+  app.innerHTML = `<h2>Plans</h2><p class="mute">A plan lists search units (quadrant × time window) ranked by expected depth.
+    Make one from <a href="#/jobs">Jobs → plan</a> (needs IRSA). Units already in the coverage ledger are left out.</p><div id="pl"></div>`;
+  $("#pl").innerHTML = ps.length ? ps.map((p, k) => `<div class="card" style="margin-bottom:12px">
+     <div class="row"><b>${esc(p.name)}</b><span class="mute small">${ago(p.mtime)}</span>
+     <span>${p.units} units · <span class="okc">${p.done} done</span>${p.failed?` · <span class="err">${p.failed} failed</span>`:""}</span>
+     <span style="flex:1"></span>${p.name.startsWith("decam")?`<input type="text" id="ccd${k}" value="28" title="CCDs: 'all', '28,35', '25-36'" style="width:7em">`:""}
+     <input type="number" id="top${k}" value="${Math.min(p.name.startsWith("decam")?1:5, p.units)}" min="1">
+     <button class="primary" data-k="${k}">Run top N</button></div>
+     <div class="bar"><div style="width:${p.units?100*p.done/p.units:0}%"></div></div>
+     ${p.failed_list.length?`<details style="margin-top:8px"><summary class="warnc">failures</summary><pre class="log">${esc(p.failed_list.map(f=>f.join("  ")).join("\n"))}</pre></details>`:""}
+     <details style="margin-top:8px"><summary>top units</summary>${p.top.length?table(p.top, Object.keys(p.top[0]).slice(0,12).map(c=>({t:c,k:c,num:typeof p.top[0][c]==="number",d:2}))):""}</details>
+   </div>`).join("") : `<p class="mute">No plans yet.</p>`;
+  $("#pl").querySelectorAll("button[data-k]").forEach(b => b.onclick = async () => {
+    const p = ps[+b.dataset.k], n = $(`#top${b.dataset.k}`).value;
+    const dec = p.name.startsWith("decam");
+    const j = dec ? await api("/api/jobs", {cmd:"decam-batch", args:[p.path, "--top", String(n), "--ccds", $(`#ccd${b.dataset.k}`).value],
+                                           label:`DECam batch ${p.name} top ${n}, CCDs ${$(`#ccd${b.dataset.k}`).value}`})
+                  : await api("/api/jobs", {cmd:"batch", args:[p.path, "--top", String(n)], label:`batch ${p.name} top ${n}`});
+    location.hash = `#/job/${j.id}`;
+  });
+};
+pages.links = async (app) => {
+  const L = await api("/api/links");
+  app.innerHTML = `<h2>Links across nights</h2><p class="mute">Candidates of different nights that fit one object moving on
+    (linear prediction with a tolerance that grows with the rate and the time gap; mutual best matches only).
+    Refresh with <a href="#/jobs">Jobs → link</a>. A link with no known name is the strongest kind of new candidate;
+    it still needs an orbit fit before reporting.</p><div id="lk"></div>`;
+  $("#lk").innerHTML = table(L, [{t:"link",k:"link",num:1,d:0},{t:"nights",k:"n_nights",num:1,d:0},{t:"known",k:"known"},
+    {t:"run",f:r=>`<a href="#/run/${encodeURIComponent(r.run)}">${esc(r.run)}</a>`},{t:"#",k:"id",num:1,d:0},{t:"status",k:"status"},
+    {t:"night",k:"night"},{t:"RA",k:"ra",num:1,d:5},{t:"Dec",k:"dec",num:1,d:5},{t:"mag",k:"mag",num:1,d:2},{t:"score",k:"lh",num:1,d:1},
+    {t:"ambiguous",f:r=>r.ambiguous?`<span class="warnc">yes</span>`:""}], {empty:"No links yet: needs runs of the same field on two or more nights, then a link job."});
+};
+pages.sky = async (app) => {
+  const o = await api("/api/overview");
+  app.innerHTML = `<h2>Sky coverage</h2><p class="mute">${o.coverage.quadrants} quadrants searched (~${fmt(o.coverage.deg2)} deg²).
+    Footprints are coloured by depth; the ecliptic and galactic plane are drawn for reference.</p>
+    <img src="/api/coverage.png?t=${Date.now()}" style="max-width:100%;background:#fff;border-radius:8px" alt="coverage map">`;
+};
+pages.help = async (app) => {
+  app.innerHTML = `<h2>How this works</h2><div class="card" style="max-width:900px">
+  <p><b>Runs</b> are searches of one ZTF quadrant over a time window. Each run shows its candidates. <b>Passing</b> candidates
+  survived every check (score ≥ minimum, PSF shape, consistent flux, both halves of the time span, away from masked areas)
+  and don't match a known object from SkyBoT.</p>
+  <p><b>Reviewing:</b> open a candidate, look at the stamps, and label it. <i>Interesting</i> ones can be measured for an ADES
+  draft. Real discoveries need follow-up (more nights) before an MPC report, and you submit those yourself.</p>
+  <p><b>Calibration runs</b> (scrambled times or injected fake objects) measure false-positive rates and depth; they are not
+  counted as searched sky.</p>
+  <p><b>Jobs</b> run one at a time inside the dashboard container. Restarting the dashboard stops a running job (it is marked
+  “interrupted”); batch jobs can simply be started again and skip finished units.</p>
+  <p><b>IRSA politeness:</b> downloads are limited to 2 connections and ≥0.5 s between requests; the “Check now” button sends
+  one tiny query and can be used at most once a minute.</p>
+  <p><b>DECam</b> runs are one CCD of one night (NOIRLab archive, station W84). Plans named <i>decam_…</i> run with
+  <i>decam-batch</i> (choose CCDs on the Plans page). Downloads: 2 connections, ≥1 s apart, cached; a batch stops by itself
+  if the archive keeps failing. <i>DUP</i> marks a weaker track that mostly borrows light from a stronger one.</p>
+  <p><b>Confirming faint candidates:</b> a single night is not enough. <i>decam-recover</i> looks for a run's candidates on
+  other nights of the same field (even a few exposures help); <i>link</i> pairs candidates found in runs of different
+  nights. Both show up on the run page; <a href="#/links">Links</a> lists all linked objects.</p></div>`;
+};
+
+// ---------------------------------------------------------------- router
+async function route() {
+  clearTimers();
+  const h = location.hash.slice(2) || "overview";
+  const [pathPart, query] = h.split("?");
+  const [page, ...rest] = pathPart.split("/");
+  document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("on", a.getAttribute("href") === `#/${page}` ||
+    (page === "run" && a.getAttribute("href") === "#/runs") || (page === "job" && a.getAttribute("href") === "#/jobs")));
+  const app = $("#app"); app._html = null;      // pages that set innerHTML directly must not leave a stale cache
+  try { await (pages[page] || pages.overview)(app, decodeURIComponent(rest.join("/")), new URLSearchParams(query || "")); }
+  catch (e) { app.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+window.addEventListener("hashchange", route);
+$("#autoref").checked = autoOn();
+$("#autoref").onchange = e => localStorage.setItem("autorefresh", e.target.checked ? "on" : "off");
+setInterval(() => $("#clock").textContent = new Date().toLocaleTimeString(), 1000);
+route();
+</script>
+</body>
+</html>

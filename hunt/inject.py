@@ -1,0 +1,74 @@
+"""Inject synthetic moving objects into a Stack (in place) to measure recovery / depth."""
+import numpy as np
+
+from .search import EARTH_RATE
+from .stack import ZP_COMMON, parallax_shifts
+
+
+def _add_psf(img, x, y, flux, sigma, r=7):
+    ix, iy = int(round(x)), int(round(y))
+    H, W = img.shape
+    if not (r <= ix < W - r and r <= iy < H - r):
+        return False
+    yy, xx = np.mgrid[iy - r:iy + r + 1, ix - r:ix + r + 1]
+    g = np.exp(-0.5 * ((xx - x) ** 2 + (yy - y) ** 2) / sigma ** 2)
+    g *= flux / g.sum()
+    sl = img[iy - r:iy + r + 1, ix - r:ix + r + 1]
+    if not np.isfinite(sl[r, r]):
+        return False
+    sl += g.astype(np.float32)
+    return True
+
+
+def inject(stack, n, mode, mag_range=(19.0, 22.5), dist_range=(30.0, 120.0), vmax_mba=1500.0, seed=1,
+           min_frac=0.7, vmin_frac=0.1):
+    """Returns truth: list of dicts with mag, dist, track (T,2) native geocentric pixels."""
+    rng = np.random.default_rng(seed)
+    H, W = stack.shape
+    zt = stack.zt
+    truth = []
+    tries = 0
+    shift_cache = {}
+    while len(truth) < n and tries < 50 * n:
+        tries += 1
+        mag = rng.uniform(*mag_range)
+        if mode == "tno":
+            u = rng.uniform(1 / dist_range[1], 1 / dist_range[0])
+            d = 1 / u
+            key = round(d, 1)
+            if key not in shift_cache:
+                shift_cache[key] = parallax_shifts(stack, key)
+            s = shift_cache[key]
+            vmag = rng.uniform(0.3, 1.2) * EARTH_RATE * d ** -1.5 / stack.pixscale
+        else:
+            d, s = None, np.zeros((len(zt), 2))
+            vmag = rng.uniform(vmin_frac, 1.0) * vmax_mba
+        ang = rng.uniform(0, 2 * np.pi)
+        v = vmag * np.array([np.cos(ang), np.sin(ang)])
+        c0 = rng.uniform([50, 50], [W - 50, H - 50])
+        g = c0[None] + v[None] * zt[:, None] - s
+        inb = (g[:, 0] > 10) & (g[:, 0] < W - 10) & (g[:, 1] > 10) & (g[:, 1] < H - 10)
+        if inb.mean() < min_frac:
+            continue
+        flux = 10 ** (-0.4 * (mag - ZP_COMMON))
+        placed = sum(_add_psf(stack.sci[t], g[t, 0], g[t, 1], flux, stack.sigma_psf[t]) for t in range(len(zt)))
+        if placed < min_frac * len(zt):
+            continue
+        truth.append(dict(mag=mag, dist=d, vx=v[0], vy=v[1], track=g, epochs_placed=placed))
+    return truth
+
+
+def evaluate(truth, final, tol_px=3.0):
+    """Match injected objects to final candidates (median track offset). Returns table rows."""
+    rows = []
+    for tr in truth:
+        best = None
+        for c in final:
+            dd = np.hypot(*(c["track"] - tr["track"]).T)
+            off = np.median(dd)
+            if off < tol_px and (best is None or off < best[0]):
+                best = (off, c)
+        rows.append(dict(mag=tr["mag"], dist=tr["dist"] or 0, found=best is not None,
+                         offset=best[0] if best else np.nan, lh=best[1]["lh"] if best else np.nan,
+                         passed=bool(best[1]["pass"]) if best else False))
+    return rows

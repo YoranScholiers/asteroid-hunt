@@ -1,0 +1,42 @@
+# KBMOD (GPU shift-and-stack) + astro tooling + JupyterLab
+# CUDA 12.6 devel image: provides nvcc for building KBMOD's kernels.
+# Host driver (620.x / CUDA 13.5) is backward compatible with 12.x.
+FROM nvidia/cuda:12.6.3-devel-ubuntu24.04
+
+# KBMOD's tagged releases are old; development happens on main. Pin a main commit.
+ARG KBMOD_REF=7949ef1eb1df5ef23ad4b4ce2b604cf8334c217f
+# RTX 3080 = Ampere = sm_86. KBMOD's CMakeLists builds for "all" archs by
+# default, which is slow; we narrow it to this card.
+ARG CUDA_ARCH=86
+ARG UID=1000
+ARG GID=1000
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1 \
+    VIRTUAL_ENV=/opt/venv \
+    PATH=/opt/venv/bin:$PATH
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3 python3-venv python3-dev build-essential git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m venv $VIRTUAL_ENV && pip install --upgrade pip wheel
+
+# Build KBMOD from source
+RUN git clone https://github.com/dirac-institute/kbmod.git /opt/kbmod \
+    && cd /opt/kbmod && git checkout ${KBMOD_REF} && git submodule update --init --recursive \
+    && sed -i "s/CUDA_ARCHITECTURES \"all\"/CUDA_ARCHITECTURES \"${CUDA_ARCH}\"/" /opt/kbmod/CMakeLists.txt \
+    && pip install "/opt/kbmod[analysis]"
+
+# Astro + notebook tooling
+RUN pip install astropy astroquery sep jupyterlab
+
+# Run as a non-root user matching the host UID so files in mounted volumes stay yours
+RUN (getent group ${GID} || groupadd -g ${GID} astro) \
+    && (id -u ${UID} >/dev/null 2>&1 && usermod -l astro -d /home/astro -m $(id -nu ${UID}) || useradd -m -u ${UID} -g ${GID} astro) \
+    && mkdir -p /work /data && chown ${UID}:${GID} /work /data
+USER ${UID}:${GID}
+WORKDIR /work
+
+EXPOSE 8888
+CMD ["jupyter", "lab", "--ip=0.0.0.0", "--port=8888", "--no-browser", "--notebook-dir=/work"]

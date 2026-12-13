@@ -1,0 +1,32 @@
+# ADES header for MPC submissions. Fill every FILL_ME; check every VERIFY item.
+version: '2022'
+observatory:
+  mpcCode: W84
+  name: Cerro Tololo-DECam
+submitter:
+  name: Y. Scholiers
+  institution: ''
+observers:
+- auto   # = OBSERVER keyword of the images (who took them)
+measurers:
+- Y. Scholiers
+telescope:
+  name: Blanco 4-m
+  design: Reflector
+  aperture: '4.0'
+  detector: CCD
+  pixelScale: '0.263'
+software:
+  astrometry: DECam Community Pipeline WCS; PSF fit on shift-and-stack segments (asteroid-hunt)
+  objectDetection: KBMOD-style shift-and-stack (asteroid-hunt)
+fundingSource: ''
+comment:
+- Measured on public DECam images (NOIRLab Astro Data Archive), differenced against
+  the night's median; positions from shift-and-stack along the fitted motion. This
+  work used data obtained with the Dark Energy Camera (DECam).
+obs:
+  mode: CCD
+  astCat: Gaia2   # MPC code for Gaia DR2 (checked 2026-12-12)
+  band: auto   # = from the images' filter (g, r, i, z, Y)
+  photCat: PS1_DR1   # MPC code (plain PS1 is not valid: batch rejected)
+  notes: ''

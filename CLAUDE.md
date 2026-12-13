@@ -1,0 +1,93 @@
+# asteroid-hunt: notes for Claude
+
+Read README.md and docs/ first: they document the pipeline, commands, calibration and DECam results. This file covers how
+to operate the project and the rules that are not in the README. Private/infra notes: CLAUDE.local.md.
+
+## Rules from the user (always apply)
+- **Be polite to data archives** (IRSA, NOIRLab, JPL, MPC): minimal requests, cache everything, never flood.
+  Limits live in `hunt/ztf.py` / `hunt/decam.py` (`_request`: ≤2 connections, ≥1 s apart for NOIRLab, backoff,
+  stop after 5 failures). Don't raise them. The user should email IRSA/NOIRLab before big campaigns.
+- **Never submit anything to the MPC.** ADES files are drafts; the user submits by hand. `mpc-check` only queries.
+- **No personal data in external requests** (User-Agent is `asteroid-hunt/0.1 (python-requests)`).
+- No passwordless sudo: explain anything that needs sudo and let the user run it.
+- `pip install iau-ades` was refused by the permission classifier: don't work around it.
+- Jupyter (8888) and the dashboard (8890) stay bound to 127.0.0.1.
+- Git: PUBLIC repo github.com/YoranScholiers/asteroid-hunt (MIT). Commit when a piece of work is done; push only
+  if asked, except cleanups (removing private/machine-specific info): push those automatically, and squash/force-push
+  history so no private info stays in it (user's OK, 2026-12-13). Never commit secrets, hostnames, IPs or home-network details in tracked files. Those go in `CLAUDE.local.md` / `deploy/local/` (gitignored).
+- The user wants work carried through to the end without stopping to ask.
+
+## How to run things
+- Code in `hunt/` is mounted into the containers (no rebuild needed). Data: `$DATA_DIR` (.env) on the host
+  = `/data` in the containers (runs/, decam/cache/, plans/, jobs/, links/, coverage/).
+- **Run jobs through the dashboard queue**, which runs one GPU job at a time:
+  `T=$(grep JUPYTER_TOKEN .env|cut -d= -f2); curl -s -H "X-Token: $T" -H 'Content-Type: application/json'
+  -d '{"cmd":"decam-run","args":[...],"label":"..."}' http://127.0.0.1:8890/api/jobs`.
+  Allowed cmds: `ALLOWED_CMDS` in `hunt/dashboard.py`. Logs: `$DATA_DIR/jobs/<id>.log`, status in `<id>.json`.
+  Job ids use UTC; the host clock shows CET (+1 h).
+- Quick CPU/network commands: `docker compose exec -T dashboard python -m hunt <cmd>`; the `kbmod` service is
+  for Jupyter and is often not running.
+- `docker compose restart dashboard` is needed after editing `dashboard.py`/`dashboard.html` or `ALLOWED_CMDS`.
+  It **kills running jobs**, so check that the queue is idle first (`/api/jobs`).
+- GPU lock: fcntl flock on `/data/.gpu.lock` (JSON holder info). Searches, revets and recover take it.
+- `revet <run>` re-applies the cuts from `search_results.npz` (no search, no download). Use it after changing
+  vetting code. Re-run injection/scramble runs too, to check that the change doesn't hurt completeness or false positives.
+
+## Validated numbers (don't regress)
+- ZTF: lh_min 10, 0 false positives, 50% depth ~21.8 mag, astrometry O−C ~0.04″.
+- DECam (2022-08-23 DEEP, CCD 28/40/47): known objects 3/3 MBA + 3/3 TNO. 50% depth ~25.9 (asteroid search)
+  and ~26.6 (TNO search; was ~26.2 with the fixed refine limit). 0 false positives in scrambled runs (asteroid search + 3 TNO-search seeds). ADES
+  O−C 0.06″. Recovery of 2019 QE112 on 2022-08-21 at S/N 15 (expected 16.4).
+  Runs: `decam_2022-08-23_357.5_-2.7_c{28,40,47}`, `_c28_mba`, `decam_c28_{mba,tno}_inject_inj300`, `*_scramble*`.
+- Speed (2026-12-12): `stack.reproject_bilinear` (coarse-grid WCS mapping, exact fallback) replaced `reproject_interp`
+  in both loaders: ~10–15x faster per image, same pixels. DECam asteroid searches (vmin >= 6"/h) default to a 4x4
+  binned coarse search: CCD 28 in ~2 min instead of ~29 (same 18 tracks, known 3/3, 0 FP, depth ~26.1 vs 25.9:
+  `decam_c28_mba_bin4*`). TNO-rate and ZTF searches keep 2x2 (4x4 not validated there).
+- `mpc-check` answers are cached for 7 days in `/data/mpc_cache` (revets don't re-query JPL/MPC); MPC CND is sent
+  in chunks of 100 (a ~500-record GET body got HTTP 400); JPL read timeouts are not retried (server busy).
+- DECam loader (2026-12-12): 64-px background fit per difference epoch; exposures without MAGZERO are registered
+  (affine star fit) and scaled on the stars instead of dropped; search limits adaptive with a WARNING +
+  `run.json` `search_caps` when still hit. Revalidated on DEEP c28 (`decam_c28_*_bkg*`): same candidates,
+  known 3/3, 0 FP, TNO depth now ~26.6. Test field with Neptune + clouds: `decam_2013-08-06_336.4_-10.6_c28*_v3`.
+
+- TNO speeds on ordinary (non-DEEP) nights: scrambled-time tests on 2019-08-31/09-01 c28 gave 4 and 2 false
+  positives, all lh <= 13.75 (real runs: 12 and 11 unknown). Not a cut change (DEEP: 0 FP at lh 10, depth 26.6):
+  info flag `weak_candidates` (lh < `sanity.WEAK_LH` = 14). Only a second night confirms them.
+- ADES (2026-12-12): `fit_psf` flux/S/N now from a fixed-width PSF fit (the free-width error made faint S/N ~3x
+  too low); positions unchanged. `ades --trksub` gives the nights of one linked object one id; DECam header
+  `observers: auto` / `band: auto` are filled from the images. Header filled: Y. Scholiers (submitter, measurer).
+- In-night rates are ~3% higher than the between-night motion for real asteroids too (link 2, a reported object):
+  systematic, not a sign of a false link.
+- Sanity flags (`hunt/sanity.py`) are written to run.json after every search/mpc-check and shown on the dashboard;
+  check them first when looking at a run. `decam-batch` links all DECam runs at the end.
+
+- Public read-only site: `export-site` -> /data/site -> a host timer copies it to the web server (see
+  `deploy/`). Unconfirmed candidates' positions are withheld on purpose (user's choice): keep it that way.
+  Never expose the live dashboard. Archived runs are left out (validation duplicates archived).
+
+- Autopilot (`hunt/autopilot.py`, 2026-12-12): host user timer `asteroid-autopilot.timer` runs
+  `python -m hunt autopilot tick` hourly in the dashboard container. Config `/data/autopilot/config.json`
+  (enabled, nights_per_day=3, ntfy_url, ntfy_token, ...; mode 600, never print or log the token), state
+  `/data/autopilot/state.json`. Ranks fields for TNOs (multi-night within 10 d, |beta| <= 15, |b| >= 15, depth, filter VR > r > i > g) into `/data/plans/autopilot_tno.ecsv`, queues
+  whole fields within the daily night budget, retries a failed identity check once, pauses 24 h on archive outage,
+  skips units that failed twice. `autopilot status` shows the ranking; `autopilot dry` = tick without queueing.
+  ENABLED 2026-12-13. Fields = nights within 4 days in total (one CCD is 9'x18': a TNO at ~3"/h stays on it,
+  main-belt asteroids leave within a day, so they link only on consecutive nights).
+  2025-10-11/13 VR pair (depth ~26.8): one weak TNO-speed candidate per night (lh ~10.8), not the same object;
+  night-1 #26 absent on night 2 -> noise. No asteroid common to both nights (expected, see above).
+
+- Validation with known objects (2026-12-13, all non-archived, non-calibration runs; local data only, summary in
+  /data/validation_known.json): 48 known objects inside the image and searched speed range, 16 runs. Fair tests
+  (discovered before the night): 41, found 40. The one miss (2008 VJ104, 2015-06-01) is fainter than its catalogue V:
+  an object of the same V (2007 ES65) is clearly detected that night. The other 7 misses/exclusions were discovered
+  after the night (orbit extrapolated: 2023 TW161 SkyBoT vs JPL 30 deg apart). `vet.discovered_after` now leaves such
+  objects out of "expected"; `sanity.review(run, code, note)` marks a looked-into flag (dashboard: "explained").
+  Forced measurement along SkyBoT tracks (ades.measure_nights) only works if the prediction is within ~1"; SkyBoT
+  positions are often 2-3" off, so do not conclude "not there" from it alone (view the stacked image).
+
+- DEEP comparison (2026-12-13): the 2022-08-23 field is DEEP's own (2019A-0337), a 2022 follow-up pointing (not in
+  DEEP VI, which covers only the B1 field 2019-2021, arXiv 2310.03678).
+  DEEP's designated TNOs are in the MPC catalogue, so SkyBoT/JPL compare against them: on c28/c40/c47 all 3 expected
+  ones were found (2019 QE112 V 23.8, 2019 QY110 V 24.9, 2019 QV110 V 25.5; designated Aug 2019, 2-3 yr arcs: almost
+  certainly DEEP discoveries). Our 3 unknown TNO candidates (c28 #1, #3, c47 #2; mag 26.1-26.3) are fainter than
+  anything designated there; only the DEEP team could say whether they have them (unpublished 2022 data).

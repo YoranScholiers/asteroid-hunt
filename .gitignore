@@ -1,0 +1,18 @@
+# secrets
+.env
+*.secret
+config.json
+# data lives in $DATA_DIR (see .env), never in the repo
+data/
+*.fits
+*.fits.fz
+*.npz
+*.ecsv
+# python / editor
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+# private notes and machine-specific deployment files
+CLAUDE.local.md
+deploy/local/

@@ -1,0 +1,48 @@
+# ADES header for MPC submissions (used by: python -m hunt ades <run> --ids ...)
+#
+# - Every FILL_ME must be replaced; export refuses to produce a submittable file until then
+#   (it writes *_DRAFT_NOT_FOR_SUBMISSION.psv instead).
+# - VERIFY items are MPC-maintained code lists / conventions that could not be checked automatically
+#   (minorplanetcenter.net blocks scripted access). Check them once on the MPC ADES pages, or ask the
+#   MPC helpdesk, before the first real submission.
+# - Names: "initials then surname", e.g. "J. Doe" (ADES convention).
+# - Nothing is ever submitted by the software.
+
+version: "2022"            # VERIFY: ADES version string (IAU-ADES README: v2017 -> v2022 on 25-Apr-2022)
+
+observatory:
+  mpcCode: I41             # ZTF, Palomar. Archival ZTF images -> station is ZTF's code
+  name: Palomar Mountain--ZTF
+
+submitter:
+  name: FILL_ME            # you
+  institution: ""          # optional
+
+observers:                 # VERIFY: who to list as observers for archival ZTF data (ZTF team?) - MPC guidance
+  - FILL_ME
+
+measurers:                 # you (and anyone who measured)
+  - FILL_ME
+
+telescope:
+  name: Palomar 48-inch Samuel Oschin Schmidt
+  design: Schmidt
+  aperture: "1.2"          # metres
+  detector: CCD
+  pixelScale: "1.01"       # arcsec/px
+
+software:
+  astrometry: "ZTF pipeline WCS; PSF fit on nightly shift-and-stack (asteroid-hunt)"
+  objectDetection: "KBMOD shift-and-stack (asteroid-hunt)"
+
+fundingSource: ""          # optional
+
+comment:
+  - "Measured on public ZTF difference images (IRSA); positions from nightly shift-and-stack along the fitted motion. We acknowledge the Zwicky Transient Facility."
+
+obs:
+  mode: CCD
+  astCat: Gaia2            # VERIFY: ZTF astrometry is tied to Gaia DR2; confirm MPC astCat code
+  band: r                  # VERIFY: MPC band code for ZTF r
+  photCat: PS1_DR1           # VERIFY: ZTF photometry is calibrated to Pan-STARRS1; confirm MPC photCat code
+  notes: ""                # VERIFY: MPC note code for measurements from stacked images, if one exists

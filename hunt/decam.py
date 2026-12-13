@@ -1,0 +1,586 @@
+"""DECam (Blanco 4 m, CTIO) from the NOIRLab Astro Data Archive: one CCD over one night's sequence.
+
+Difference images are made here: each exposure minus the median of the whole night's sequence
+(after alignment). Anything that moves more than ~2 PSF widths during the night drops out of the
+median, so this suits single-night sequences of many exposures (e.g. 50-120 x 120 s). Slower
+objects are partly subtracted; that sets the minimum rate (~0.7"/h for a 4 h night at 1.3" seeing).
+
+Being polite to the archive (its server is slow; we don't know what it runs on):
+  * only the CCD we need is requested (~5 MB instead of the 318 MB exposure), plus each exposure's
+    small mask file once (~7 MB, all CCDs);
+  * at most MAX_CONNECTIONS requests at a time, >= MIN_INTERVAL_S between request starts,
+    backoff on errors, and a circuit breaker that stops after repeated failures;
+  * everything is cached under /data/decam/cache and never downloaded twice.
+"""
+import json
+import threading
+import time
+import warnings
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import requests
+from astropy import units as u
+from astropy.coordinates import EarthLocation, SkyCoord
+from astropy.io import fits
+from astropy.wcs import WCS
+from joblib import Parallel, delayed
+from scipy.ndimage import binary_dilation, binary_erosion, gaussian_filter, map_coordinates
+from scipy.spatial import cKDTree
+
+# DECaLS headers carry non-standard cards (e.g. 'Nept'); astropy warns once per file and floods the logs
+warnings.filterwarnings("ignore", category=fits.verify.VerifyWarning)
+warnings.filterwarnings("ignore", message="The following header keyword is invalid")   # card.py, AstropyUserWarning
+
+from .stack import EDGE_PX, ZP_COMMON, finalize_stack, gaussian_kernel, reproject_bilinear
+
+API = "https://astroarchive.noirlab.edu/api"
+CACHE = Path("/data/decam/cache")
+UA = {"User-Agent": "asteroid-hunt/0.1 (python-requests)"}
+MAX_CONNECTIONS = 2
+MIN_INTERVAL_S = 1.0
+FAIL_STOP = 5                 # consecutive failed requests -> stop (ArchiveDown)
+PIXSCALE = 0.263              # arcsec/px
+CTIO = EarthLocation(lon=-70.81489 * u.deg, lat=-30.16606 * u.deg, height=2207 * u.m)
+MPC_CODE = "W84"              # Cerro Tololo-DECam
+
+_slots = threading.Semaphore(MAX_CONNECTIONS)
+_lock = threading.Lock()
+_state = dict(last=0.0, fails=0, requests=0, bytes=0)
+
+
+class ArchiveDown(RuntimeError):
+    pass
+
+
+def usage():
+    return dict(requests=_state["requests"], megabytes=round(_state["bytes"] / 1e6, 1))
+
+
+def _request(method, url, tries=4, timeout=300, **kw):
+    """The only function that talks to the archive."""
+    for attempt in range(tries):
+        if _state["fails"] >= FAIL_STOP:
+            raise ArchiveDown(f"{_state['fails']} consecutive failures; stopping to spare the archive")
+        with _slots:
+            with _lock:
+                wait = _state["last"] + MIN_INTERVAL_S - time.time()
+                if wait > 0:
+                    time.sleep(wait)
+                _state["last"] = time.time()
+            try:
+                r = requests.request(method, url, timeout=timeout, headers=UA, **kw)
+                _state["requests"] += 1
+                _state["bytes"] += len(r.content)
+            except requests.RequestException as e:
+                r, err = None, e
+        if r is not None and r.status_code == 200:
+            _state["fails"] = 0
+            return r
+        _state["fails"] += 1
+        if r is not None and r.status_code == 404:
+            raise FileNotFoundError(url)
+        time.sleep(min(300, 20 * 2 ** attempt))          # 20, 40, 80, 160 s
+    raise ArchiveDown(f"giving up on {url} ({r.status_code if r is not None else err})")
+
+
+# ------------------------------------------------------------------ finding a sequence
+def find_exposures(night, proposal=None, ra=None, dec=None, radius=0.15, min_exptime=60):
+    """instcal images (+ matching dqmask) of one night (caldat, YYYY-MM-DD) near (ra, dec).
+    Returns a list of dicts sorted by time. One small metadata query, cached."""
+    key = CACHE / "queries" / f"{night}_{proposal or 'any'}.json"
+    if key.exists():
+        rows = json.loads(key.read_text())
+    else:
+        search = [["instrument", "decam"], ["proc_type", "instcal"], ["caldat", night, night]]
+        if proposal:
+            search.append(["proposal", proposal])
+        body = {"outfields": ["md5sum", "archive_filename", "prod_type", "dateobs_center", "exposure",
+                              "ifilter", "ra_center", "dec_center", "proposal", "seeing", "filesize",
+                              "release_date"],
+                "search": search}
+        r = _request("POST", f"{API}/adv_search/find/?limit=20000&format=json", json=body, timeout=600)
+        rows = r.json()[1:]
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_text(json.dumps(rows))
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    stem = lambda r: "_".join(Path(r["archive_filename"]).name.split("_")[:3])   # c4d_YYMMDD_HHMMSS
+    masks = {}
+    for r in rows:
+        if r["prod_type"] == "dqmask":
+            masks[(stem(r), (r["ifilter"] or "")[:2])] = r
+    out = []
+    for r in rows:
+        if r["prod_type"] != "image" or (r["exposure"] or 0) < min_exptime or r["ra_center"] is None:
+            continue
+        if (r.get("release_date") or "")[:10] > today:     # still proprietary: never request it
+            continue
+        if ra is not None and SkyCoord(r["ra_center"], r["dec_center"], unit="deg").separation(
+                SkyCoord(ra, dec, unit="deg")).deg > radius:
+            continue
+        m = masks.get((stem(r), (r["ifilter"] or "")[:2]))
+        if m is None:
+            continue
+        out.append(dict(image=r["md5sum"], mask=m["md5sum"], name=Path(r["archive_filename"]).name,
+                        date=r["dateobs_center"], exptime=r["exposure"], filter=(r["ifilter"] or "")[:2].strip(),
+                        ra=r["ra_center"], dec=r["dec_center"], proposal=r["proposal"]))
+    out.sort(key=lambda x: x["date"])
+    return out
+
+
+def pointings(night, proposal=None, min_n=10):
+    """Summary of the night: pointings (0.1 deg) with their exposure counts."""
+    ex = find_exposures(night, proposal)
+    groups = {}
+    for e in ex:
+        k = (round(e["ra"], 1), round(e["dec"], 1), e["filter"])
+        groups.setdefault(k, []).append(e)
+    return sorted(((k, len(v)) for k, v in groups.items() if len(v) >= min_n), key=lambda x: -x[1])
+
+
+# ------------------------------------------------------------------ downloads
+def _valid_fits(p):
+    try:
+        with fits.open(p) as h:
+            h.verify("silentfix")
+            return len(h) >= 1
+    except Exception:
+        return False
+
+
+def _download(url, dest):
+    if dest.exists():
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    r = _request("GET", url, timeout=900)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    tmp.write_bytes(r.content)
+    if not _valid_fits(tmp):
+        tmp.unlink()
+        raise RuntimeError(f"not a FITS file: {url}")
+    tmp.rename(dest)
+    return dest
+
+
+def ccd_hdu_index(ccdnum):
+    """Index of a CCD in DECam instcal files (verified against EXTNAME/CCDNUM after download)."""
+    return int(ccdnum)
+
+
+def _file_ccdnum(path):
+    """CCDNUM of the image extension of a downloaded single-CCD file (-1 if unreadable)."""
+    try:
+        with fits.open(path) as h:
+            ext = next(x for x in h[1:] if x.data is not None)
+            return int(ext.header.get("CCDNUM", -1))
+    except Exception:
+        return -1
+
+
+def _fetch_ccd(e, ccdnum, img):
+    """One CCD of an exposure, checked against CCDNUM. Some instcal files leave out a dead CCD, so later
+    extensions shift down by one: then fetch once more at the corrected index (one extra request)."""
+    idx = ccd_hdu_index(ccdnum)
+    _download(f"{API}/retrieve/{e['image']}/?hdus=0,{idx}", img)
+    got = _file_ccdnum(img)
+    if got == ccdnum:
+        return True
+    img.unlink(missing_ok=True)
+    if got > 0 and 0 < idx - (got - ccdnum) != idx:
+        _download(f"{API}/retrieve/{e['image']}/?hdus=0,{idx - (got - ccdnum)}", img)
+        if _file_ccdnum(img) == ccdnum:
+            return True
+        img.unlink(missing_ok=True)
+    raise ValueError(f"CCD {ccdnum} not found in {e['name']} (extension {idx} holds CCDNUM {got})")
+
+
+def fetch(exposures, ccdnum, log=print):
+    """Download one CCD of each image + each mask file (cached). Returns list of (img_path, mask_path) or None."""
+    night_dir = lambda e: CACHE / e["date"][:10]
+    jobs = []
+    for e in exposures:
+        img = night_dir(e) / f"{e['name'].replace('.fits.fz', '')}.ccd{ccdnum:02d}.fits"
+        msk = night_dir(e) / f"{e['image']}.mask_{e['mask']}.fits.fz"
+        jobs.append((e, img, msk))
+    todo = sum((not i.exists()) + (not m.exists()) for _, i, m in jobs)
+    log(f"DECam fetch: {len(jobs)} exposures, {todo} files to download (cached: {2 * len(jobs) - todo}); "
+        f"{MAX_CONNECTIONS} connections, >= {MIN_INTERVAL_S:.0f} s apart")
+    t0 = time.time()
+    done = [0]
+
+    def one(job):
+        e, img, msk = job
+        try:
+            _fetch_ccd(e, ccdnum, img)
+            _download(f"{API}/retrieve/{e['mask']}/", msk)
+            return img, msk
+        except ArchiveDown:
+            raise
+        except Exception as ex:
+            log(f"  failed {e['name']}: {ex!r}")
+            return None
+        finally:
+            done[0] += 1
+            if done[0] % 10 == 0:
+                log(f"  {done[0]}/{len(jobs)} exposures ready ({time.time() - t0:.0f} s, {usage()})")
+
+    with ThreadPoolExecutor(MAX_CONNECTIONS) as pool:
+        res = list(pool.map(one, jobs))
+    log(f"DECam fetch done in {time.time() - t0:.0f} s; archive usage {usage()}")
+    return res
+
+
+# ------------------------------------------------------------------ stack
+def _read(img_path, msk_path, ccdnum):
+    with fits.open(img_path) as h:
+        prim = h[0].header
+        ext = next(x for x in h[1:] if x.data is not None)
+        if int(ext.header.get("CCDNUM", -1)) != ccdnum:
+            raise ValueError(f"{img_path.name}: got CCDNUM {ext.header.get('CCDNUM')} instead of {ccdnum}")
+        data = ext.data.astype(np.float32)
+        hdr = ext.header
+    with fits.open(msk_path) as h:
+        m = next(x for x in h[1:] if int(x.header.get("CCDNUM", -1)) == ccdnum)
+        # DECam Community Pipeline mask values: 1 bad pixel, 2 no data, 3 saturated, 4 bleed trail,
+        # 5 cosmic ray, 6 low weight, 7 "transient" (found by comparing overlapping exposures: this is
+        # exactly the moving objects we look for!), 8 streak. Keep 7; mask the rest.
+        bad = (m.data != 0) & (m.data != 7)
+    sat = float(hdr.get("SATURATE", np.inf))
+    bad |= binary_dilation(data >= 0.9 * sat, iterations=12)        # ~3": bleed trails, wings
+    data[bad] = np.nan
+    zp = float(prim.get("MAGZERO", np.nan))           # for counts in this exposure; missing if CP photometry failed
+    exptime = float(prim["EXPTIME"])
+    mjd = float(prim["MJD-OBS"]) + exptime / 2 / 86400
+    fwhm = float(hdr.get("FWHM", 4.5))                # px
+    return data, hdr, zp, mjd, fwhm, exptime
+
+
+def _load_one(img_path, msk_path, ccdnum, ref_hdr, shape):
+    data, hdr, zp, mjd, fwhm, exptime = _read(img_path, msk_path, ccdnum)
+    data -= np.nanmedian(data)
+    if np.isfinite(zp):          # without a zero point the image stays in counts; callers must handle zp = NaN
+        data *= 10 ** (-0.4 * (zp - ZP_COMMON))
+    img = reproject_bilinear(data, WCS(hdr), WCS(ref_hdr), shape)
+    good = binary_erosion(np.isfinite(img), iterations=EDGE_PX, border_value=0)
+    img[~good] = np.nan
+    return img, mjd, fwhm, exptime, zp
+
+
+def _nanmedian_rows(cube, rows=128):
+    T, H, W = cube.shape
+    out = np.empty((H, W), np.float32)
+    for y in range(0, H, rows):
+        out[y:y + rows] = np.nanmedian(cube[:, y:y + rows], axis=0)
+    return out
+
+
+def template_source_mask(tmpl, fwhm_px, nsig=3.0):
+    """Static sources (stars, galaxies) detected in the deep nightly median. Without PSF matching their
+    residuals in single exposures change sign with the seeing and add up along slow tracks, so they are
+    masked in every epoch. A moving object only loses the few epochs in which it crosses one."""
+    import sep
+    t = np.ascontiguousarray(np.nan_to_num(tmpl, nan=0.0), dtype=np.float32)
+    bad = ~np.isfinite(tmpl)
+    bkg = sep.Background(t, mask=bad, bw=128, bh=128)
+    t -= bkg.back()
+    sep.set_extract_pixstack(5_000_000)
+    sep.set_sub_object_limit(4096)
+    _, seg = sep.extract(t, nsig, err=bkg.globalrms, mask=bad, minarea=5, segmentation_map=True)
+    m = seg > 0
+    return binary_dilation(m, iterations=max(2, int(round(fwhm_px))))
+
+
+def relative_scale(img, tmpl, bright=None, s_i=None, s_t=None, min_stars=20):
+    """Flux scale k with k*img ~ tmpl: median flux ratio of stars measured in both with a large circular
+    aperture (radius 3x the worse FWHM, so seeing differences don't matter) after background maps. Stars: well-measured, unsaturated, unmasked sources of the template. None if too few."""
+    import sep
+    s = max(s_i or 1.5, s_t or 1.5)
+    r = 3.0 * 2.355 * s
+    t = np.ascontiguousarray(np.nan_to_num(tmpl), dtype=np.float32)
+    a = np.ascontiguousarray(np.nan_to_num(img), dtype=np.float32)
+    bad_t, bad = ~np.isfinite(tmpl), ~np.isfinite(img) | ~np.isfinite(tmpl)
+    bkg = sep.Background(t, mask=bad_t, bw=128, bh=128)
+    t -= bkg.back()          # 128-px background maps (an annulus fails on heavily masked areas)
+    a -= sep.Background(a, mask=bad, bw=128, bh=128).back()
+    objs = sep.extract(t, 20.0, err=bkg.globalrms, mask=bad_t, minarea=9)
+    H, W = t.shape
+    x, y = objs["x"], objs["y"]
+    keep = (objs["flag"] == 0) & (x > r + 10) & (x < W - r - 10) & (y > r + 10) & (y < H - r - 10)
+    if keep.sum() > 2 * min_stars:     # drop the brightest (saturation / non-linearity) and the faintest
+        lo, hi = np.percentile(objs["flux"][keep], [20, 95])
+        keep &= (objs["flux"] > lo) & (objs["flux"] < hi)
+    x, y = x[keep], y[keep]
+    if len(x) < min_stars:
+        return None
+    ft, _, fl_t = sep.sum_circle(t, x, y, r, mask=bad)
+    fi, _, fl_i = sep.sum_circle(a, x, y, r, mask=bad)
+    ok = ((fl_t & sep.APER_HASMASKED) == 0) & ((fl_i & sep.APER_HASMASKED) == 0) & (fi > 0) & (ft > 0)
+    if ok.sum() < min_stars:
+        return None
+    q = ft[ok] / fi[ok]
+    for _ in range(3):                  # clipped median (variables, blends, cosmic rays)
+        med = np.median(q)
+        mad = 1.4826 * np.median(np.abs(q - med))
+        q = q[np.abs(q - med) < 3 * max(mad, 1e-6 * med)]
+    return float(np.median(q)) if len(q) >= min_stars else None
+
+
+def _stars(img, nsig, fwhm_px, min_flux_pct=20, max_flux_pct=95):
+    """Windowed centroids of well-measured, unsaturated point sources (background-subtracted image)."""
+    import sep
+    bad = ~np.isfinite(img)
+    a = np.ascontiguousarray(np.nan_to_num(img), dtype=np.float32)
+    bkg = sep.Background(a, mask=bad, bw=128, bh=128)
+    a -= bkg.back()
+    o = sep.extract(a, nsig, err=bkg.globalrms, mask=bad, minarea=9)
+    o = o[o["flag"] == 0]
+    if len(o) > 40:
+        lo, hi = np.percentile(o["flux"], [min_flux_pct, max_flux_pct])
+        o = o[(o["flux"] > lo) & (o["flux"] < hi)]
+    if not len(o):
+        return np.zeros((0, 2))
+    x, y, fl = sep.winpos(a, o["x"], o["y"], fwhm_px / 2.355)
+    ok = fl == 0
+    return np.column_stack([x[ok], y[ok]])
+
+
+def register_affine(img, ref_xy, fwhm_px, max_shift=100.0, tol=1.5, min_stars=20):
+    """Affine map template pixel -> frame pixel from star matches: (A (2x3), rms px, n) or None.
+    A frame whose WCS is off (CP astrometry failed: no SCAMP solution) is shifted/rotated by up to
+    max_shift px. The shift is found by voting over all star pairs, then matches are refined with an
+    affine least-squares fit with 3-sigma clipping."""
+    xy = _stars(img, 10.0, fwhm_px)
+    if len(xy) < min_stars or len(ref_xy) < min_stars:
+        return None
+    tree = cKDTree(xy)
+    near = tree.query_ball_point(ref_xy, max_shift)
+    dd = np.concatenate([xy[p] - r for p, r in zip(near, ref_xy) if p] or [np.zeros((0, 2))])
+    if len(dd) < min_stars:
+        return None
+    nb = int(2 * max_shift)
+    H, ex, ey = np.histogram2d(dd[:, 0], dd[:, 1], bins=nb, range=[[-max_shift, max_shift]] * 2)
+    i, j = np.unravel_index(np.argmax(H), H.shape)
+    shift = np.array([(ex[i] + ex[i + 1]) / 2, (ey[j] + ey[j + 1]) / 2])
+    pred = ref_xy + shift
+    A = np.array([[1.0, 0.0, shift[0]], [0.0, 1.0, shift[1]]])
+    rad = tol + 1.0
+    for _ in range(4):
+        dist, k = tree.query(pred, distance_upper_bound=rad)
+        ok = np.isfinite(dist)
+        if ok.sum() < min_stars:
+            return None
+        P = np.column_stack([ref_xy[ok], np.ones(ok.sum())])
+        Q = xy[k[ok]]
+        keep = np.ones(len(P), bool)
+        for _ in range(3):
+            A = np.linalg.lstsq(P[keep], Q[keep], rcond=None)[0].T
+            r = np.hypot(*(P @ A.T - Q).T)
+            sig = max(1.4826 * np.median(r[keep]), 0.02)
+            keep = r < 3 * sig
+        pred = np.column_stack([ref_xy, np.ones(len(ref_xy))]) @ A.T
+        rad = max(tol, 4 * sig)
+    rms = float(np.sqrt(np.mean(r[keep] ** 2)))
+    return A, rms, int(keep.sum())
+
+
+def resample_affine(img, A):
+    """img resampled so that out[template pixel p] = img[A p] (bilinear; NaN where any input is NaN)."""
+    H, W = img.shape
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    fx = A[0, 0] * xx + A[0, 1] * yy + A[0, 2]
+    fy = A[1, 0] * xx + A[1, 1] * yy + A[1, 2]
+    good = np.isfinite(img)
+    out = map_coordinates(np.where(good, img, 0).astype(np.float32), [fy, fx], order=1, mode="constant", cval=0.0,
+                          prefilter=False)
+    cover = map_coordinates(good.astype(np.float32), [fy, fx], order=1, mode="constant", cval=0.0, prefilter=False)
+    out[cover < 0.999] = np.nan
+    return out
+
+
+def _max_displacement(A, shape):
+    H, W = shape
+    c = np.array([[0, 0, 1], [W, 0, 1], [0, H, 1], [W, H, 1], [W / 2, H / 2, 1]], float)
+    return float(np.max(np.hypot(*(c @ A.T - c[:, :2]).T)))
+
+
+def scale_missing_zp(res, names, log=print, min_ref=5, max_ref=40, max_dzp=1.5, max_rms=0.3, n_check=5):
+    """Exposures whose CP calibration failed (no MAGZERO) are rescued with the stars, against a template of
+    the calibrated exposures:
+      1. astrometry: in such frames the CP astrometric fit usually failed too (no SCAMP solution; the WCS
+         can be off by ~10"), so each is registered to the template with an affine star fit and resampled;
+         dropped if the fit is worse than max_rms px;
+      2. photometry: flux scale from the stars; dropped if the implied zero point is more than max_dzp below
+         the calibrated median (thick cloud: the frame adds little).
+    A few calibrated frames are checked the same way (their offsets should be ~0). res: _load_one tuples.
+    Returns (res with corrected entries, list of dropped indices)."""
+    cal = [k for k, r in enumerate(res) if np.isfinite(r[4])]
+    miss = [k for k, r in enumerate(res) if not np.isfinite(r[4])]
+    if not miss:
+        return res, []
+    if len(cal) < min_ref:
+        log(f"DECam: {len(miss)} exposure(s) without MAGZERO and only {len(cal)} calibrated: skipped")
+        return res, miss
+    pick = [cal[i] for i in np.linspace(0, len(cal) - 1, min(max_ref, len(cal))).astype(int)]
+    tmpl = _nanmedian_rows(np.stack([res[k][0] for k in pick]))
+    fwhm_t = float(np.median([res[k][2] for k in pick]))
+    s_t = fwhm_t / 2.355
+    ref_xy = _stars(tmpl, 10.0, fwhm_t)
+    zp_med = float(np.median([res[k][4] for k in cal]))
+    chk = []
+    for k in [cal[i] for i in np.linspace(0, len(cal) - 1, min(n_check, len(cal))).astype(int)]:
+        r = register_affine(res[k][0], ref_xy, res[k][2])
+        if r:
+            chk.append(_max_displacement(r[0], tmpl.shape))
+    if chk:
+        log(f"DECam: registration check on {len(chk)} calibrated exposures: max offset {max(chk):.2f} px")
+    bright = template_source_mask(tmpl, fwhm_t)
+    out, dropped, zps, offs = list(res), [], [], []
+    for k in miss:
+        img, mjd, fwhm, exptime, _ = res[k]
+        why = None
+        if np.isnan(img).mean() > 0.5:
+            why = "mostly masked"
+        else:
+            r = register_affine(img, ref_xy, fwhm)
+            if r is None:
+                why = "too few stars to register"
+            elif r[1] > max_rms:
+                why = f"registration rms {r[1]:.2f} px"
+            else:
+                off = _max_displacement(r[0], img.shape)
+                if off > 0.1:
+                    img = resample_affine(img, r[0])
+                offs.append(off)
+        f = None if why else relative_scale(img, tmpl, bright, fwhm / 2.355, s_t)
+        zp = ZP_COMMON - 2.5 * np.log10(f) if f else np.nan
+        if why is None and (not np.isfinite(zp) or abs(zp - zp_med) > max_dzp):
+            why = "no usable stars for the flux scale" if f is None else f"relative zero point {zp:.2f} vs median {zp_med:.2f}"
+        if why:
+            dropped.append(k)
+            log(f"DECam: {names[k]}: no MAGZERO, {why}; skipped")
+            continue
+        out[k] = (img * f, mjd, fwhm, exptime, zp)
+        zps.append(zp)
+    if zps:
+        log(f"DECam: {len(zps)} exposure(s) without MAGZERO registered and scaled on the stars "
+            f"(WCS offsets corrected up to {max(offs):.1f} px, median {np.median(offs):.1f}; relative zero points "
+            f"{min(zps):.2f}..{max(zps):.2f}, calibrated median {zp_med:.2f})")
+    return out, dropped
+
+
+BKG_MESH = 64     # px; smooth residual background removed from each difference epoch (0 = off)
+
+
+def block_scatter(d, var, b=64):
+    """Scatter of b x b block means in units of the white-noise expectation (1 = clean difference image)."""
+    H, W = d.shape
+    blk = d[:H // b * b, :W // b * b].reshape(H // b, b, W // b, b)
+    n = np.isfinite(blk).sum(axis=(1, 3))
+    ok = n > 0.5 * b * b
+    if ok.sum() < 10:
+        return float("nan")
+    with np.errstate(invalid="ignore"):
+        m = np.nanmean(blk, axis=(1, 3))[ok]
+    z = m / (np.sqrt(np.nanmedian(var)) / np.sqrt(n[ok]))
+    return float(1.4826 * np.median(np.abs(z - np.median(z))))
+
+
+def subtract_background(d, mesh=BKG_MESH):
+    """In place: remove a smooth (mesh-px, sigma-clipped) background from a difference image. Point
+    sources and short trails are far smaller than the mesh and survive; leftover sky gradients,
+    scattered light and large-scale template mismatch go."""
+    import sep
+    bad = ~np.isfinite(d)
+    a = np.ascontiguousarray(np.nan_to_num(d), dtype=np.float32)
+    d -= sep.Background(a, mask=bad, bw=mesh, bh=mesh, fw=3, fh=3).back()
+
+
+def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, static_frac=0.5, bkg_mesh=BKG_MESH):
+    """Align, difference against the night's median, group consecutive exposures, mask -> Stack."""
+    t0 = time.time()
+    ok = [(e, p) for e, p in zip(exposures, paths) if p is not None]
+    wrong = [e["name"] for e, p in ok if _file_ccdnum(p[0]) != ccdnum]
+    if wrong:      # fetch() checks this; a stale cache file must not sink the whole night
+        log(f"DECam: dropping {len(wrong)} exposure(s) without CCD {ccdnum}: {', '.join(wrong[:5])}")
+        ok = [(e, p) for e, p in ok if e["name"] not in set(wrong)]
+    ref_e, (ref_img, ref_msk) = ok[len(ok) // 2]
+    with fits.open(ref_img) as h:
+        ext = next(x for x in h[1:] if x.data is not None)
+        ref_hdr = WCS(ext.header).to_header(relax=True)
+        shape = ext.data.shape
+    res = Parallel(n_jobs=n_jobs)(delayed(_load_one)(p[0], p[1], ccdnum, ref_hdr, shape) for _, p in ok)
+    # CP photometric calibration failed for some exposures (no MAGZERO): scale them on the stars
+    n_listed = len(exposures)
+    n_nozp = sum(1 for r in res if not np.isfinite(r[4]))
+    res, bad_zp = scale_missing_zp(res, [e["name"] for e, _ in ok], log=log)
+    if bad_zp:
+        ok = [x for k, x in enumerate(ok) if k not in set(bad_zp)]
+        res = [r for k, r in enumerate(res) if k not in set(bad_zp)]
+    cube = np.stack([r[0] for r in res])
+    mjd = np.array([r[1] for r in res])
+    fwhm = np.array([r[2] for r in res])
+    expt = np.array([r[3] for r in res])
+    log(f"DECam: {len(res)} exposures of CCD {ccdnum} aligned ({time.time() - t0:.0f} s); "
+        f"seeing median {np.median(fwhm) * PIXSCALE:.2f}\"")
+
+    # template = median of the night; difference in place
+    tmpl = _nanmedian_rows(cube)
+    srcmask = template_source_mask(tmpl, float(np.median(fwhm)))
+    cube -= tmpl[None]
+    del tmpl
+    cube[:, srcmask] = np.nan
+    log(f"DECam: masked {srcmask.mean():.1%} of the CCD around static sources found in the night's median")
+    N = len(res)
+    sig = np.array([1.4826 * np.nanmedian(np.abs(c[::4, ::4] - np.nanmedian(c[::4, ::4]))) for c in cube])
+    var_pix = sig ** 2 * (1 + np.pi / 2 / N)          # + noise of the median template
+    for t in range(N):
+        cube[t][np.abs(cube[t]) > 200 * sig[t]] = np.nan
+
+    # group consecutive exposures (GPU memory, and S/N per epoch); inverse-variance weighted
+    g = max(1, int(np.ceil(N / max_epochs)))
+    T = int(np.ceil(N / g))
+    H, W = shape
+    sci = np.empty((T, H, W), np.float32)
+    var = np.empty((T, H, W), np.float32)
+    times, sigp, names, maglim, exps = [], [], [], [], []
+    before, after = [], []
+    for k in range(T):
+        sl = slice(k * g, min(N, (k + 1) * g))
+        w = (1.0 / var_pix[sl])[:, None, None] * np.isfinite(cube[sl])
+        wsum = w.sum(0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            sci[k] = np.nansum(np.nan_to_num(cube[sl]) * w, 0) / wsum
+            var[k] = 1.0 / wsum
+        sci[k][wsum == 0] = np.nan
+        var[k][wsum == 0] = np.nan
+        times.append(float(np.mean(mjd[sl])))
+        sp = float(np.sqrt(np.mean((fwhm[sl] / 2.355) ** 2)))
+        sigp.append(sp)
+        exps.append(float(expt[sl].sum()))
+        names.append(",".join(e["name"] for e, _ in ok[sl]))
+        if bkg_mesh:
+            before.append(block_scatter(sci[k], var[k]))
+            subtract_background(sci[k], bkg_mesh)
+            after.append(block_scatter(sci[k], var[k]))
+        noise = float(np.sqrt(np.nanmedian(var[k])))
+        maglim.append(ZP_COMMON - 2.5 * np.log10(5 * noise * np.sqrt(4 * np.pi) * sp))
+    del cube
+    psfs = [gaussian_kernel(s, size=max(15, int(6 * s) | 1)) for s in sigp]
+    log(f"DECam: {N} exposures -> {T} epochs of {g}; single-epoch depth median {np.median(maglim):.2f} mag")
+    if bkg_mesh:
+        log(f"DECam: background residuals on 64 px scales (1 = pure noise): median {np.nanmedian(before):.1f} "
+            f"(max {np.nanmax(before):.1f}) -> {np.nanmedian(after):.1f} after a {bkg_mesh}-px background fit")
+    st = finalize_stack(sci, var, psfs, np.array(sigp), np.array(times), WCS(ref_hdr), names, np.array(maglim),
+                        t0, log, static_frac=static_frac, pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE,
+                        exptime=float(np.median(exps)), instrument="DECam")
+    # the per-pixel noise above underestimates PSF-scale noise (reprojection correlates pixels); the
+    # renormalisation measured the factor, so the depth estimate takes it into account too
+    fac = np.asarray(st.info.get("noise_renorm_native", np.ones(T)), float)
+    st.maglim = st.maglim - 2.5 * np.log10(np.clip(fac, 1e-3, None))
+    st.info.update(exposures_listed=n_listed, exposures_used=N, exposures_rescued=n_nozp - len(bad_zp))
+    if bkg_mesh:
+        st.info["bkg_mesh"] = bkg_mesh
+        st.info["bkg_block_scatter"] = dict(before=float(np.nanmedian(before)), after=float(np.nanmedian(after)))
+    log(f"DECam: single-epoch depth after noise correction: median {np.median(st.maglim):.2f} mag (5 sigma)")
+    return st

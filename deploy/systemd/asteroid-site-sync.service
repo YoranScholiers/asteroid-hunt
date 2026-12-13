@@ -1,0 +1,6 @@
+[Unit]
+Description=Copy the asteroid-hunt read-only site to the web server folder
+
+[Service]
+Type=oneshot
+ExecStart=%h/asteroid-hunt/scripts/sync_site.sh

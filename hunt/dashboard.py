@@ -1,0 +1,635 @@
+"""Local web dashboard:  python -m hunt.dashboard   (served on 127.0.0.1:8890 via docker compose)
+
+Read-only views of runs, candidates, logs, plans, coverage, GPU/IRSA/disk status, plus a job queue
+that starts `python -m hunt ...` commands one at a time. Standard library only.
+
+Security: the port is published on localhost only. Every API/file request needs the token
+(JUPYTER_TOKEN from .env), given once as /?token=... and then kept in a SameSite=Strict cookie,
+so other websites open in the same browser can't drive it. Host headers other than localhost
+are refused (DNS rebinding). Jobs are argv lists for `python -m hunt` with a whitelisted
+subcommand; nothing goes through a shell.
+"""
+import hmac
+import json
+import math
+import os
+import shutil
+import signal
+import subprocess
+import threading
+import time
+import urllib.parse
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+DATA = Path("/data")
+RUNS = DATA / "runs"
+PLANS = DATA / "plans"
+JOBS = DATA / "jobs"
+COVER_PNG = DATA / "coverage" / "coverage.png"
+PORT = int(os.environ.get("DASHBOARD_PORT", "8890"))
+TOKEN = os.environ.get("DASHBOARD_TOKEN") or os.environ.get("JUPYTER_TOKEN") or ""
+ALLOWED_CMDS = {"run", "revet", "plan", "batch", "ades", "decam-pointings", "decam-run", "decam-plan",
+                "decam-batch", "link", "decam-recover", "mpc-check", "flags", "export-site"}
+ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
+IRSA_PROBE_URL = ("https://irsa.ipac.caltech.edu/ibe/search/ztf/products/sci?WHERE=field=626%20AND%20ccdid=2"
+                  "%20AND%20qid=1%20AND%20obsjd%20BETWEEN%202459293.5%20AND%202459293.6&ct=csv&COLUMNS=obsjd")
+IRSA_MIN_INTERVAL = 60          # s between manual probes (one tiny request each)
+CTYPES = {".png": "image/png", ".html": "text/html; charset=utf-8", ".json": "application/json",
+          ".csv": "text/plain; charset=utf-8", ".ecsv": "text/plain; charset=utf-8",
+          ".psv": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+          ".log": "text/plain; charset=utf-8", ".yaml": "text/plain; charset=utf-8"}
+
+
+# ------------------------------------------------------------------ helpers
+def clean(o):
+    """JSON-safe: numpy scalars -> python, NaN/inf -> None, masked -> None."""
+    if isinstance(o, dict):
+        return {str(k): clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [clean(v) for v in o]
+    if hasattr(o, "item") and not isinstance(o, (str, bytes)):
+        try:
+            o = o.item()
+        except (ValueError, AttributeError):
+            return str(o)
+    if isinstance(o, float) and not math.isfinite(o):
+        return None
+    if isinstance(o, (str, int, float, bool)) or o is None:
+        return o
+    if type(o).__name__ in ("MaskedConstant",):
+        return None
+    return str(o)
+
+
+def read_table(path):
+    from astropy.table import Table
+    t = Table.read(path)
+    rows = []
+    for r in t:
+        d = {}
+        for c in t.colnames:
+            v = r[c]
+            d[c] = None if (hasattr(v, "mask") and bool(v.mask)) or v is None else v
+        rows.append(d)
+    return clean(rows), dict(t.meta)
+
+
+def safe_path(rel):
+    p = (DATA / rel.lstrip("/")).resolve()
+    if p != DATA and DATA not in p.parents:
+        raise PermissionError(rel)
+    return p
+
+
+def tail(path, offset):
+    p = safe_path(path)
+    if not p.exists():
+        return dict(text="", offset=0, exists=False)
+    size = p.stat().st_size
+    if offset < 0 or offset > size:       # first request (or file was rewritten shorter)
+        offset = max(0, size - 65536)
+    with open(p, "rb") as f:
+        f.seek(offset)
+        data = f.read(size - offset)
+    return dict(text=data.decode("utf-8", "replace"), offset=size, exists=True, mtime=p.stat().st_mtime)
+
+
+# ------------------------------------------------------------------ status
+_irsa = dict(checked=None, ok=None, detail="not checked yet")
+_irsa_lock = threading.Lock()
+
+
+def irsa_probe(force=False):
+    import requests
+    with _irsa_lock:
+        if _irsa["checked"] and (not force or time.time() - _irsa["checked"] < IRSA_MIN_INTERVAL):
+            return dict(_irsa)
+        t0 = time.time()
+        try:
+            r = requests.get(IRSA_PROBE_URL, timeout=30, headers={"User-Agent": "asteroid-hunt/0.1 (python-requests)"})
+            body = r.text[:400]
+            ok = r.status_code == 200 and "obsjd" in body and "UsageFault" not in body
+            detail = f"HTTP {r.status_code} in {time.time() - t0:.1f} s" + ("" if ok else f": {body[:160]!r}")
+        except Exception as e:  # timeout, DNS, ...
+            ok, detail = False, f"{type(e).__name__} after {time.time() - t0:.0f} s"
+        _irsa.update(checked=time.time(), ok=ok, detail=detail)
+        return dict(_irsa)
+
+
+def gpu_status():
+    from .gpulock import holder
+    out = dict(holder=holder())
+    try:
+        q = subprocess.run(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,"
+                            "power.draw,clocks.sm", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=10).stdout.strip().split(", ")
+        keys = ["name", "util", "mem_used", "mem_total", "temp", "power", "clock"]
+        out.update(dict(zip(keys, q)))
+    except Exception as e:
+        out["error"] = repr(e)
+    return out
+
+
+def disk_status():
+    u = shutil.disk_usage(DATA)
+    sizes = {}
+    for d in ("ztf", "runs", "pilot", "plans", "jobs"):
+        p = DATA / d
+        if p.exists():
+            r = subprocess.run(["du", "-sb", str(p)], capture_output=True, text=True, timeout=60)
+            sizes[d] = int(r.stdout.split()[0]) if r.stdout else None
+    return dict(total=u.total, free=u.free, used=u.used, dirs=sizes)
+
+
+_disk_cache = dict(t=0, v=None)
+
+
+def disk_cached():
+    if time.time() - _disk_cache["t"] > 60:
+        _disk_cache.update(t=time.time(), v=disk_status())
+    return _disk_cache["v"]
+
+
+# ------------------------------------------------------------------ runs
+def run_state(d):
+    log = d / "log.txt"
+    rj = d / "run.json"
+    rv = d / "revet_log.txt"
+    now = time.time()
+    newest_log = max((p.stat().st_mtime for p in (log, rv) if p.exists()), default=0)
+    if rj.exists() and rj.stat().st_mtime >= newest_log - 5:
+        return "done"
+    if newest_log and now - newest_log < 180:
+        return "running"
+    return "incomplete" if not rj.exists() else "done"
+
+
+def list_runs():
+    out = []
+    if not RUNS.exists():
+        return out
+    for d in sorted(RUNS.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not d.is_dir():
+            continue
+        info = {}
+        if (d / "run.json").exists():
+            try:
+                info = json.loads((d / "run.json").read_text())
+            except ValueError:
+                pass
+        s = info.get("settings", {})
+        notes = _notes(d)
+        # when the search ran: recorded since 2026-12-13; older runs: when the search results were saved
+        ran = info.get("finished")
+        if ran is None:
+            for f in ("search_results.npz", "candidates.ecsv", "run.json"):
+                if (d / f).exists():
+                    ran = (d / f).stat().st_mtime
+                    break
+        out.append(dict(name=d.name, state=run_state(d), mtime=d.stat().st_mtime, ran=ran, mode=info.get("mode"),
+                        survey=info.get("survey", "ztf" if info else None), night=info.get("night"),
+                        ccdnum=info.get("ccdnum"), ra=info.get("ra"), dec=info.get("dec"),
+                        field=info.get("field"), ccd=info.get("ccd"), qid=info.get("qid"),
+                        filter=info.get("filter"), epochs=info.get("epochs"),
+                        maglim=info.get("maglim_median"), n_pass=info.get("n_pass"),
+                        known_recovered=info.get("known_recovered"), known_missed=info.get("known_missed"),
+                        known_check_ok=info.get("known_check_ok"),
+                        kind="calibration" if (s.get("inject") or s.get("scramble")) else "search",
+                        total_s=(info.get("timing_s") or {}).get("total"), n_notes=len(notes),
+                        archived=(d / "ARCHIVED").exists(),
+                        revetable=(d / "search_results.npz").exists(),
+                        flags=[dict(level=f.get("level"), code=f.get("code"), msg=f.get("msg")) for f in info.get("flags", [])]))
+    return clean(out)
+
+
+def _notes(d):
+    p = d / "notes.json"
+    try:
+        return json.loads(p.read_text()) if p.exists() else {}
+    except ValueError:
+        return {}
+
+
+def run_detail(name):
+    d = safe_path(f"runs/{name}")
+    if not d.is_dir():
+        raise FileNotFoundError(name)
+    info = json.loads((d / "run.json").read_text()) if (d / "run.json").exists() else {}
+    cands = read_table(d / "candidates.ecsv")[0] if (d / "candidates.ecsv").exists() else []
+    for c in cands:
+        c["png"] = (d / "cands" / f"{c['id']:04d}.png").exists()
+    known = read_table(d / "known_objects.ecsv")[0] if (d / "known_objects.ecsv").exists() else []
+    inj = read_table(d / "injection.ecsv")[0] if (d / "injection.ecsv").exists() else []
+    n_img = 0
+    if (d / "images.ecsv").exists():
+        n_img = sum(1 for ln in (d / "images.ecsv").read_text().splitlines() if ln and not ln.startswith("#")) - 1
+    ades = sorted(str(p.relative_to(DATA)) for p in (d / "ades").glob("*")) if (d / "ades").exists() else []
+    recovery = read_table(d / "recovery.ecsv")[0] if (d / "recovery.ecsv").exists() else []
+    for r in recovery:
+        png = d / "recovery" / f"{int(r['id']):04d}_{r['night']}.png"
+        r["png"] = str(png.relative_to(DATA)) if png.exists() else ""
+    links = []
+    lf = DATA / "links" / "links.ecsv"
+    if lf.exists():
+        lt = read_table(lf)[0]
+        mine = {r["link"] for r in lt if r.get("run") == name}
+        links = [r for r in lt if r.get("link") in mine]
+    ran = info.get("finished") or next(((d / f).stat().st_mtime for f in ("search_results.npz", "candidates.ecsv")
+                                         if (d / f).exists()), None)
+    return clean(dict(name=name, state=run_state(d), info=info, ran=ran, candidates=cands, known=known, injection=inj,
+                      recovery=recovery, links=links,
+                      n_images=n_img, notes=_notes(d), ades=ades, has_index=(d / "index.html").exists(),
+                      revetable=(d / "search_results.npz").exists(), archived=(d / "ARCHIVED").exists(),
+                      has_revet_log=(d / "revet_log.txt").exists()))
+
+
+_notes_lock = threading.Lock()
+
+
+def save_note(name, cid, label, text):
+    d = safe_path(f"runs/{name}")
+    if not d.is_dir():
+        raise FileNotFoundError(name)
+    if label not in ("", "interesting", "artefact", "known", "follow-up", "reported"):
+        raise ValueError("bad label")
+    with _notes_lock:
+        n = _notes(d)
+        if not label and not text:
+            n.pop(str(cid), None)
+        else:
+            n[str(cid)] = dict(label=label, text=str(text)[:2000], time=time.time())
+        (d / "notes.json").write_text(json.dumps(n, indent=1))
+    return n
+
+
+def set_archived(name, archived):
+    """Archived runs stay on disk but leave the review queue and the default run lists."""
+    d = safe_path(f"runs/{name}")
+    if not d.is_dir():
+        raise FileNotFoundError(name)
+    f = d / "ARCHIVED"
+    if archived:
+        f.write_text(f"archived {datetime.now().isoformat(timespec='seconds')}\n")
+    elif f.exists():
+        f.unlink()
+    return dict(name=name, archived=archived)
+
+
+SUBMITTED = DATA / "submitted.json"     # candidates the user has reported to the MPC: {"run#id": "note"}
+
+
+def needs_you():
+    """The only things that need the user: unknown objects seen on several nights, not yet reported.
+    (Single-night candidates and sanity checks are information, not to-dos.)"""
+    lf = DATA / "links" / "links.ecsv"
+    if not lf.exists():
+        return dict(links=[], submitted=[])
+    try:
+        sub = json.loads(SUBMITTED.read_text()) if SUBMITTED.exists() else {}
+    except Exception:
+        sub = {}
+    rows = clean(read_table(lf)[0])
+    out, done = [], []
+    for lid in sorted({r["link"] for r in rows}):
+        g = [r for r in rows if r["link"] == lid]
+        if any(str(r.get("known") or "").strip() not in ("", "--", "None") for r in g):
+            continue
+        keys = [f"{r['run']}#{r['id']}" for r in g]
+        item = dict(link=lid, nights=g[0]["n_nights"], members=[dict(run=r["run"], id=r["id"], night=r["night"],
+                    status=r["status"], mag=r["mag"]) for r in g])
+        if any(k in sub for k in keys):
+            item["note"] = next(sub[k] for k in keys if k in sub)
+            done.append(item)
+        elif "REPORTED" in {r["status"] for r in g} or not any(r["status"] in ("PASS", "UNCHECKED") for r in g):
+            continue                      # already reported by someone else
+        else:
+            out.append(item)
+    return dict(links=out, submitted=done)
+
+
+def review_queue():
+    """PASS/UNCHECKED candidates of search runs that have no note yet."""
+    out = []
+    for r in list_runs():
+        if r["kind"] != "search" or r["state"] != "done" or not r.get("n_pass") or r["archived"]:
+            continue
+        d = RUNS / r["name"]
+        notes = _notes(d)
+        try:
+            rows, _ = read_table(d / "candidates.ecsv")
+        except Exception:
+            continue
+        for c in rows:
+            if c.get("status") in ("PASS", "UNCHECKED") and str(c["id"]) not in notes:
+                out.append(dict(run=r["name"], id=c["id"], status=c["status"], lh=c.get("lh"), mag=c.get("mag")))
+    return out
+
+
+# ------------------------------------------------------------------ plans / coverage
+def list_plans():
+    out = []
+    if not PLANS.exists():
+        return out
+    for p in sorted(PLANS.glob("*.ecsv"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            rows, meta = read_table(p)
+        except Exception as e:
+            out.append(dict(name=p.name, error=repr(e)))
+            continue
+        done = p.with_suffix(".done").read_text().split() if p.with_suffix(".done").exists() else []
+        failed = [ln.split("\t", 1) for ln in p.with_suffix(".failed").read_text().splitlines()] \
+            if p.with_suffix(".failed").exists() else []
+        out.append(dict(name=p.name, path=str(p), units=len(rows), done=len(done), failed=len(failed),
+                        failed_list=failed[-20:], meta=clean(meta), top=rows[:30], mtime=p.stat().st_mtime))
+    return clean(out)
+
+
+_cov_lock = threading.Lock()
+
+
+def coverage_png():
+    from . import coverage
+    led = coverage.LEDGER
+    with _cov_lock:
+        if not COVER_PNG.exists() or (led.exists() and led.stat().st_mtime > COVER_PNG.stat().st_mtime):
+            COVER_PNG.parent.mkdir(parents=True, exist_ok=True)
+            coverage.sky_map(str(COVER_PNG))
+    return COVER_PNG
+
+
+def coverage_summary():
+    from . import coverage
+    led = coverage.load()
+    if led is None:
+        return dict(units=0, quadrants=0, deg2=0, calibration=0)
+    s = led[led["kind"] == "search"]
+    q = len(set(zip(s["field"], s["ccd"], s["qid"])))
+    return dict(units=len(s), quadrants=q, deg2=round(0.75 * q, 1), calibration=len(led) - len(s))
+
+
+# ------------------------------------------------------------------ jobs
+class Jobs:
+    """Persistent FIFO queue; one `python -m hunt ...` process at a time (runs also take the GPU lock)."""
+
+    def __init__(self):
+        JOBS.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.Lock()
+        self.proc = None
+        self.current = None
+        for j in self.all():                       # dashboard restarted: running jobs died with it
+            if j["status"] == "running":
+                j.update(status="interrupted", ended=time.time())
+                self._save(j)
+        self.wake = threading.Event()
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def _save(self, j):
+        (JOBS / f"{j['id']}.json").write_text(json.dumps(j, indent=1))
+
+    def all(self):
+        out = []
+        for p in sorted(JOBS.glob("*.json")):
+            try:
+                out.append(json.loads(p.read_text()))
+            except ValueError:
+                pass
+        return out
+
+    def get(self, jid):
+        p = JOBS / f"{jid}.json"
+        if not p.exists() or "/" in jid:
+            raise FileNotFoundError(jid)
+        return json.loads(p.read_text())
+
+    def submit(self, cmd, args, label=""):
+        if cmd not in ALLOWED_CMDS:
+            raise ValueError(f"command must be one of {sorted(ALLOWED_CMDS)}")
+        if not isinstance(args, list) or len(args) > 80 or \
+                any(not isinstance(a, str) or len(a) > 300 or "\x00" in a for a in args):
+            raise ValueError("bad arguments")
+        with self.lock:
+            jid = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
+            j = dict(id=jid, cmd=cmd, args=args, label=label[:200], status="queued", created=time.time(),
+                     started=None, ended=None, rc=None, log=f"jobs/{jid}.log")
+            self._save(j)
+        self.wake.set()
+        return j
+
+    def cancel(self, jid):
+        with self.lock:
+            j = self.get(jid)
+            if j["status"] == "queued":
+                j.update(status="cancelled", ended=time.time())
+                self._save(j)
+            elif j["status"] == "running" and self.current == jid and self.proc:
+                os.killpg(self.proc.pid, signal.SIGTERM)
+                j["cancel_requested"] = True
+                self._save(j)
+            return j
+
+    def _worker(self):
+        while True:
+            nxt = next((j for j in self.all() if j["status"] == "queued"), None)
+            if nxt is None:
+                self.wake.wait(5)
+                self.wake.clear()
+                continue
+            with self.lock:
+                j = self.get(nxt["id"])
+                if j["status"] != "queued":
+                    continue
+                j.update(status="running", started=time.time())
+                self._save(j)
+                logf = open(DATA / j["log"], "ab")
+                argv = ["python", "-m", "hunt", j["cmd"], *j["args"]]
+                logf.write(f"$ {' '.join(argv)}\n".encode())
+                logf.flush()
+                self.proc = subprocess.Popen(argv, cwd="/work", stdout=logf, stderr=subprocess.STDOUT,
+                                             stdin=subprocess.DEVNULL, start_new_session=True,
+                                             env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                self.current = j["id"]
+            rc = self.proc.wait()
+            logf.close()
+            with self.lock:
+                j = self.get(self.current)
+                status = "cancelled" if j.get("cancel_requested") else ("done" if rc == 0 else "failed")
+                if rc == 3 and j["cmd"] == "batch":
+                    status = "stopped (IRSA down)"
+                j.update(status=status, rc=rc, ended=time.time())
+                self._save(j)
+                self.proc, self.current = None, None
+
+
+JOBQ = None
+
+
+# ------------------------------------------------------------------ HTTP
+class Handler(BaseHTTPRequestHandler):
+    server_version = "asteroid-hunt-dashboard"
+
+    def log_message(self, fmt, *a):      # quiet; errors still reach stderr via send_error
+        pass
+
+    # --- auth
+    def _host_ok(self):
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0] if not (self.headers.get("Host") or "").startswith("[") \
+            else (self.headers.get("Host") or "").split("]")[0] + "]"
+        return host in ALLOWED_HOSTS
+
+    def _authed(self):
+        if not TOKEN:
+            return False
+        cand = self.headers.get("X-Token") or ""
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "ah_token":
+                cand = cand or v
+        return hmac.compare_digest(cand.encode(), TOKEN.encode())
+
+    def _send(self, code, body, ctype="application/json", extra=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(clean(body))
+        if isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _err(self, code, msg):
+        self._send(code, {"error": msg})
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._err(403, "bad Host header")
+        u = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(u.query)
+        if u.path == "/":
+            tok = (qs.get("token") or [""])[0]
+            if tok and TOKEN and hmac.compare_digest(tok.encode(), TOKEN.encode()):
+                self.send_response(303)
+                self.send_header("Location", "/")
+                self.send_header("Set-Cookie", f"ah_token={TOKEN}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000")
+                self.end_headers()
+                return
+            if not self._authed():
+                return self._send(401, LOGIN_HTML, "text/html; charset=utf-8")
+            return self._send(200, PAGE_HTML, "text/html; charset=utf-8")
+        if not self._authed():
+            return self._err(401, "not logged in: open /?token=<JUPYTER_TOKEN from .env>")
+        try:
+            return self._route_get(u.path, qs)
+        except FileNotFoundError as e:
+            return self._err(404, f"not found: {e}")
+        except PermissionError:
+            return self._err(403, "path outside /data")
+        except Exception as e:
+            return self._err(500, repr(e))
+
+    def _route_get(self, path, qs):
+        if path == "/api/overview":
+            runs = list_runs()
+            jobs = JOBQ.all()
+            return self._send(200, dict(
+                irsa=dict(_irsa), gpu=gpu_status(), disk=disk_cached(), coverage=coverage_summary(),
+                running_runs=[r for r in runs if r["state"] == "running"],
+                latest_runs=[r for r in runs if not r["archived"]][:8],
+                jobs_running=[j for j in jobs if j["status"] == "running"],
+                jobs_queued=[j for j in jobs if j["status"] == "queued"],
+                review=review_queue()[:50], needs=needs_you(), now=time.time()))
+        if path == "/api/runs":
+            return self._send(200, list_runs())
+        if path.startswith("/api/run/"):
+            return self._send(200, run_detail(urllib.parse.unquote(path[len("/api/run/"):])))
+        if path == "/api/links":
+            lf = DATA / "links" / "links.ecsv"
+            return self._send(200, clean(read_table(lf)[0]) if lf.exists() else [])
+        if path == "/api/jobs":
+            return self._send(200, list(reversed(JOBQ.all()))[:200])
+        if path == "/api/plans":
+            return self._send(200, list_plans())
+        if path == "/api/log":
+            return self._send(200, tail(qs["path"][0], int((qs.get("offset") or ["-1"])[0])))
+        if path == "/api/coverage.png":
+            return self._file(coverage_png())
+        if path.startswith("/files/"):
+            return self._file(safe_path(urllib.parse.unquote(path[len("/files/"):])))
+        return self._err(404, "no such endpoint")
+
+    def _file(self, p):
+        if not p.is_file():
+            raise FileNotFoundError(p.name)
+        ct = CTYPES.get(p.suffix.lower())
+        if ct is None:
+            return self._err(415, "file type not served")
+        extra = {}
+        if p.suffix.lower() == ".html":   # run reports: no scripts from elsewhere
+            extra["Content-Security-Policy"] = "default-src 'self' 'unsafe-inline' data:"
+        self._send(200, p.read_bytes(), ct, extra)
+
+    def do_POST(self):
+        if not self._host_ok():
+            return self._err(403, "bad Host header")
+        origin = self.headers.get("Origin")
+        if origin and urllib.parse.urlparse(origin).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            return self._err(403, "cross-origin request refused")
+        if not self._authed():
+            return self._err(401, "not logged in")
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 100_000:
+            return self._err(413, "too large")
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return self._err(400, "bad JSON")
+        path = urllib.parse.urlparse(self.path).path
+        try:
+            if path == "/api/jobs":
+                return self._send(200, JOBQ.submit(body.get("cmd"), body.get("args", []), body.get("label", "")))
+            if path.startswith("/api/jobs/") and path.endswith("/cancel"):
+                return self._send(200, JOBQ.cancel(path.split("/")[3]))
+            if path == "/api/irsa_probe":
+                return self._send(200, irsa_probe(force=True))
+            if path.startswith("/api/run/") and path.endswith("/archive"):
+                name = urllib.parse.unquote(path[len("/api/run/"):-len("/archive")])
+                return self._send(200, set_archived(name, bool(body.get("archived", True))))
+            if path.startswith("/api/run/") and path.endswith("/note"):
+                name = urllib.parse.unquote(path[len("/api/run/"):-len("/note")])
+                return self._send(200, save_note(name, int(body["id"]), body.get("label", ""), body.get("text", "")))
+        except (ValueError, KeyError) as e:
+            return self._err(400, str(e))
+        except FileNotFoundError as e:
+            return self._err(404, f"not found: {e}")
+        return self._err(404, "no such endpoint")
+
+
+LOGIN_HTML = """<!doctype html><meta charset=utf-8><title>asteroid-hunt</title>
+<body style="font-family:system-ui;background:#11151c;color:#dde;padding:3em">
+<h2>asteroid-hunt dashboard</h2><p>Open <code>http://127.0.0.1:8890/?token=&lt;JUPYTER_TOKEN&gt;</code>
+(the token is in <code>~/projects/asteroid-hunt/.env</code>). You stay logged in after that.</p>"""
+
+PAGE_HTML = (Path(__file__).with_name("dashboard.html")).read_text() if \
+    (Path(__file__).with_name("dashboard.html")).exists() else "<p>dashboard.html missing</p>"
+
+
+def main():
+    global JOBQ, PAGE_HTML
+    if not TOKEN:
+        raise SystemExit("set JUPYTER_TOKEN (or DASHBOARD_TOKEN) in the environment")
+    PAGE_HTML = Path(__file__).with_name("dashboard.html").read_text()
+    JOBQ = Jobs()
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"dashboard on port {PORT} (published on 127.0.0.1 only)", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

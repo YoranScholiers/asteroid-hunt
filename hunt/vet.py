@@ -1,0 +1,395 @@
+"""Merge candidates across hypotheses, compute quality metrics, match known objects, write a report."""
+import html
+import json
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+from astropy import units as u
+from astropy.coordinates import SkyCoord
+from astropy.table import Table
+from astropy.time import Time
+
+from .stack import ZP_COMMON
+
+STAMP_R = 12
+
+
+def tracks(cands, shifts, zt):
+    """Corrected-frame (x0,y0,vx,vy) + shifts -> native geocentric tracks (N,T,2)."""
+    c = np.asarray(cands)
+    gx = c[:, 0:1] + c[:, 2:3] * zt[None] - shifts[None, :, 0]
+    gy = c[:, 1:2] + c[:, 3:4] * zt[None] - shifts[None, :, 1]
+    return np.stack([gx, gy], -1)
+
+
+def merge(results, zt, radius=4.0):
+    """results: list of (refined (N,NCOL), shifts, dist). Same object found under several hypotheses
+    -> keep highest lh. Compare geocentric positions at start, middle and end."""
+    allc = []
+    for ref, shifts, dist in results:
+        if len(ref) == 0:
+            continue
+        tr = tracks(ref[:, :4], shifts, zt)
+        for i in range(len(ref)):
+            allc.append(dict(x0=ref[i, 0], y0=ref[i, 1], vx=ref[i, 2], vy=ref[i, 3], lh=float(ref[i, 4]),
+                             flux=float(ref[i, 5]), nobs=int(ref[i, 6]), lh_a=float(ref[i, 7]),
+                             lh_b=float(ref[i, 8]), exp_a=float(ref[i, 9]), exp_b=float(ref[i, 10]),
+                             dist=dist, track=tr[i]))
+    if not allc:
+        return []
+    from .search import nms_tracks
+    keep = nms_tracks(np.stack([c["track"] for c in allc]), [c["lh"] for c in allc], radius=radius, frac=0.3)
+    return [allc[i] for i in keep]
+
+
+def stamps(stack, track, r=STAMP_R):
+    T = len(stack.times)
+    out = np.full((T, 2 * r + 1, 2 * r + 1), np.nan, np.float32)
+    H, W = stack.shape
+    for t in range(T):
+        ix, iy = int(round(track[t, 0])), int(round(track[t, 1]))
+        x0, x1, y0, y1 = max(ix - r, 0), min(ix + r + 1, W), max(iy - r, 0), min(iy + r + 1, H)
+        if x0 >= x1 or y0 >= y1:
+            continue
+        out[t, y0 - (iy - r):y1 - (iy - r), x0 - (ix - r):x1 - (ix - r)] = stack.sci[t, y0:y1, x0:x1]
+    return out
+
+
+def metrics(stack, c):
+    st = stamps(stack, c["track"])
+    r = STAMP_R
+    with np.errstate(all="ignore"):
+        mean = np.nanmean(st, 0)
+        med = np.nanmedian(st, 0)
+    core = med[r - 3:r + 4, r - 3:r + 4]
+    sig = float(np.median(stack.sigma_psf))
+    yy, xx = np.mgrid[-3:4, -3:4]
+    g = np.exp(-0.5 * (xx ** 2 + yy ** 2) / sig ** 2)
+    ok = np.isfinite(core)
+    psf_corr = float(np.corrcoef(core[ok], g[ok])[0, 1]) if ok.sum() > 20 and np.nanstd(core) > 0 else 0.0
+    cen = st[:, r - 1:r + 2, r - 1:r + 2]
+    with np.errstate(all="ignore"):
+        per_epoch = np.nansum(cen, axis=(1, 2))
+    valid = np.isfinite(cen).all(axis=(1, 2))
+    frac_pos = float((per_epoch[valid] > 0).mean()) if valid.any() else 0.0
+    # mean vs median coadd agreement: a single bright epoch inflates the mean only
+    with np.errstate(all="ignore"):
+        mm = float(np.nansum(mean[r - 2:r + 3, r - 2:r + 3]) / max(np.nansum(med[r - 2:r + 3, r - 2:r + 3]), 1e-9))
+    mag = ZP_COMMON - 2.5 * np.log10(c["flux"]) if c["flux"] > 0 else np.nan
+    # epochs (with data at the centre) where masked pixels lie within 4 px of the track: mask-edge residue
+    ctr = np.isfinite(st[:, r, r])
+    core9 = st[:, r - 4:r + 5, r - 4:r + 5].reshape(len(st), -1)
+    near = (~np.isfinite(core9)).any(1)          # some masked/no-data pixel within 4 px of the track
+    near_mask = float((near & ctr).sum() / max(ctr.sum(), 1))
+    # is the source also there in epochs AWAY from masks? A real object has the same flux near and far
+    # from masked pixels; mask-edge residue (star halos, bleed edges) lives only in the 'near' epochs.
+    far = valid & ~near
+    nf = int(far.sum())
+    if nf >= 3:
+        pf = per_epoch[far]
+        pa = per_epoch[valid]
+        mf, ma = float(np.mean(pf)), float(np.mean(pa))
+        sem = float(np.std(pa) / np.sqrt(nf)) if nf > 1 else np.inf
+        far_snr = mf / sem if sem > 0 else 0.0
+        far_ratio = mf / ma if ma > 0 else 0.0
+    else:
+        far_snr, far_ratio = 0.0, 0.0
+    return dict(psf_corr=psf_corr, frac_pos=frac_pos, mean_med_ratio=mm, mag=float(mag), near_mask=near_mask,
+                far_epochs=nf, far_snr=float(far_snr), far_ratio=float(far_ratio)), st, mean, med
+
+
+SPLIT_NSIG = 3.0
+SPLIT_FRAC = 0.3
+
+
+def classify(c, lh_min, min_obs, near_mask_max=0.25, far_snr_min=None):
+    """near_mask_max: tracks near masked pixels in more epochs than this need extra evidence, or fail.
+    far_snr_min (DECam): that evidence = the source seen at >= this S/N in >= 5 epochs away from masks
+    (calibrated on injections: 95% have far S/N >= 7.7; partial/duplicate tracks and mask residue ~3)."""
+    # split-half consistency: for a constant-flux source each half's likelihood is ~N(expected, 1),
+    # expected = flux * sqrt(sum phi in that half). A spike or artefact in one half leaves the other
+    # half far below expectation. (A fixed fraction rule rejected real objects when one half was
+    # observed under a bright moon.)
+    # Bright real sources also show systematic half-to-half shortfalls (PSF/flux calibration, light
+    # curves), so a half also passes if it reaches SPLIT_FRAC of its expectation. Calibrated on 150
+    # injections (keeps 93/98 found) vs real-data noise; faint noise passes either way, the lh cut
+    # handles that.
+    def half_ok(lh, exp):
+        return lh >= exp - SPLIT_NSIG or lh >= SPLIT_FRAC * exp
+    mask_ok = c["near_mask"] <= near_mask_max or (
+        far_snr_min is not None and c.get("far_epochs", 0) >= 5 and c.get("far_snr", 0.0) >= far_snr_min
+        and 0.5 <= c.get("far_ratio", 0.0) <= 2.0)
+    c["mask_ok"] = bool(mask_ok)
+    c["split_ok"] = bool(half_ok(c["lh_a"], c["exp_a"]) and half_ok(c["lh_b"], c["exp_b"]))
+    c["pass"] = bool(c["lh"] >= lh_min and c["nobs"] >= min_obs and c["psf_corr"] >= 0.5
+                     and c["frac_pos"] >= 0.6 and 0.3 < c["mean_med_ratio"] < 3.0 and c["split_ok"]
+                     and mask_ok)
+    return c
+
+
+def sky_positions(stack, c):
+    return stack.wcs.pixel_to_world(c["track"][:, 0], c["track"][:, 1])
+
+
+def known_objects(stack, log=print):
+    """SkyBoT cone search covering the quadrant at the middle epoch.
+    Returns (table or None, tmid, ok). ok=False means the check could not be done (service error):
+    candidates must then be treated as UNCHECKED, never as new."""
+    from astroquery.imcce import Skybot
+    H, W = stack.shape
+    cen = stack.wcs.pixel_to_world(W / 2, H / 2)
+    tmid = stack.times[len(stack.times) // 2]
+    corners = stack.wcs.pixel_to_world([0, W, W, 0], [0, 0, H, H])
+    radius = float(max(cen.separation(corners).deg)) + 0.05      # whole image + margin
+    for attempt in range(3):
+        try:
+            t = Skybot.cone_search(cen, radius * u.deg, Time(tmid, format="mjd"), location=stack.mpc_code)
+            log(f"SkyBoT: {len(t)} known objects within {radius:.2f} deg at MJD {tmid:.3f} (station {stack.mpc_code})")
+            return t, tmid, True
+        except RuntimeError as e:
+            if "No solar system object" in str(e) or "no object" in str(e).lower():
+                log("SkyBoT: no known objects in the field")
+                return None, tmid, True
+            err = e
+        except Exception as e:
+            err = e
+        import time as _t
+        _t.sleep(30 * (attempt + 1))
+    log(f"SkyBoT FAILED ({err.__class__.__name__}: {str(err)[:120]}): candidates marked UNCHECKED")
+    return None, tmid, False
+
+
+def _cand_motion(stack, c, imid):
+    """Geocentric apparent motion at the middle epoch, arcsec/h in (RA*cos(Dec), Dec)."""
+    T = len(stack.times)
+    i0, i1 = max(0, imid - 2), min(T - 1, imid + 2)
+    if i1 == i0:
+        return np.array([np.nan, np.nan])
+    a = stack.wcs.pixel_to_world(c["track"][i0, 0], c["track"][i0, 1])
+    b = stack.wcs.pixel_to_world(c["track"][i1, 0], c["track"][i1, 1])
+    dt_h = (stack.times[i1] - stack.times[i0]) * 24
+    dra, ddec = a.spherical_offsets_to(b)
+    return np.array([dra.to(u.arcsec).value, ddec.to(u.arcsec).value]) / dt_h
+
+
+def match_known(stack, cands, known, tmid, ok=True, radius_arcsec=20.0, rate_tol=0.3, rate_floor=1.0):
+    """Label candidates that match a known object in position AND motion.
+    radius = max(20", 3 x SkyBoT position uncertainty, capped at 10'); motion must agree within
+    max(30 %, 1"/h)."""
+    for c in cands:
+        c["checked"] = ok
+    if not ok or known is None or len(known) == 0:
+        return
+    imid = int(np.argmin(np.abs(stack.times - tmid)))
+    kc = SkyCoord(known["RA"], known["DEC"])
+    krate = np.column_stack([known["RA_rate"].to(u.arcsec / u.h).value, known["DEC_rate"].to(u.arcsec / u.h).value])
+    unc = known["posunc"].to(u.arcsec).value if "posunc" in known.colnames else np.zeros(len(known))
+    rad = np.clip(np.maximum(radius_arcsec, 3 * np.nan_to_num(unc)), radius_arcsec, 600)
+    # SkyBoT positions are for tmid; candidate position interpolated to tmid
+    for c in cands:
+        p = stack.wcs.pixel_to_world(np.interp(tmid, stack.times, c["track"][:, 0]),
+                                     np.interp(tmid, stack.times, c["track"][:, 1]))
+        sep = p.separation(kc).arcsec
+        mv = _cand_motion(stack, c, imid)
+        dv = np.hypot(*(krate - mv[None]).T)
+        good = (sep < rad) & (dv < np.maximum(rate_tol * np.hypot(*krate.T), rate_floor))
+        if good.any():
+            j = int(np.argmin(np.where(good, sep, np.inf)))
+            c["known"] = str(known["Name"][j])
+            c["known_type"] = str(known["Type"][j])
+            c["known_V"] = float(known["V"][j]) if np.isfinite(float(known["V"][j])) else None
+            c["known_sep"] = float(sep[j])
+            c["known_dv"] = float(dv[j])
+
+
+_HALF_MONTH = "ABCDEFGHJKLMNOPQRSTUVWXY"      # provisional designation letters (no I): A = Jan 1-15, B = Jan 16-31, ...
+
+
+def discovered_after(name, number, mjd_obs):
+    """True if an unnumbered object's provisional designation (e.g. '2023 TW161': first half of October 2023)
+    dates from after the observation: its position then is an extrapolation of a short arc (2023 TW161: 7-day
+    arc, SkyBoT and JPL 30 deg apart for 2023-09-16). Such objects are no fair test of the search."""
+    import re
+    from astropy.time import Time
+    try:
+        if number is not None and str(number).strip() not in ("", "--", "0", "None") and int(float(str(number))) > 0:
+            return False                     # numbered: multi-opposition orbit
+    except ValueError:
+        pass
+    m = re.match(r"^\(?(\d{4}) ([A-HJ-Y])[A-HJ-Z]\d*\)?$", str(name).strip())
+    if not m:
+        return False
+    year, k = int(m.group(1)), _HALF_MONTH.index(m.group(2))
+    start = Time(f"{year}-{k // 2 + 1:02d}-{1 if k % 2 == 0 else 16:02d}").mjd
+    return start > float(mjd_obs)
+
+
+def known_completeness(stack, known, tmid, cands, vel_range_pxday, mag_margin=0.5, log=print):
+    """Which known objects SHOULD this search have found, and did it? A free self-test on real data.
+    Expected = inside the grid at tmid, V < median maglim + 1.25 log10(N) - mag_margin (stack depth),
+    apparent rate within the searched range."""
+    if known is None or len(known) == 0:
+        return []
+    H, W = stack.shape
+    px, py = stack.wcs.world_to_pixel(SkyCoord(known["RA"], known["DEC"]))
+    rate = np.hypot(known["RA_rate"].to(u.arcsec / u.h).value, known["DEC_rate"].to(u.arcsec / u.h).value)
+    rate_pxday = rate * 24 / stack.pixscale
+    depth = np.nanmedian(stack.maglim) + 1.25 * np.log10(len(stack.times)) - mag_margin
+    found = {c.get("known") for c in cands if c.get("known")}
+    # inside = on the usable image for >= 70% of the epochs (an object crossing the edge mid-sequence
+    # is not a fair test), propagating linearly with the SkyBoT rates
+    dt_h = (np.asarray(stack.times) - float(tmid)) * 24.0
+    dra = known["RA_rate"].to(u.arcsec / u.h).value / 3600.0   # RA*cos(dec) rate, deg/h
+    dde = known["DEC_rate"].to(u.arcsec / u.h).value / 3600.0
+    ra0 = known["RA"].to_value(u.deg) if hasattr(known["RA"], "unit") and known["RA"].unit else np.asarray(known["RA"], float)
+    de0 = known["DEC"].to_value(u.deg) if hasattr(known["DEC"], "unit") and known["DEC"].unit else np.asarray(known["DEC"], float)
+    cosd = np.cos(np.radians(de0))
+    rows = []
+    for k in range(len(known)):
+        ra_t = ra0[k] + dra[k] * dt_h / cosd[k]
+        de_t = de0[k] + dde[k] * dt_h
+        xt, yt = stack.wcs.world_to_pixel(SkyCoord(ra_t, de_t, unit="deg"))
+        on = (xt > 50) & (xt < W - 50) & (yt > 50) & (yt < H - 50)
+        inside = bool(np.mean(on) >= 0.7)
+        v = float(known["V"][k])
+        in_rate = vel_range_pxday[0] <= rate_pxday[k] <= vel_range_pxday[1]
+        name = str(known["Name"][k])
+        later = discovered_after(name, known["Number"][k] if "Number" in known.colnames else None, tmid)
+        expected = bool(inside and np.isfinite(v) and v < depth and in_rate and not later)
+        rows.append(dict(name=name, type=str(known["Type"][k]), V=v, rate_pxday=float(rate_pxday[k]),
+                         inside=bool(inside), in_rate=bool(in_rate), expected=expected, found=name in found,
+                         discovered_later=bool(later)))
+    exp = [r for r in rows if r["expected"]]
+    hit = [r for r in exp if r["found"]]
+    log(f"known-object completeness: {len(hit)}/{len(exp)} expected known objects recovered "
+        f"(stack depth ~{depth:.1f} mag, rates {vel_range_pxday[0]:.0f}-{vel_range_pxday[1]:.0f} px/day)")
+    for r in exp:
+        if not r["found"]:
+            log(f"   MISSED known: {r['name']} ({r['type']}) V={r['V']:.1f} rate={r['rate_pxday']:.0f} px/day")
+    later = [r["name"] for r in rows if r["discovered_later"] and r["inside"] and r["in_rate"] and not r["found"]]
+    if later:
+        log(f"   not counted (discovered after this night, position unreliable): {', '.join(later)}")
+    return rows
+
+
+def plot_candidate(path, stack, c, st, mean, med):
+    """One mosaic PNG: [mean | median | epoch stamps...], each panel scaled independently."""
+    T, n, _ = st.shape
+    panels = [mean, med] + list(st)
+    ncol = 12
+    nrow = int(np.ceil(len(panels) / ncol))
+    pad = 2
+    M = np.full((nrow * (n + pad), ncol * (n + pad)), np.nan)
+    for k, im in enumerate(panels):
+        v = np.nanpercentile(np.abs(im), 99) if np.isfinite(im).any() else 1.0
+        r, q = divmod(k, ncol)
+        M[r * (n + pad):r * (n + pad) + n, q * (n + pad):q * (n + pad) + n] = np.clip(im / max(v, 1e-9), -1, 1.5)
+    fig = plt.figure(figsize=(ncol * 0.9, nrow * 0.9 + 0.5))
+    ax = fig.add_axes([0, 0, 1, 1 - 0.5 / (nrow * 0.9 + 0.5)])
+    ax.imshow(M, origin="lower", cmap="gray", vmin=-1, vmax=1.5, interpolation="nearest")
+    ax.axis("off")
+    label = c.get("known") or ("PASS" if c.get("pass") else "low")
+    fig.text(0.01, 0.99, f"#{c.get('id')}  {label}  lh={c['lh']:.1f} (halves {c.get('lh_a', 0):.1f}/{c.get('lh_b', 0):.1f}, expected {c.get('exp_a', 0):.1f}/{c.get('exp_b', 0):.1f})  "
+             f"mag~{c['mag']:.2f}  nobs={c['nobs']}  d={c['dist'] or '-'} AU   [mean | median | epochs]",
+             va="top", fontsize=8)
+    fig.savefig(path, dpi=100)
+    plt.close(fig)
+
+
+def mark_aliases(cands, radius_px=6.0, frac=0.25, lh_ratio=0.6, log=print):
+    """A weaker track that runs within radius_px of a much stronger track in >= frac of the epochs mostly
+    collects that object's light where the two paths cross (or is a partial copy of it): flag it as an
+    alias ('DUP') of the stronger one. Two real objects crossing like that are rare; the stronger one stays."""
+    order = sorted(range(len(cands)), key=lambda i: -cands[i]["lh"])
+    strong = []        # indices of non-alias tracks, strongest first
+    n = 0
+    for i in order:
+        c = cands[i]
+        c["alias_of"] = None
+        for j in strong:
+            s = cands[j]
+            if c["lh"] > lh_ratio * s["lh"]:
+                continue
+            d = np.hypot(*(c["track"] - s["track"]).T)
+            if np.mean(d < radius_px) >= frac:
+                c["alias_of"] = j
+                c["_alias_obj"] = s
+                break
+        if c["alias_of"] is None:
+            strong.append(i)
+        else:
+            if c.get("pass"):
+                n += 1
+            c["pass"] = False
+    if n:
+        log(f"flagged {n} otherwise-passing tracks as aliases of stronger tracks (DUP)")
+    return cands
+
+
+def write_outputs(outdir, stack, cands, meta_info, log=print, max_plots=60):
+    outdir = Path(outdir)
+    (outdir / "cands").mkdir(parents=True, exist_ok=True)
+    rows = []
+    for i, c in enumerate(cands):
+        c["id"] = i + 1
+    for i, c in enumerate(cands):
+        sky = sky_positions(stack, c)
+        imid = len(stack.times) // 2
+        dt_h = (stack.zt[-1] - stack.zt[0]) * 24
+        rate = sky[0].separation(sky[-1]).arcsec / dt_h if dt_h > 0 else np.nan
+        if dt_h > 0:   # rate components (RA*cos(dec), Dec) in arcsec/h, for linking across nights
+            ra_rate = float(((sky[-1].ra.deg - sky[0].ra.deg + 180) % 360 - 180) * np.cos(sky[imid].dec.rad) * 3600 / dt_h)
+            dec_rate = float((sky[-1].dec.deg - sky[0].dec.deg) * 3600 / dt_h)
+        else:
+            ra_rate = dec_rate = np.nan
+        status = ("KNOWN" if c.get("known") else "DUP" if c.get("alias_of") is not None
+                  else ("low" if not c["pass"] else ("PASS" if c.get("checked") else "UNCHECKED")))
+        al = c.get("_alias_obj")
+        rows.append(dict(id=c["id"], status=status, alias_of=int(al["id"]) if al is not None and "id" in al else 0,
+                         known=c.get("known", ""), known_sep=c.get("known_sep", np.nan),
+                         lh=round(c["lh"], 2), mag=round(c["mag"], 2), nobs=c["nobs"],
+                         dist_hyp=c["dist"] or 0, rate_arcsec_h=round(rate, 3),
+                         ra_mid=round(sky[imid].ra.deg, 6), dec_mid=round(sky[imid].dec.deg, 6),
+                         mjd_mid=round(float(stack.times[imid]), 6), ra_rate=round(ra_rate, 3), dec_rate=round(dec_rate, 3),
+                         lh_half1=round(c["lh_a"], 2), lh_half2=round(c["lh_b"], 2),
+                         exp_half1=round(c["exp_a"], 2), exp_half2=round(c["exp_b"], 2),
+                         psf_corr=round(c["psf_corr"], 3), frac_pos=round(c["frac_pos"], 3),
+                         near_mask=round(c["near_mask"], 3), far_epochs=c.get("far_epochs", 0),
+                         far_snr=round(c.get("far_snr", 0.0), 2), far_ratio=round(c.get("far_ratio", 0.0), 2),
+                         mean_med=round(c["mean_med_ratio"], 3)))
+        # per-epoch astrometry (pixel-level; good to ~1")
+        Table(dict(mjd=stack.times, ra=sky.ra.deg, dec=sky.dec.deg,
+                   x=c["track"][:, 0], y=c["track"][:, 1])).write(outdir / "cands" / f"{c['id']:04d}_astrometry.csv",
+                                                                   overwrite=True)
+    tab = Table(rows=rows) if rows else Table()
+    tab.write(outdir / "candidates.ecsv", overwrite=True)
+    # plots for passing / known candidates first
+    order = sorted(range(len(cands)), key=lambda i: (not cands[i]["pass"] and not cands[i].get("known"), -cands[i]["lh"]))
+    for i in order[:max_plots]:
+        c = cands[i]
+        if "_st" not in c:      # stamps are only kept for top-ranked/passing tracks; recompute
+            _, c["_st"], c["_mean"], c["_med"] = metrics(stack, c)
+        plot_candidate(outdir / "cands" / f"{c['id']:04d}.png", stack, c, c["_st"], c["_mean"], c["_med"])
+    # html
+    h = [f"<html><head><meta charset='utf-8'><title>{html.escape(meta_info['name'])}</title>",
+         "<style>body{font-family:sans-serif}table{border-collapse:collapse}td,th{border:1px solid #ccc;"
+         "padding:2px 6px;font-size:13px}.PASS{background:#dfd}.KNOWN{background:#ddf}</style></head><body>",
+         f"<h2>{html.escape(meta_info['name'])}</h2><pre>{html.escape(json.dumps(meta_info, indent=1, default=str))}</pre>",
+         "<table><tr>" + "".join(f"<th>{k}</th>" for k in (rows[0].keys() if rows else [])) + "<th>stamps</th></tr>"]
+    for i in order:
+        r = rows[i]
+        img = f"cands/{r['id']:04d}.png"
+        link = f"<a href='{img}'>png</a>" if (outdir / img).exists() else ""
+        h.append(f"<tr class='{r['status']}'>" + "".join(f"<td>{html.escape(str(v))}</td>" for v in r.values())
+                 + f"<td>{link}</td></tr>")
+    h.append("</table></body></html>")
+    (outdir / "index.html").write_text("\n".join(h))
+    n_pass = sum(r["status"] == "PASS" for r in rows)
+    n_known = sum(r["status"] == "KNOWN" for r in rows)
+    n_unch = sum(r["status"] == "UNCHECKED" for r in rows)
+    log(f"report: {len(rows)} candidates ({n_known} known, {n_pass} unknown passing cuts"
+        + (f", {n_unch} UNCHECKED - known-object service failed" if n_unch else "") + f") -> {outdir / 'index.html'}")
+    return tab

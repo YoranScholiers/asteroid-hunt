@@ -1,0 +1,288 @@
+"""Recovery of single-night DECam candidates on other nights (forced shift-and-stack).
+
+A faint candidate from one night is only interesting once it is seen again. Other nights of the same
+field often have just a few exposures: far too few for a blind search, but enough to look at the one
+place the candidate must be. For each other night:
+
+  template   = median of the discovery night's exposures (the same field, stars and galaxies; a moving
+               object is gone from it), reprojected onto the other night's CCD
+  difference = other-night exposure - template, Gaussian PSF-matched (the sharper image is blurred)
+  search     = stack the PSF-filtered differences along the predicted path (linear motion from the
+               discovery night) over a small box of offsets (rate error, curvature) -> peak S/N
+  control    = the same box statistic at random places on the CCD: how high a peak does noise give?
+
+Verdicts: 'recovered' (peak well above the control boxes, brightness consistent), 'not seen'
+(expected S/N >= 5 but nothing there: the candidate is in trouble), 'too shallow' (expected S/N < 4).
+"""
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+from astropy.coordinates import SkyCoord
+from astropy.io import fits
+from astropy.table import Table
+from astropy.time import Time, TimeDelta
+from astropy.wcs import WCS
+from joblib import Parallel, delayed
+from scipy.ndimage import gaussian_filter
+
+from . import decam as D
+
+RUNS = Path("/data/runs")
+
+
+def _tol_arcsec(rate_arcsec_h, dt_days):
+    V = rate_arcsec_h * 24
+    return 5.0 + 0.03 * V * abs(dt_days) + 0.01 * V * dt_days ** 2
+
+
+def _nights_around(night, days):
+    t = Time(night)
+    return [(t + TimeDelta(d, format="jd")).iso[:10] for d in range(-days, days + 1) if d != 0]
+
+
+def _psi_phi(diff, var, sigma):
+    """Matched-filter maps for a Gaussian PSF of width sigma (normalised to unit sum)."""
+    bad = ~np.isfinite(diff) | ~np.isfinite(var) | (var <= 0)
+    w = np.where(bad, 0.0, 1.0 / np.where(bad, 1.0, var)).astype(np.float32)
+    d = np.where(bad, 0.0, diff).astype(np.float32)
+    psi = gaussian_filter(d * w, sigma, mode="constant")
+    # conv(w, psf^2): psf^2 is a Gaussian of width sigma/sqrt(2), scaled by 1/(4 pi sigma^2)
+    phi = gaussian_filter(w, sigma / np.sqrt(2), mode="constant") / (4 * np.pi * sigma ** 2)
+    return psi, phi
+
+
+def _box_stack(psis, phis, xy, half):
+    """Stack psi and phi over epochs along the predicted pixel positions xy (E,2) for every integer offset
+    in a (2 half + 1)^2 box. Returns (snr, flux, phi_sum, n_epochs) maps; NaN where poorly covered.
+    snr is robust: the weakest of the leave-one-epoch-out stacks (with >= 3 epochs), or of the single
+    epochs (with 2), so one exposure with an artefact (satellite trail, residual) cannot make a detection.
+    It is scaled to full-stack units (x sqrt(n/(n-1)) resp. x sqrt(2)) so it compares with snr_exp."""
+    n = 2 * half + 1
+    H, W = psis[0].shape
+    Ps, Fs = [], []
+    for psi, phi, (x, y) in zip(psis, phis, xy):
+        ix, iy = int(round(x)), int(round(y))
+        x0, y0 = ix - half, iy - half
+        if x0 < 0 or y0 < 0 or x0 + n > W or y0 + n > H:
+            continue
+        Ps.append(psi[y0:y0 + n, x0:x0 + n])
+        Fs.append(phi[y0:y0 + n, x0:x0 + n])
+    if not Ps:
+        nan = np.full((n, n), np.nan)
+        return nan, nan, np.zeros((n, n)), 0, nan
+    Ps, Fs = np.array(Ps), np.array(Fs)
+    P, F = Ps.sum(0), Fs.sum(0)
+    E = len(Ps)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        if E >= 3:
+            loo = (P[None] - Ps) / np.sqrt(F[None] - Fs)                 # (E, n, n)
+            snr = np.nanmin(loo, 0) * np.sqrt(E / (E - 1))
+        elif E == 2:
+            snr = np.nanmin(Ps / np.sqrt(Fs), 0) * np.sqrt(2)
+        else:
+            snr = P / np.sqrt(F)
+        flux = P / F
+        plain = P / np.sqrt(F)
+    # positions with little coverage (masked in most epochs) give meaningless ratios: drop them
+    good = F >= 0.5 * np.median(F[F > 0]) if (F > 0).any() else F > 0
+    if E >= 2:   # every epoch must cover the position for the robust statistic
+        good &= (Fs > 0.25 * np.median(Fs[Fs > 0])).all(0)
+    snr = np.where(good, snr, np.nan)
+    flux = np.where(good, flux, np.nan)
+    plain = np.where(good, plain, np.nan)
+    return snr, flux, F, E, plain
+
+
+_relative_scale = D.relative_scale      # shared with the search loader
+
+
+def _load_on(ref_hdr, shape, paths, ccdnum, n_jobs=8):
+    res = Parallel(n_jobs=n_jobs)(delayed(D._load_one)(p[0], p[1], ccdnum, ref_hdr, shape) for p in paths)
+    return res
+
+
+def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_control=200, log=print, seed=1):
+    run = Path(run if str(run).startswith("/") else RUNS / run)
+    info = json.loads((run / "run.json").read_text())
+    if info.get("survey") != "decam":
+        raise SystemExit("recovery is implemented for DECam runs")
+    ccdnum = int(ccd or info["ccdnum"])
+    disc = json.loads((run / "exposures.json").read_text())
+    filt = disc[0]["filter"]
+    cands = Table.read(run / "candidates.ecsv")
+    if ids:
+        cands = cands[np.isin(cands["id"], ids)]
+    else:
+        cands = cands[np.isin(cands["status"], ["PASS", "UNCHECKED", "KNOWN"])]
+    if "mjd_mid" not in cands.colnames:
+        raise SystemExit("candidates.ecsv lacks mjd_mid/ra_rate/dec_rate: revet the run first")
+    if len(cands) == 0:
+        log("no candidates to recover")
+        return None
+    nights = nights or _nights_around(info["night"], days)
+    log(f"== recovery for {run.name}: {len(cands)} candidates, nights {', '.join(nights)}, CCD {ccdnum}")
+
+    # template: the discovery night's median (cached files, no new downloads)
+    sel = [disc[i] for i in np.unique(np.linspace(0, len(disc) - 1, min(n_template, len(disc))).astype(int))]
+    tpaths = [p for p in D.fetch(sel, ccdnum, log=log) if p is not None]
+    rows = []
+    rng = np.random.default_rng(seed)
+    for night in nights:
+        ex = [e for e in D.find_exposures(night, info.get("proposal"), info["ra"], info["dec"])
+              if e["filter"] == filt]
+        if not ex:
+            log(f"{night}: no {filt} exposures of this field")
+            continue
+        paths = D.fetch(ex, ccdnum, log=log)
+        okp = [(e, p) for e, p in zip(ex, paths) if p is not None]
+        if not okp:
+            continue
+        t0 = time.time()
+        with fits.open(okp[0][1][0]) as h:
+            ext = next(x for x in h[1:] if x.data is not None)
+            ref_hdr = WCS(ext.header).to_header(relax=True)
+            shape = ext.data.shape
+        wcs = WCS(ref_hdr)
+        tl = [r for r in _load_on(ref_hdr, shape, tpaths, ccdnum) if np.isfinite(r[4])]
+        tcube = np.stack([r[0] for r in tl])
+        tmpl = D._nanmedian_rows(tcube)
+        s_t = float(np.median([r[2] for r in tl])) / 2.355
+        del tcube, tl
+        # static sources as in the search (their residuals would dominate both the box and the controls)
+        bright = D.template_source_mask(tmpl, s_t * 2.355, nsig=3.0)
+        rl = _load_on(ref_hdr, shape, [p for _, p in okp], ccdnum)
+        psis, phis, mjds = [], [], []
+        for img, mjd, fwhm, _, zp in rl:
+            s_i = fwhm / 2.355
+            if np.isnan(img).mean() > 0.5:    # e.g. a twilight exposure: almost everything saturated
+                log(f"   exposure at MJD {mjd:.4f}: {np.isnan(img).mean():.0%} masked; skipped")
+                continue
+            if not np.isfinite(zp):      # no CP zero point: scale to the template on its bright sources
+                k = _relative_scale(img, tmpl, bright, s_i, s_t)
+                if k is None:
+                    log(f"   exposure at MJD {mjd:.4f}: no MAGZERO and no usable stars; skipped")
+                    continue
+                img = img * k
+                log(f"   exposure at MJD {mjd:.4f}: no MAGZERO; scaled to the template (factor {k:.4g})")
+            if s_i >= s_t:
+                t_m, i_m, s = gaussian_filter(np.nan_to_num(tmpl), np.sqrt(s_i ** 2 - s_t ** 2)), img, s_i
+                t_m[~np.isfinite(tmpl)] = np.nan
+            else:
+                i_m = gaussian_filter(np.nan_to_num(img), np.sqrt(s_t ** 2 - s_i ** 2))
+                i_m[~np.isfinite(img)] = np.nan
+                t_m, s = tmpl, s_t
+            diff = i_m - t_m
+            diff[bright] = np.nan
+            sig = 1.4826 * np.nanmedian(np.abs(diff[::4, ::4] - np.nanmedian(diff[::4, ::4])))
+            diff[np.abs(diff) > 200 * sig] = np.nan
+            # smooth leftover background (twilight gradients, scattered light) on 64-px scales
+            import sep
+            dd = np.ascontiguousarray(np.nan_to_num(diff), dtype=np.float32)
+            bkg = sep.Background(dd, mask=~np.isfinite(diff), bw=64, bh=64, fw=3, fh=3)
+            diff -= bkg.back()
+            sig = 1.4826 * np.nanmedian(np.abs(diff[::4, ::4] - np.nanmedian(diff[::4, ::4])))
+            psi, phi = _psi_phi(diff, np.full(shape, sig ** 2, np.float32), s)
+            psis.append(psi)
+            phis.append(phi)
+            mjds.append(mjd)
+        mjds = np.array(mjds)
+        log(f"{night}: {len(mjds)} exposures differenced against the discovery-night template "
+            f"({time.time() - t0:.0f} s); static-source mask {bright.mean():.1%}")
+        if not len(mjds):
+            continue
+        H, W = shape
+        for c in cands:
+            dt_d = float(np.mean(mjds) - c["mjd_mid"])
+            dth = (mjds - c["mjd_mid"]) * 24
+            dec = c["dec_mid"] + c["dec_rate"] * dth / 3600
+            ra = c["ra_mid"] + c["ra_rate"] * dth / 3600 / np.cos(np.radians(c["dec_mid"]))
+            x, y = wcs.world_to_pixel(SkyCoord(ra, dec, unit="deg"))
+            xy = np.column_stack([x, y])
+            rate = float(np.hypot(c["ra_rate"], c["dec_rate"]))
+            half = int(np.ceil(_tol_arcsec(rate, dt_d) / D.PIXSCALE))
+            on = (x > half) & (x < W - half) & (y > half) & (y < H - half)
+            kn = str(c["known"]) if "known" in c.colnames else ""
+            row = dict(id=int(c["id"]), status=str(c["status"]), known="" if kn in ("--", "None") else kn,
+                       night=night, n_exp=len(mjds), dt_days=round(dt_d, 3), box_arcsec=round(half * D.PIXSCALE, 1),
+                       mag_disc=float(c["mag"]))
+            if not on.any():
+                rows.append(dict(row, verdict="off CCD", snr=np.nan, snr_exp=np.nan, flux_ratio=np.nan,
+                                 offset_arcsec=np.nan, control_p99=np.nan, p_value=np.nan))
+                continue
+            snr, flux, F, E, _ = _box_stack(psis, phis, xy[on], half)
+            # empirical noise scaling (reprojection correlates pixels) and look-elsewhere control:
+            # the same box statistic at random places
+            ctrl, ctrl_all = [], []
+            for _ in range(n_control):
+                ox, oy = rng.uniform(half + 50, W - half - 50), rng.uniform(half + 50, H - half - 50)
+                cxy = xy[on] - xy[on].mean(0) + [ox, oy]
+                cs, _, _, _, cp = _box_stack(psis, phis, cxy, half)
+                if np.isfinite(cs).mean() > 0.7:
+                    ctrl.append(np.nanmax(cs))
+                    ctrl_all.append(cp[np.isfinite(cp)].ravel()[::7])   # noise scale from the plain stack
+            scale = 1.4826 * np.nanmedian(np.abs(np.concatenate(ctrl_all))) if ctrl_all else 1.0
+            snr_n = snr / scale
+            ctrl = np.array(ctrl) / scale
+            k = np.nanargmax(snr_n) if np.isfinite(snr_n).any() else None
+            if k is None:
+                continue
+            iy, ix = np.unravel_index(k, snr_n.shape)
+            f_disc = 10 ** (-0.4 * (float(c["mag"]) - D.ZP_COMMON))
+            peak = float(snr_n[iy, ix])
+            Fm = float(np.median(F[np.isfinite(snr_n)]))       # typical coverage in the box
+            snr_exp = float(f_disc * np.sqrt(Fm) / scale) if Fm > 0 else np.nan
+            fr = float(flux[iy, ix] / f_disc)
+            p99 = float(np.percentile(ctrl, 99)) if len(ctrl) else np.nan
+            pval = float((np.sum(ctrl >= peak) + 1) / (len(ctrl) + 1)) if len(ctrl) else np.nan
+            if peak >= max(5.0, p99) and 0.4 <= fr <= 2.5:
+                verdict = "recovered"
+            elif snr_exp < 4:
+                verdict = "too shallow"
+            elif peak < 3 or fr < 0.3:
+                verdict = "not seen"
+            else:
+                verdict = "inconclusive"
+            rows.append(dict(row, verdict=verdict, snr=round(peak, 2), snr_exp=round(snr_exp, 2),
+                             flux_ratio=round(fr, 2),
+                             offset_arcsec=round(float(np.hypot(ix - half, iy - half) * D.PIXSCALE), 2),
+                             control_p99=round(p99, 2), p_value=round(pval, 4)))
+            _plot(run / "recovery" / f"{int(c['id']):04d}_{night}.png", psis, phis, xy[on], half, ix - half,
+                  iy - half, snr_n, f"#{int(c['id'])} {night}: {verdict}  S/N {peak:.1f} (expected {snr_exp:.1f}, "
+                                     f"control 99% {p99:.1f})  flux ratio {fr:.2f}")
+        del psis, phis
+    t = Table(rows=rows) if rows else Table()
+    if rows:
+        (run / "recovery").mkdir(exist_ok=True)
+        t.write(run / "recovery.ecsv", overwrite=True)
+        t.pprint(max_lines=80, max_width=200)
+    log(f"recovery done; archive usage {D.usage()}")
+    return t
+
+
+def _plot(path, psis, phis, xy, half, dx, dy, snr_n, title, r=20):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # S/N-weighted stack of matched-filter flux around the best position
+    P = np.zeros((2 * r + 1, 2 * r + 1))
+    F = np.zeros_like(P)
+    for psi, phi, (x, y) in zip(psis, phis, xy):
+        ix, iy = int(round(x)) + dx, int(round(y)) + dy
+        if r <= ix < psi.shape[1] - r and r <= iy < psi.shape[0] - r:
+            P += psi[iy - r:iy + r + 1, ix - r:ix + r + 1]
+            F += phi[iy - r:iy + r + 1, ix - r:ix + r + 1]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        S = P / np.sqrt(F)
+    fig, ax = plt.subplots(1, 2, figsize=(8, 4.3))
+    ax[0].imshow(S, origin="lower", cmap="gray", vmin=-3, vmax=6)
+    ax[0].set_title("stack at best offset (S/N)", fontsize=9)
+    ax[1].imshow(snr_n, origin="lower", cmap="viridis", vmin=-3, vmax=max(6, np.nanmax(snr_n)),
+                 extent=[-half - .5, half + .5, -half - .5, half + .5])
+    ax[1].plot([0], [0], "w+", ms=12)
+    ax[1].set_title("S/N over the search box (+ = prediction)", fontsize=9)
+    fig.suptitle(title, fontsize=9)
+    fig.savefig(path, dpi=90)
+    plt.close(fig)

@@ -1,0 +1,326 @@
+"""Autopilot: keep the search going on TNO-friendly, multi-night DECam fields within a daily archive budget.
+
+Runs inside the dashboard container, started by a host timer (`python -m hunt autopilot tick`, hourly).
+Each tick:
+  1. notifies (ntfy, optional) about new multi-night links of unknown objects and about failed jobs;
+  2. does nothing else while a job is queued or running;
+  3. re-runs mpc-check once for runs whose JPL/MPC check failed (>= 6 h later);
+  4. queues the next field(s) of the ranked plan as a decam-batch job, up to `nights_per_day` nights per day.
+Never submits anything to the MPC. Archive politeness: only queues work; the download limits in decam.py apply,
+and an archive outage (batch exit code 3) pauses the autopilot for a day.
+
+Ranking ("good for TNOs"): fields near the ecliptic, outside the Milky Way, with several nights within
+`max_gap` days (a second night is what confirms a slow candidate), many exposures per night (depth), and a
+red/wide filter (TNOs are red; VR is DECam's widest band).
+"""
+import json
+import math
+import os
+import time
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import numpy as np
+
+DATA = Path("/data")
+STATE = DATA / "autopilot" / "state.json"
+CONFIG = DATA / "autopilot" / "config.json"
+PLAN = DATA / "plans" / "autopilot_tno.ecsv"
+SEQUENCES = DATA / "decam" / "sequences.json"
+API = "http://127.0.0.1:8890/api"
+
+DEFAULTS = dict(enabled=False, nights_per_day=3, max_nights_per_field=3, ccds="28", ntfy_url="", ntfy_token="",
+                min_n=30, max_beta=15.0, min_gal_b=15.0, max_gap_days=4, min_free_gb=50)
+# max_gap_days 4: with one CCD (9x18 arcmin) a TNO at ~3"/h drifts ~5 arcmin in 4 days and stays on the chip;
+# main-belt asteroids (~30"/h) leave it within a day, so only consecutive nights can link those.
+# depth/usefulness bonus per filter for TNOs (mag-like): VR widest, TNOs are red (r/i better than g)
+FILTER_BONUS = {"VR": 0.6, "r": 0.3, "i": 0.15, "g": 0.0, "z": -0.3, "Y": -1.0, "u": -1.0}
+
+
+def _load(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except Exception:
+        return default
+
+
+def config():
+    c = dict(DEFAULTS)
+    c.update(_load(CONFIG, {}))
+    return c
+
+
+def _save(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, indent=1, default=str))
+    tmp.replace(path)
+
+
+def _filters(r):
+    return [f.strip() for f in r.get("filters", []) if f.strip() and f.strip() != "?"]
+
+
+def _best_filter(r):
+    fs = _filters(r)
+    return max(fs, key=lambda f: FILTER_BONUS.get(f, -1.0)) if fs else "?"
+
+
+def unit_key(night, ra, dec, ccd):
+    """Same key as cmd_decam_batch uses in its .done/.failed files."""
+    return f"{night}_{float(ra):.1f}_{float(dec):+.1f}_c{int(ccd):02d}"
+
+
+def rank(cfg=None, exclude=()):
+    """Campaigns (one field, nights within max_gap days of each other), best first.
+    exclude: unit keys (ccd 28 style) to leave out (done or failing)."""
+    from astropy.coordinates import SkyCoord
+    cfg = cfg or config()
+    seq = json.loads(SEQUENCES.read_text())
+    rows = [r for r in seq if r["n"] >= cfg["min_n"] and abs(r.get("beta", 99)) <= cfg["max_beta"]]
+    if not rows:
+        return []
+    gb = SkyCoord([r["ra"] for r in rows], [r["dec"] for r in rows], unit="deg").galactic.b.deg
+    rows = [r for r, b in zip(rows, gb) if abs(b) >= cfg["min_gal_b"]]
+    ccd = int(str(cfg["ccds"]).split(",")[0].split("-")[0])
+    rows = [r for r in rows if unit_key(r["night"], r["ra"], r["dec"], ccd) not in set(exclude)]
+    # fields: positions within 0.1 deg (DECam pointings of one field repeat to a few arcmin)
+    fields = []
+    for r in sorted(rows, key=lambda r: r["night"]):
+        for f in fields:
+            if abs(f[0]["dec"] - r["dec"]) < 0.1 and \
+                    abs(f[0]["ra"] - r["ra"]) * math.cos(math.radians(r["dec"])) < 0.1:
+                f.append(r)
+                break
+        else:
+            fields.append([r])
+    camps = []
+    for f in fields:          # split each field into campaigns: consecutive nights with gaps <= max_gap
+        cur = [f[0]]
+        for r in f[1:]:
+            gap = (date.fromisoformat(r["night"]) - date.fromisoformat(cur[-1]["night"])).days
+            span = (date.fromisoformat(r["night"]) - date.fromisoformat(cur[0]["night"])).days
+            if span <= cfg["max_gap_days"] and r["night"] != cur[-1]["night"]:
+                cur.append(r)          # whole campaign within max_gap_days: TNOs stay on the one CCD
+            elif gap > 0:
+                camps.append(cur)
+                cur = [r]
+        camps.append(cur)
+    out = []
+    for c in camps:
+        # the deepest night per date, then up to max_nights spread over the campaign (longest arc)
+        k = cfg["max_nights_per_field"]
+        if len(c) > k:
+            idx = np.unique(np.round(np.linspace(0, len(c) - 1, k)).astype(int))
+            c = [c[i] for i in idx]
+        nn = len(c)
+        n_med = float(np.median([r["n"] for r in c]))
+        filt = max((_best_filter(r) for r in c), key=lambda f: FILTER_BONUS.get(f, -1.0))
+        beta = float(np.median([abs(r.get("beta", 0)) for r in c]))
+        score = (1.5 * min(nn, 3) + 1.25 * math.log10(n_med) + FILTER_BONUS.get(filt, -1.0) - 0.05 * beta)
+        out.append(dict(score=round(score, 2), nights=nn, n_med=n_med, filter=filt, beta=round(beta, 1),
+                        ra=c[0]["ra"], dec=c[0]["dec"], rows=c))
+    out.sort(key=lambda c: -c["score"])
+    return out
+
+
+def write_plan(camps, path=PLAN):
+    """Flattened plan in decam-batch format; campaigns stay contiguous, best first."""
+    from astropy.table import Table
+    rows = [(r["night"], float(r["ra"]), float(r["dec"]), r["proposal"], int(r["n"]), float(r.get("beta", np.nan)),
+             ",".join(_filters(r)), i) for i, c in enumerate(camps) for r in c["rows"]]
+    t = Table(rows=rows, names=("night", "ra", "dec", "proposal", "n", "beta", "filters", "campaign"))
+    t.meta.update(survey="decam", note="autopilot TNO ranking: multi-night fields first")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    t.write(path, overwrite=True)
+    return t
+
+
+def _keys_in(path):
+    p = Path(path)
+    return p.read_text().split() if p.exists() else []
+
+
+def _all_done():
+    """Units finished under any plan (decam-batch .done files) or present as a run directory."""
+    done = set()
+    for f in (DATA / "plans").glob("*.done"):
+        done |= set(_keys_in(f))
+    for d in (DATA / "runs").glob("decam_*_c[0-9][0-9]"):
+        p = d.name.split("_")          # decam_<night>_<ra>_<dec>_cNN
+        if len(p) == 5 and (d / "candidates.ecsv").exists():
+            done.add(f"{p[1]}_{p[2]}_{p[3] if p[3].startswith('-') else '+' + p[3]}_{p[4]}")
+    return done
+
+
+def _failing(plan=PLAN, times=2):
+    """Units that failed at least `times` times (e.g. proprietary data, broken files): skip them."""
+    p = plan.with_suffix(".failed")
+    if not p.exists():
+        return set()
+    from collections import Counter
+    cnt = Counter(ln.split("\t")[0] for ln in p.read_text().splitlines() if ln.strip())
+    return {k for k, n in cnt.items() if n >= times}
+
+
+# ------------------------------------------------------------------ queue / notifications
+def _api(path, body=None):
+    req = urllib.request.Request(f"{API}{path}", headers={"X-Token": os.environ.get("JUPYTER_TOKEN", ""),
+                                                         "Content-Type": "application/json"},
+                                 data=json.dumps(body).encode() if body is not None else None)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read())
+
+
+def submit(cmd, args, label):
+    return _api("/jobs", dict(cmd=cmd, args=args, label=f"[autopilot] {label}"))
+
+
+def notify(cfg, title, msg, log=print):
+    log(f"notify: {title}: {msg}")
+    if not cfg.get("ntfy_url"):
+        return
+    try:
+        h = {"Title": title, "Tags": "telescope"}
+        if cfg.get("ntfy_token"):          # a post-only ntfy account is enough
+            h["Authorization"] = f"Bearer {cfg['ntfy_token']}"
+        req = urllib.request.Request(cfg["ntfy_url"], data=msg.encode(), headers=h)
+        urllib.request.urlopen(req, timeout=20).read()
+    except Exception as e:
+        log(f"ntfy failed: {e!r}")
+
+
+def _new_links(state):
+    """Multi-night links without a known-object match that were not reported yet (no positions in messages)."""
+    from astropy.table import Table
+    f = DATA / "links" / "links.ecsv"
+    if not f.exists():
+        return []
+    t = Table.read(f)
+    seen = set(state.setdefault("links_notified", []))
+    out = []
+    for lid in sorted(set(t["link"])):
+        g = t[t["link"] == lid]
+        if any(str(k).strip() not in ("", "--", "None") for k in g["known"]):
+            continue          # a known object
+        if "REPORTED" in set(g["status"]) or not any(s in ("PASS", "UNCHECKED") for s in g["status"]):
+            continue          # already reported to the MPC (by someone, or by us)
+        key = "+".join(sorted(f"{r['run']}#{r['id']}" for r in g))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((key, int(g["n_nights"][0]), float(np.median(g["mag"])),
+                    float(np.median(np.hypot(g["ra_rate"], g["dec_rate"])))))
+    state["links_notified"] = sorted(seen)
+    return out
+
+
+def tick(log=print, dry=False):
+    cfg = config()
+    state = _load(STATE, {})
+    now = datetime.now(timezone.utc)
+    today = now.date().isoformat()
+
+    # 1. notifications
+    for key, nn, mag, rate in _new_links(state):
+        notify(cfg, "asteroid-hunt: object on several nights",
+               f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}. "
+               "Check the dashboard / Links page.", log)
+    try:
+        jobs = _api("/jobs")
+    except Exception as e:
+        log(f"dashboard not reachable: {e!r}")
+        _save(STATE, state)
+        return
+    seen_jobs = set(state.setdefault("jobs_seen", []))
+    for j in jobs:
+        if j["status"] in ("failed", "done") and j["id"] not in seen_jobs and "[autopilot]" in (j.get("label") or ""):
+            seen_jobs.add(j["id"])
+            if j["status"] == "failed" or (j.get("rc") not in (0, None)):
+                if j.get("rc") == 3:
+                    state["pause_until"] = (now + timedelta(days=1)).isoformat()
+                    notify(cfg, "asteroid-hunt: archive unavailable",
+                           "NOIRLab archive reported a problem; autopilot pauses for 24 h.", log)
+                else:
+                    notify(cfg, "asteroid-hunt: job failed", f"{j.get('label')} (rc {j.get('rc')}), see {j.get('log')}", log)
+    state["jobs_seen"] = sorted(seen_jobs)[-500:]
+
+    if not cfg["enabled"]:
+        log("autopilot disabled (config.json: enabled=false): notifications only")
+        _save(STATE, state)
+        return
+    if any(j["status"] in ("queued", "running") for j in jobs):
+        log("queue busy: nothing to do")
+        _save(STATE, state)
+        return
+    if state.get("pause_until") and now < datetime.fromisoformat(state["pause_until"]):
+        log(f"paused until {state['pause_until']}")
+        _save(STATE, state)
+        return
+    st = os.statvfs(str(DATA))
+    if st.f_bavail * st.f_frsize / 1e9 < cfg["min_free_gb"]:
+        notify(cfg, "asteroid-hunt: disk almost full", "Autopilot stopped queueing new fields.", log)
+        _save(STATE, state)
+        return
+
+    # 3. one retry of failed identity checks (JPL busy etc.), >= 6 h after the run
+    retried = set(state.setdefault("mpc_retried", []))
+    todo = []
+    for rj in sorted((DATA / "runs").glob("decam_*/run.json")):
+        info = _load(rj, {})
+        flags = [f.get("code") for f in info.get("flags", [])]
+        if "identity_check_incomplete" in flags and rj.parent.name not in retried \
+                and time.time() - rj.stat().st_mtime > 6 * 3600:
+            todo.append(rj.parent.name)
+    if todo:
+        if not dry:
+            submit("mpc-check", todo[:10], f"retry identity check of {len(todo[:10])} run(s)")
+        state["mpc_retried"] = sorted(retried | set(todo[:10]))
+        log(f"queued mpc-check retry: {todo[:10]}")
+        _save(STATE, state)
+        return
+
+    # 4. next field(s) within today's budget
+    used = state.setdefault("nights_queued", {}).get(today, 0)
+    budget = cfg["nights_per_day"] - used
+    if budget <= 0:
+        log(f"daily budget used ({used} nights today)")
+        _save(STATE, state)
+        return
+    camps = rank(cfg, exclude=_all_done() | _failing())
+    if not camps:
+        log("nothing left in the plan")
+        _save(STATE, state)
+        return
+    t = write_plan(camps)
+    # decam-batch runs the first --top rows that are not done: take whole campaigns that fit the budget
+    top, n = 0, 0
+    for c in camps:
+        if n and n + c["nights"] > budget:
+            break
+        top += c["nights"]
+        n += c["nights"]
+        if n >= budget:
+            break
+    first = camps[0]
+    label = (f"{n} night(s): field RA {first['ra']:.1f} Dec {first['dec']:+.1f}, {first['nights']} night(s) "
+             f"{first['filter']}, score {first['score']}")
+    if not dry:
+        submit("decam-batch", [str(PLAN), "--top", str(top), "--ccds", str(cfg["ccds"])], label)
+    state["nights_queued"][today] = used + n
+    state["nights_queued"] = dict(sorted(state["nights_queued"].items())[-30:])
+    log(f"queued decam-batch --top {top}: {label}")
+    _save(STATE, state)
+
+
+def status(log=print):
+    cfg = config()
+    state = _load(STATE, {})
+    camps = rank(cfg, exclude=_all_done() | _failing())
+    log(f"enabled: {cfg['enabled']}; {cfg['nights_per_day']} nights/day; ntfy: {'on' if cfg['ntfy_url'] else 'off'}")
+    log(f"nights queued recently: {state.get('nights_queued', {})}")
+    log(f"fields left: {len(camps)} ({sum(c['nights'] > 1 for c in camps)} with several nights)")
+    for c in camps[:15]:
+        log(f"  score {c['score']:5.2f}  {c['nights']} night(s)  {c['rows'][0]['night']}..{c['rows'][-1]['night']}  "
+            f"RA {c['ra']:6.1f} Dec {c['dec']:+5.1f}  n~{c['n_med']:.0f}  {c['filter']:2s}  |beta| {c['beta']}")

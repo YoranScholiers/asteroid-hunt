@@ -1,0 +1,62 @@
+# Shared settings for every service (GPU access, volumes). Services below add ports/commands.
+x-hunt: &hunt
+    build: .
+    image: asteroid-hunt/kbmod:latest
+    environment:
+      - JUPYTER_TOKEN=${JUPYTER_TOKEN:?set JUPYTER_TOKEN in .env}
+      - LD_LIBRARY_PATH=/usr/lib/nvidia-host
+      - PYTHONPATH=/work
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./notebooks:/work/notebooks
+      - ./scripts:/work/scripts
+      - ./hunt:/work/hunt
+      - ./config:/work/config
+      # Data dir: DATA_DIR in .env (images, runs, caches; hundreds of GB).
+      # create_host_path: false -> refuse to start if the drive isn't mounted,
+      # instead of silently creating an empty dir on the system SSD.
+      - type: bind
+        source: ${DATA_DIR:?set DATA_DIR in .env}
+        target: /data
+        bind:
+          create_host_path: false
+      # --- GPU access WITHOUT nvidia-container-toolkit ---
+      # Mount the host driver's user-space libs (via their .so.1 symlinks, so a
+      # driver update only needs a container restart) + nvidia-smi.
+      - /usr/lib/libcuda.so.1:/usr/lib/nvidia-host/libcuda.so.1:ro
+      - /usr/lib/libnvidia-ml.so.1:/usr/lib/nvidia-host/libnvidia-ml.so.1:ro
+      - /usr/lib/libnvidia-ptxjitcompiler.so.1:/usr/lib/nvidia-host/libnvidia-ptxjitcompiler.so.1:ro
+      - /usr/lib/libnvidia-nvvm.so.4:/usr/lib/nvidia-host/libnvidia-nvvm.so.4:ro
+      - /usr/lib/libnvidia-gpucomp.so:/usr/lib/nvidia-host/libnvidia-gpucomp.so.${NVIDIA_DRIVER_VERSION:-620.73.04}:ro
+      - /usr/bin/nvidia-smi:/usr/bin/nvidia-smi:ro
+    devices:
+      - /dev/nvidia0
+      - /dev/nvidiactl
+      - /dev/nvidia-uvm
+      - /dev/nvidia-uvm-tools
+    # Once nvidia-container-toolkit is installed you can delete the driver-lib
+    # mounts, the devices: block and LD_LIBRARY_PATH, and use this instead:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+    shm_size: "2gb"
+
+services:
+  kbmod:                               # Jupyter + `docker compose run --rm kbmod python -m hunt ...`
+    <<: *hunt
+    container_name: asteroid-hunt
+    ports:
+      - "127.0.0.1:8888:8888"          # Jupyter, localhost only
+    restart: unless-stopped
+
+  dashboard:                           # web UI: http://127.0.0.1:8890/?token=<JUPYTER_TOKEN>
+    <<: *hunt
+    container_name: asteroid-hunt-dashboard
+    command: ["python", "-m", "hunt.dashboard"]
+    ports:
+      - "127.0.0.1:8890:8890"          # localhost only
+    restart: unless-stopped
