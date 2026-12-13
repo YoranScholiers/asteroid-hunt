@@ -60,7 +60,7 @@ p{margin:0 0 14px}.mute{color:#777}.small{font-size:14px}.red{color:#c8102e}
 .find{display:grid;grid-template-columns:120px 1fr;gap:24px;padding:22px 0;border-top:1px solid #e5e5e5}
 .finds .find:last-child{border-bottom:1px solid #e5e5e5}.find h3{margin-bottom:4px}.find p{margin:0 0 8px;color:#333}
 .st{font-size:14px;color:#777}.dim{opacity:.45}
-img.px{image-rendering:pixelated;display:block;background:#eee}
+img.px{image-rendering:pixelated;display:block;background:#111}
 .find img.px{width:120px;height:120px}
 .nums{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
 .nums div{font-size:14px;color:#777}.nums b{display:block;font-size:34px;font-weight:500;color:#111;letter-spacing:-.02em;
@@ -159,7 +159,7 @@ def _detector(i):
 
 def _stamp(src, dst):
     """Crop the stacked ('mean') panel out of a candidate mosaic PNG (bottom-left square, see vet.plot_candidate)
-    and save it as a small negative image: dark object on light sky, as astronomers often view faint things."""
+    and save it as a small image (white object on dark sky, contrast stretched)."""
     from PIL import Image, ImageOps
     if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
         return True
@@ -167,7 +167,7 @@ def _stamp(src, dst):
         im = Image.open(src).convert("L")
         w, h = im.size
         n = int(round(25 * w / (12 * 27)))       # 25-px stamps on a 27-px grid, 12 columns
-        ImageOps.autocontrast(ImageOps.invert(im.crop((0, h - n, n, h))), cutoff=1).save(dst)
+        ImageOps.autocontrast(im.crop((0, h - n, n, h)), cutoff=1).save(dst)
         return True
     except Exception:
         return False
