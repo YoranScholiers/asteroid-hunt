@@ -29,6 +29,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   for Jupyter and is often not running.
 - `docker compose restart dashboard` is needed after editing `dashboard.py`/`dashboard.html` or `ALLOWED_CMDS`.
   It **kills running jobs**, so check that the queue is idle first (`/api/jobs`).
+- **Memory: 31 GB RAM, shared with the desktop.** A TNO-mode DECam stack of ~130 exposures takes ~14 GB, an asteroid
+  run ~6 GB. Never load two stacks at once: scripts that call `decam.load_sequence` (validation scripts, ades) must
+  wait until the job queue is idle, not run beside a job. Check `free -g` before starting heavy work.
 - GPU lock: fcntl flock on `/data/.gpu.lock` (JSON holder info). Searches, revets and recover take it.
 - `revet <run>` re-applies the cuts from `search_results.npz` (no search, no download). Use it after changing
   vetting code. Re-run injection/scramble runs too, to check that the change doesn't hurt completeness or false positives.
