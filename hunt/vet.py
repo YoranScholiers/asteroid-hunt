@@ -158,8 +158,50 @@ def known_objects(stack, log=print):
             err = e
         import time as _t
         _t.sleep(30 * (attempt + 1))
-    log(f"SkyBoT FAILED ({err.__class__.__name__}: {str(err)[:120]}): candidates marked UNCHECKED")
+    log(f"SkyBoT FAILED ({err.__class__.__name__}: {str(err)[:120]}); trying JPL sb_ident instead")
+    try:
+        t = known_from_jpl(stack, cen, corners, tmid)
+        log(f"JPL sb_ident (SkyBoT fallback): {len(t)} known objects in the field at MJD {tmid:.3f}")
+        return (t if len(t) else None), tmid, True
+    except Exception as e:      # noqa: BLE001 - any failure means: not checked
+        log(f"JPL sb_ident FAILED too ({e.__class__.__name__}: {str(e)[:120]}): candidates marked UNCHECKED")
     return None, tmid, False
+
+
+def _jpl_name(raw):
+    """sb_ident names -> (SkyBoT-style name, number): '433 Eros (A898 PA)' -> ('Eros', 433),
+    '12345 (2000 AB1)' -> ('2000 AB1', 12345), '(2019 QE112)' -> ('2019 QE112', None)."""
+    import re
+    raw = raw.strip()
+    m = re.match(r"^(\d+)\s+(.*?)\s*(?:\((.+)\))?$", raw)
+    if m:
+        num, nm, des = int(m.group(1)), m.group(2).strip(), (m.group(3) or "").strip()
+        return (nm or des or str(num)), num
+    m = re.match(r"^\((.+)\)$", raw)
+    return (m.group(1).strip() if m else raw), None
+
+
+def known_from_jpl(stack, cen, corners, tmid):
+    """Known objects from JPL's Small-Body Identification API, as a table with SkyBoT's columns (Name, Number,
+    Type, RA, DEC, RA_rate, DEC_rate, V, posunc). Same cache and politeness as mpc-check (hunt/mpc.py)."""
+    from astropy.table import Table
+    from .mpc import sb_ident
+    dra, dde = cen.spherical_offsets_to(corners)
+    hw_ra = float(np.max(np.abs(dra.deg))) + 0.02
+    hw_de = float(np.max(np.abs(dde.deg))) + 0.02
+    rows, _ = sb_ident(float(cen.ra.deg), float(cen.dec.deg), hw_ra, hw_de, float(tmid), stack.mpc_code)
+    names = [_jpl_name(r["name"]) for r in rows]
+    t = Table()
+    t["Name"] = [n for n, _ in names]
+    t["Number"] = [num if num is not None else 0 for _, num in names]
+    t["Type"] = ["?"] * len(rows)
+    t["RA"] = np.array([r["ra"] for r in rows], float) * u.deg
+    t["DEC"] = np.array([r["dec"] for r in rows], float) * u.deg
+    t["RA_rate"] = np.array([r["ra_rate"] for r in rows], float) * u.arcsec / u.h
+    t["DEC_rate"] = np.array([r["dec_rate"] for r in rows], float) * u.arcsec / u.h
+    t["V"] = np.array([r["V"] for r in rows], float)
+    t["posunc"] = np.nan_to_num(np.array([r["err_arcsec"] for r in rows], float)) * u.arcsec
+    return t
 
 
 def _cand_motion(stack, c, imid):

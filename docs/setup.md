@@ -88,7 +88,16 @@ Docker refuses to start the containers if `DATA_DIR` doesn't exist, so put it on
 make sure that drive is mounted.
 
 
-## Self-test
+## Tests
+
+Fast unit tests (no GPU, network or data), using only the standard library:
+
+```bash
+docker compose run --rm --no-deps -T -v "$PWD/tests:/work/tests:ro" dashboard \
+    sh -c "cd /work && python -m unittest discover -s tests -v"
+```
+
+## GPU self-test
 
 `scripts/synthetic_test.py` builds 10 synthetic 512x512 frames and injects a moving
 object (x=40, y=60, vx=10.7, vy=15.3 px/day). It searches 441 velocities from every

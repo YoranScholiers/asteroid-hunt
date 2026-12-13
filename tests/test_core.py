@@ -1,0 +1,163 @@
+"""Fast unit tests (no GPU, no network, no data). Run inside the container:
+
+    docker compose exec -T dashboard python -m unittest discover -s tests -v
+"""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from astropy.wcs import WCS
+
+from hunt import ades as AD
+from hunt import autopilot as AP
+from hunt import stack as S
+from hunt import vet as V
+
+HEADER = {"version": "2022", "observatory": {"mpcCode": "W84", "name": "Cerro Tololo-DECam"},
+          "submitter": {"name": "A. Tester", "institution": ""}, "observers": ["B. Observer"],
+          "measurers": ["A. Tester"], "telescope": {"name": "Blanco 4-m", "design": "Reflector", "aperture": "4.0",
+                                                     "detector": "CCD"},
+          "software": {"objectDetection": "test"}, "comment": ["x " * 120],
+          "obs": {"mode": "CCD", "astCat": "Gaia2", "band": "Sg", "photCat": "PS1_DR1", "notes": ""}}
+MEAS = dict(mjd=58726.1, ra=348.7, dec=-6.0, rms_ra=0.02, rms_dec=0.03, corr=-0.0001, mag=23.8, rms_mag=0.12,
+            snr=8.0, seeing=1.1, exp=2400, n_img=20)
+
+
+class TestAdes(unittest.TestCase):
+    def test_trksub_is_8_alphanumeric_and_stable(self):
+        t = AD.trksub("run_a", 12)
+        self.assertRegex(t, r"^[a-z0-9]{8}$")
+        self.assertEqual(t, AD.trksub("run_a", 12))
+        self.assertNotEqual(t, AD.trksub("run_a", 13))
+
+    def test_records_validate_and_apply_rms_floor(self):
+        recs = AD.build_records(HEADER, [MEAS], "ah123456", images="DECam 120s difference images", rms_floor=0.15)
+        self.assertEqual(AD.validate_record(recs[0]), [])
+        self.assertEqual(recs[0]["rmsRA"], "0.150")
+        self.assertEqual(recs[0]["rmsDec"], "0.150")
+        self.assertEqual(recs[0]["rmsCorr"], "0.000")          # no "-0.000"
+        self.assertLessEqual(len(recs[0]["remarks"]), AD.MAX_TEXT)
+
+    def test_bad_record_is_rejected(self):
+        r = AD.build_records(HEADER, [MEAS], "ah123456")[0]
+        r["trkSub"] = "toolong123"
+        r["remarks"] = "y" * 101
+        errs = AD.validate_record(r)
+        self.assertTrue(any("trkSub" in e for e in errs))
+        self.assertTrue(any("remarks" in e for e in errs))
+
+    def test_psv_lines_respect_mpc_text_limit(self):
+        psv = AD.to_psv(HEADER, AD.build_records(HEADER, [MEAS], "ah123456"))
+        for ln in psv.splitlines():
+            if ln.startswith("! "):
+                self.assertLessEqual(len(ln.split(" ", 2)[-1]), AD.MAX_TEXT, ln)
+        self.assertIn("! mpcCode W84", psv)
+
+    def test_too_long_header_value_raises(self):
+        h = json.loads(json.dumps(HEADER))
+        h["telescope"]["name"] = "z" * 101
+        with self.assertRaises(ValueError):
+            AD.to_psv(h, AD.build_records(h, [MEAS], "ah123456"))
+
+    def test_segments_split_night_in_equal_time_parts(self):
+        g = AD.segments(np.linspace(0, 1, 30), 3)
+        self.assertEqual(sorted(set(g.tolist())), [0, 1, 2])
+        self.assertEqual(np.bincount(g).tolist(), [10, 10, 10])
+
+    def test_psf_fit_recovers_position_and_flux(self):
+        rng = np.random.default_rng(1)
+        n, sig, x0, y0, flux = 21, 1.5, 10.3, 9.6, 400.0
+        yy, xx = np.mgrid[:n, :n]
+        img = flux / (2 * np.pi * sig ** 2) * np.exp(-0.5 * ((xx - x0) ** 2 + (yy - y0) ** 2) / sig ** 2)
+        img = img + rng.normal(0, 1.0, img.shape)
+        f = AD.fit_psf(img, np.ones_like(img), sig)
+        self.assertLess(abs(f["x"] - x0), 0.15)
+        self.assertLess(abs(f["y"] - y0), 0.15)
+        self.assertLess(abs(f["flux"] - flux) / flux, 0.15)
+        snr = f["flux"] / f["eflux"]
+        expected = flux / np.sqrt(4 * np.pi * sig ** 2)            # optimal PSF photometry, unit noise
+        self.assertLess(abs(snr / expected - 1), 0.3)
+
+
+class TestVet(unittest.TestCase):
+    def test_discovered_after(self):
+        mjd_2023_09_16 = 60203.0
+        self.assertTrue(V.discovered_after("2023 TW161", None, mjd_2023_09_16))    # T = Oct 1-15 2023
+        self.assertFalse(V.discovered_after("2023 RW161", None, mjd_2023_09_16))   # R = Sep 1-15 2023
+        self.assertFalse(V.discovered_after("2023 TW161", 12345, mjd_2023_09_16))  # numbered
+        self.assertFalse(V.discovered_after("Makemake", None, mjd_2023_09_16))     # not a designation
+        self.assertFalse(V.discovered_after("2019 QE112", "--", 59814.0))
+
+
+    def test_jpl_names_to_skybot_style(self):
+        self.assertEqual(V._jpl_name("433 Eros (A898 PA)"), ("Eros", 433))
+        self.assertEqual(V._jpl_name("12345 (2000 AB1)"), ("2000 AB1", 12345))
+        self.assertEqual(V._jpl_name("(2019 QE112)"), ("2019 QE112", None))
+        self.assertEqual(V._jpl_name("136472 Makemake (2005 FY9)"), ("Makemake", 136472))
+
+
+class TestReproject(unittest.TestCase):
+    def test_bilinear_matches_exact_reprojection(self):
+        from reproject import reproject_interp
+        w1 = WCS(naxis=2)
+        w1.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+        w1.wcs.crval = [150.0, 2.0]
+        w1.wcs.crpix = [100, 100]
+        w1.wcs.cdelt = [-0.263 / 3600, 0.263 / 3600]
+        w2 = w1.deepcopy()
+        w2.wcs.crpix = [103.4, 97.7]
+        w2.wcs.pc = [[np.cos(0.01), -np.sin(0.01)], [np.sin(0.01), np.cos(0.01)]]
+        data = np.random.default_rng(2).normal(size=(200, 200)).astype(np.float32)
+        fast = S.reproject_bilinear(data, w1, w2, (200, 200))
+        exact = reproject_interp((data, w1), w2, shape_out=(200, 200), return_footprint=False, order="bilinear")
+        both = np.isfinite(fast) & np.isfinite(exact)
+        self.assertGreater(both.mean(), 0.9)
+        self.assertLess(np.nanmax(np.abs(fast[both] - exact[both])), 1e-3)
+
+
+class TestAutopilotRank(unittest.TestCase):
+    def rank(self, seq, **cfg):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "sequences.json"
+            p.write_text(json.dumps(seq))
+            old = AP.SEQUENCES
+            AP.SEQUENCES = p
+            try:
+                c = dict(AP.DEFAULTS, **cfg)
+                return AP.rank(c)
+            finally:
+                AP.SEQUENCES = old
+
+    def seq(self, night, n=60, filt="VR", ra=10.0, dec=0.0, beta=2.0):
+        return dict(night=night, ra=ra, dec=dec, n=n, proposal="x", filters=[filt], beta=beta)
+
+    def test_campaign_span_and_ranking(self):
+        s = [self.seq("2020-01-01"), self.seq("2020-01-03"), self.seq("2020-01-05"),   # 3 nights within 4 days
+             self.seq("2020-01-09"),                                                   # span 8 days: new campaign
+             self.seq("2020-02-01", ra=40.0, filt="g")]                                # other field, 1 night, g
+        camps = self.rank(s)
+        nights = [[r["night"] for r in c["rows"]] for c in camps]
+        self.assertEqual(nights[0], ["2020-01-01", "2020-01-03", "2020-01-05"])
+        self.assertIn(["2020-01-09"], nights)
+        self.assertEqual(camps[0]["nights"], 3)
+        self.assertGreater(camps[0]["score"], camps[-1]["score"])
+        for c in camps:
+            ds = [r["night"] for r in c["rows"]]
+            self.assertEqual(len(ds), len(set(ds)))                                   # one row per date
+
+    def test_filters_on_n_beta_and_galactic_latitude(self):
+        s = [self.seq("2020-01-01", n=10),                    # too few exposures
+             self.seq("2020-01-02", beta=40.0),               # far from the ecliptic
+             self.seq("2020-01-03", ra=266.4, dec=-28.9)]     # galactic centre
+        self.assertEqual(self.rank(s), [])
+
+    def test_deepest_row_kept_for_a_date(self):
+        s = [self.seq("2020-01-01", n=40), self.seq("2020-01-01", n=120), self.seq("2020-01-02", n=60)]
+        c = self.rank(s)[0]
+        self.assertEqual([r["n"] for r in c["rows"] if r["night"] == "2020-01-01"], [120])
+
+
+if __name__ == "__main__":
+    unittest.main()

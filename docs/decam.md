@@ -114,6 +114,10 @@ nothing is submitted, no personal data sent):
 - In the test field this turned 4 of the 18 "unknown" asteroid candidates into 1 catalogued object + 3 already
   reported; 14 remain unknown to both services. Known objects matched at 0.1–5″.
 
+- **SkyBoT fallback:** when SkyBoT fails (it errors server-side for some epochs, e.g. October 2025), the
+  known-object list for the completeness check and the KNOWN labels comes from JPL `sb_ident` instead
+  (`vet.known_from_jpl`, same cache as `mpc-check`). Only if both fail are candidates marked UNCHECKED.
+
 ## Recovery on other nights
 
 (`decam-recover`): stacks the other night's exposures (even 2–6 are enough) along each candidate's

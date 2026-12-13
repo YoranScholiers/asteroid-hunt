@@ -87,7 +87,7 @@ def rank(cfg=None, exclude=()):
     rows = [r for r in rows if unit_key(r["night"], r["ra"], r["dec"], ccd) not in set(exclude)]
     # fields: positions within 0.1 deg (DECam pointings of one field repeat to a few arcmin)
     fields = []
-    for r in sorted(rows, key=lambda r: r["night"]):
+    for r in sorted(rows, key=lambda r: (r["night"], -r["n"])):     # deepest first per date: it is the one kept
         for f in fields:
             if abs(f[0]["dec"] - r["dec"]) < 0.1 and \
                     abs(f[0]["ra"] - r["ra"]) * math.cos(math.radians(r["dec"])) < 0.1:
