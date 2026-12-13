@@ -30,7 +30,7 @@ JOBS = DATA / "jobs"
 COVER_PNG = DATA / "coverage" / "coverage.png"
 PORT = int(os.environ.get("DASHBOARD_PORT", "8890"))
 TOKEN = os.environ.get("DASHBOARD_TOKEN") or os.environ.get("JUPYTER_TOKEN") or ""
-ALLOWED_CMDS = {"run", "revet", "plan", "batch", "ades", "decam-pointings", "decam-run", "decam-plan",
+ALLOWED_CMDS = {"orbit", "run", "revet", "plan", "batch", "ades", "decam-pointings", "decam-run", "decam-plan",
                 "decam-batch", "link", "decam-recover", "mpc-check", "flags", "export-site"}
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 IRSA_PROBE_URL = ("https://irsa.ipac.caltech.edu/ibe/search/ztf/products/sci?WHERE=field=626%20AND%20ccdid=2"

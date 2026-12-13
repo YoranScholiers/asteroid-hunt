@@ -1,3 +1,24 @@
+# Find_Orb (Bill Gray, projectpluto.com): orbit fitting for linked objects. Built in its own stage from
+# pinned commits; `fo` (non-interactive) and `find_orb` (terminal UI) end up in /opt/findorb/bin.
+FROM ubuntu:24.04 AS findorb
+ARG JPL_EPH_REF=a73f25e54d02b99b1c0d9a9d6c61acfbb2fa3a26
+ARG LUNAR_REF=110ab53d46e3e5f1952318360e7bb01cb4884674
+ARG SAT_CODE_REF=2814ea074e814d0f69b4ec1aab03425ea7a6d342
+ARG FIND_ORB_REF=dc55f7c78add4acfa308db1a94269d4759eee12c
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential git ca-certificates libncurses-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN for r in jpl_eph:${JPL_EPH_REF} lunar:${LUNAR_REF} sat_code:${SAT_CODE_REF} find_orb:${FIND_ORB_REF}; do \
+        n=${r%%:*}; c=${r#*:}; git clone -q https://github.com/Bill-Gray/$n.git && git -C $n checkout -q $c; done \
+    && mkdir -p /opt/findorb/bin /opt/findorb/lib /opt/findorb/include
+ENV P=/opt/findorb
+# order matters: lunar, then jpl_eph (needs lunar), then lunar's integrator (needs jpl_eph), sat_code, find_orb
+RUN cd lunar && make PREFIX=$P && make PREFIX=$P install
+RUN cd jpl_eph && make PREFIX=$P libjpl.a && make PREFIX=$P install
+RUN cd lunar && make PREFIX=$P integrat
+RUN cd sat_code && make PREFIX=$P && make PREFIX=$P install
+RUN cd find_orb && make PREFIX=$P && make PREFIX=$P install
+
 # KBMOD (GPU shift-and-stack) + astro tooling + JupyterLab
 # CUDA 12.6 devel image: provides nvcc for building KBMOD's kernels.
 # Host driver (620.x / CUDA 13.5) is backward compatible with 12.x.
@@ -30,6 +51,11 @@ RUN git clone https://github.com/dirac-institute/kbmod.git /opt/kbmod \
 
 # Astro + notebook tooling
 RUN pip install astropy astroquery sep jupyterlab
+
+# Find_Orb from the build stage above (`fo` copies its data files to ~/.find_orb on first use)
+COPY --from=findorb /opt/findorb /opt/findorb
+RUN apt-get update && apt-get install -y --no-install-recommends libncursesw6 && rm -rf /var/lib/apt/lists/*
+ENV PATH=/opt/findorb/bin:$PATH
 
 # Run as a non-root user matching the host UID so files in mounted volumes stay yours
 RUN (getent group ${GID} || groupadd -g ${GID} astro) \

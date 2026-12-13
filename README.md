@@ -49,6 +49,7 @@ decam-plan                                      # rank DECam fields from the cac
 decam-batch <plan.ecsv> --top 1 --ccds 28       # download, search, vet, identify, link (resumable)
 mpc-check <run>                                 # identify candidates against JPL and the MPC
 ades <run> --ids 4 7                            # draft ADES report for chosen candidates (never submits)
+orbit <draft.psv> [<draft2.psv>]                # orbit fit with Find_Orb (built into the image)
 autopilot status                                # what the unattended TNO search will do next
 ```
 
@@ -70,7 +71,7 @@ Please ask the archive before running anything large.
 
 ## Ideas for later
 
-- Orbit fitting (Find_Orb) and precovery in other archives for linked objects.
+- Precovery in other archives for linked objects.
 - Faster-motion searches (60–150″/h) and a streak search for near-Earth objects.
 - More CCDs per field once the archive agrees to more traffic.
 

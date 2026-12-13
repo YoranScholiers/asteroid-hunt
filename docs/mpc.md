@@ -23,7 +23,8 @@ MPC codes used (checked against the MPC's list of valid ADES values): `astCat` G
 1. At least two nights, ideally three or more. A single night is never enough.
 2. `mpc-check` finds no catalogued object (JPL) and no earlier report of the same detections (MPC).
 3. Look at the stacked images yourself.
-4. Judge the positions against an orbit fit (e.g. Find_Orb), not a straight line: Earth's rotation bends a track
+4. Judge the positions against an orbit fit, not a straight line (`python -m hunt orbit <psv files>` runs Find_Orb,
+   built into the image, and prints the elements and the mean residual): Earth's rotation bends a track
    over one night by a few tenths of an arcsecond for a main-belt asteroid.
 5. **Archival data:** measurements from public archives (e.g. DECam, code W84) need approval from the MPC's
    Singletons and Archival Observations Committee (SARC). Contact the SARC member listed for that archive *before*
