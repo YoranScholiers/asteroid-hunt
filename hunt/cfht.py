@@ -201,14 +201,37 @@ def build_sequences(min_n=8, radius_deg=0.1, log=print, now=None):
     return seqs
 
 
-def summary(seqs, top=25, max_beta=15, min_gal_b=15, log=print):
-    """Print the best TNO-search sequences: near the ecliptic, away from the Milky Way, deep, several nights."""
+def fields(seqs, max_beta=15, min_gal_b=15, gap_days=10):
+    """Group sequences into fields (same pointing, nights within `gap_days` of each other): one entry per field
+    campaign, ranked for a TNO search (several nights first, then total exposure time)."""
+    from astropy.time import Time
     ok = [s for s in seqs if abs(s.get("beta", 99)) <= max_beta and abs(s.get("gal_b", 0)) >= min_gal_b]
-    multi = [s for s in ok if s["nights_10d"] >= 2]
-    log(f"near the ecliptic (|beta| <= {max_beta}) and |b| >= {min_gal_b}: {len(ok)} sequences, "
-        f"{len(multi)} with another night of the same pointing within 10 days")
-    key = lambda s: (-s["nights_10d"], -(s["n"] * s["exptime"]))
-    for s in sorted(ok, key=key)[:top]:
-        log(f"  {s['night']}  RA {s['ra']:7.2f} Dec {s['dec']:+6.2f}  {s['filter']:3s} n={s['n']:3d} x {s['exptime']:5.0f}s  "
-            f"span {s['span_h']:4.1f} h  nights(10d) {s['nights_10d']}  maglim {s['maglim']}  |beta| {abs(s['beta']):4.1f}  "
-            f"{s['proposal']} {s['target']}")
+    by_pos = defaultdict(list)
+    for s in ok:
+        by_pos[(round(s["ra"] * math.cos(math.radians(s["dec"])) / 0.2), round(s["dec"] / 0.2))].append(s)
+    out = []
+    for ss in by_pos.values():
+        ss.sort(key=lambda s: s["night"])
+        camp = [ss[0]]
+        for s in ss[1:] + [None]:
+            if s is not None and Time(s["night"]).mjd - Time(camp[-1]["night"]).mjd <= gap_days:
+                camp.append(s)
+                continue
+            nights = sorted({c["night"] for c in camp})
+            out.append(dict(ra=camp[0]["ra"], dec=camp[0]["dec"], beta=camp[0]["beta"], first=nights[0],
+                            last=nights[-1], nights=len(nights), n=sum(c["n"] for c in camp),
+                            hours=round(sum(c["n"] * c["exptime"] for c in camp) / 3600, 1),
+                            filters="".join(sorted({c["filter"] for c in camp})),
+                            proposal=camp[0]["proposal"], target=camp[0]["target"], sequences=camp))
+            camp = [s] if s is not None else []
+    out.sort(key=lambda f: (-min(f["nights"], 4), -f["hours"]))
+    return out
+
+
+def summary(seqs, top=25, log=print, **kw):
+    """Print the best fields for a TNO search: near the ecliptic, away from the Milky Way, several nights, deep."""
+    fs = fields(seqs, **kw)
+    log(f"{len(fs)} field campaigns near the ecliptic; {sum(f['nights'] >= 2 for f in fs)} with >= 2 nights")
+    for f in fs[:top]:
+        log(f"  {f['first']}..{f['last']}  RA {f['ra']:7.2f} Dec {f['dec']:+6.2f}  {f['nights']:2d} night(s)  "
+            f"{f['n']:4d} exp  {f['hours']:5.1f} h  {f['filters']:5s} |beta| {abs(f['beta']):4.1f}  {f['proposal']} {f['target']}")
