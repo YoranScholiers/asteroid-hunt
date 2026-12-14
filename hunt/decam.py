@@ -164,6 +164,29 @@ def find_exposures(night, proposal=None, ra=None, dec=None, radius=0.15, min_exp
     return out
 
 
+# Broad-band filters only. Narrow-band ones (N419, N540, N964, ... shown as N4/N5/N9/N1) pass a thin slice of light:
+# 15-min narrow-band exposures of COSMOS were searched once by mistake (2016-03-10/11): shallow, and asteroids trail.
+BROADBAND = ("g", "r", "i", "z", "Y", "u", "VR")
+MAX_TRAIL_ARCSEC = 5.0          # drop exposures in which the fastest searched motion trails more than this
+
+
+def usable(ex, vmax_arcsec_h=None, log=None):
+    """Exposures worth searching: broad-band filter, and (given the fastest searched rate) not so long that the
+    object smears into a streak the point-source search cannot see."""
+    out = [e for e in ex if e["filter"] in BROADBAND]
+    if log and len(out) < len(ex):
+        log(f"   skipped {len(ex) - len(out)} narrow-band/unknown-filter exposures "
+            f"({', '.join(sorted({e['filter'] for e in ex} - set(BROADBAND)))})")
+    if vmax_arcsec_h:
+        tmax = MAX_TRAIL_ARCSEC / vmax_arcsec_h * 3600
+        keep = [e for e in out if float(e["exptime"]) <= tmax]
+        if log and len(keep) < len(out):
+            log(f"   skipped {len(out) - len(keep)} exposures longer than {tmax:.0f} s (motion up to "
+                f"{vmax_arcsec_h:g}\"/h would trail over {MAX_TRAIL_ARCSEC:g}\")")
+        out = keep
+    return out
+
+
 def pointings(night, proposal=None, min_n=10):
     """Summary of the night: pointings (0.1 deg) with their exposure counts."""
     ex = find_exposures(night, proposal)

@@ -325,7 +325,7 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
     if reuse:
         ex = json.loads((outdir / "exposures.json").read_text())
     else:
-        ex = D.find_exposures(night, proposal, ra, dec)
+        ex = D.usable(D.find_exposures(night, proposal, ra, dec), opts.vmax_arcsec_h, log=log)
         filters = sorted({e["filter"] for e in ex})
         if len(filters) > 1:            # one filter per sequence: keep the most common (before subsampling,
             f = max(filters, key=lambda f: sum(e["filter"] == f for e in ex))   # which would thin it out)
@@ -677,7 +677,7 @@ def _decam_unit_opts(a, mode):
 
 def _decam_prefetch(row, ccd):
     from . import decam as D
-    ex = D.find_exposures(row["night"], row["proposal"], float(row["ra"]), float(row["dec"]))
+    ex = D.usable(D.find_exposures(row["night"], row["proposal"], float(row["ra"]), float(row["dec"])))
     if len(ex) < 10:
         return
     filters = sorted({e["filter"] for e in ex})

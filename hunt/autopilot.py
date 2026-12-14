@@ -59,7 +59,14 @@ def _save(path, obj):
 
 
 def _filters(r):
-    return [f.strip() for f in r.get("filters", []) if f.strip() and f.strip() != "?"]
+    """Broad-band filters of a sequence (narrow-band ones are useless for moving objects, see decam.BROADBAND)."""
+    from .decam import BROADBAND
+    return [f.strip() for f in r.get("filters", []) if f.strip() in BROADBAND]
+
+
+def _narrowband_only(r):
+    listed = [f.strip() for f in r.get("filters", []) if f.strip() and f.strip() != "?"]
+    return bool(listed) and not _filters(r)
 
 
 def _best_filter(r):
@@ -78,7 +85,8 @@ def rank(cfg=None, exclude=()):
     from astropy.coordinates import SkyCoord
     cfg = cfg or config()
     seq = json.loads(SEQUENCES.read_text())
-    rows = [r for r in seq if r["n"] >= cfg["min_n"] and abs(r.get("beta", 99)) <= cfg["max_beta"]]
+    rows = [r for r in seq if r["n"] >= cfg["min_n"] and abs(r.get("beta", 99)) <= cfg["max_beta"]
+            and not _narrowband_only(r)]
     if not rows:
         return []
     gb = SkyCoord([r["ra"] for r in rows], [r["dec"] for r in rows], unit="deg").galactic.b.deg
