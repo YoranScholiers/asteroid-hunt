@@ -609,33 +609,20 @@ def subtract_background(d, mesh=BKG_MESH):
     d -= sep.Background(a, mask=bad, bw=mesh, bh=mesh, fw=3, fh=3).back()
 
 
-def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, static_frac=0.5, bkg_mesh=BKG_MESH):
-    """Align, difference against the night's median, group consecutive exposures, mask -> Stack."""
-    t0 = time.time()
-    ok = [(e, p) for e, p in zip(exposures, paths) if p is not None]
-    wrong = [e["name"] for e, p in ok if _file_ccdnum(p[0]) != ccdnum]
-    if wrong:      # fetch() checks this; a stale cache file must not sink the whole night
-        log(f"DECam: dropping {len(wrong)} exposure(s) without CCD {ccdnum}: {', '.join(wrong[:5])}")
-        ok = [(e, p) for e, p in ok if e["name"] not in set(wrong)]
-    ref_e, (ref_img, ref_msk) = ok[len(ok) // 2]
-    with fits.open(ref_img) as h:
-        ext = next(x for x in h[1:] if x.data is not None)
-        ref_hdr = WCS(ext.header).to_header(relax=True)
-        shape = ext.data.shape
-    res = Parallel(n_jobs=n_jobs)(delayed(_load_one)(p[0], p[1], ccdnum, ref_hdr, shape) for _, p in ok)
-    # CP photometric calibration failed for some exposures (no MAGZERO): scale them on the stars
-    n_listed = len(exposures)
-    n_nozp = sum(1 for r in res if not np.isfinite(r[4]))
-    res, bad_zp = scale_missing_zp(res, [e["name"] for e, _ in ok], log=log)
-    if bad_zp:
-        ok = [x for k, x in enumerate(ok) if k not in set(bad_zp)]
-        res = [r for k, r in enumerate(res) if k not in set(bad_zp)]
+def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_frac=0.5, bkg_mesh=BKG_MESH,
+                   label="DECam", unit="", pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam",
+                   t0=None, info=None):
+    """Instrument-independent part of a single-night sequence: res = [(img on the reference grid, mjd, fwhm px,
+    exptime, zp)], images already scaled to ZP_COMMON. Difference against the night's median, mask static sources,
+    group consecutive exposures into epochs, remove a smooth background -> Stack."""
+    t0 = t0 or time.time()
+    ok_names = list(ok_names)
     cube = np.stack([r[0] for r in res])
     mjd = np.array([r[1] for r in res])
     fwhm = np.array([r[2] for r in res])
     expt = np.array([r[3] for r in res])
-    log(f"DECam: {len(res)} exposures of CCD {ccdnum} aligned ({time.time() - t0:.0f} s); "
-        f"seeing median {np.median(fwhm) * PIXSCALE:.2f}\"")
+    log(f"{label}: {len(res)} exposures of {unit} aligned ({time.time() - t0:.0f} s); "
+        f"seeing median {np.median(fwhm) * pixscale:.2f}\"")
 
     # template = median of the night; difference in place
     tmpl = _nanmedian_rows(cube)
@@ -643,7 +630,7 @@ def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, 
     cube -= tmpl[None]
     del tmpl
     cube[:, srcmask] = np.nan
-    log(f"DECam: masked {srcmask.mean():.1%} of the CCD around static sources found in the night's median")
+    log(f"{label}: masked {srcmask.mean():.1%} of the CCD around static sources found in the night's median")
     N = len(res)
     sig = np.array([1.4826 * np.nanmedian(np.abs(c[::4, ::4] - np.nanmedian(c[::4, ::4]))) for c in cube])
     var_pix = sig ** 2 * (1 + np.pi / 2 / N)          # + noise of the median template
@@ -671,7 +658,7 @@ def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, 
         sp = float(np.sqrt(np.mean((fwhm[sl] / 2.355) ** 2)))
         sigp.append(sp)
         exps.append(float(expt[sl].sum()))
-        names.append(",".join(e["name"] for e, _ in ok[sl]))
+        names.append(",".join(ok_names[sl]))
         if bkg_mesh:
             before.append(block_scatter(sci[k], var[k]))
             subtract_background(sci[k], bkg_mesh)
@@ -680,20 +667,47 @@ def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, 
         maglim.append(ZP_COMMON - 2.5 * np.log10(5 * noise * np.sqrt(4 * np.pi) * sp))
     del cube
     psfs = [gaussian_kernel(s, size=max(15, int(6 * s) | 1)) for s in sigp]
-    log(f"DECam: {N} exposures -> {T} epochs of {g}; single-epoch depth median {np.median(maglim):.2f} mag")
+    log(f"{label}: {N} exposures -> {T} epochs of {g}; single-epoch depth median {np.median(maglim):.2f} mag")
     if bkg_mesh:
-        log(f"DECam: background residuals on 64 px scales (1 = pure noise): median {np.nanmedian(before):.1f} "
+        log(f"{label}: background residuals on 64 px scales (1 = pure noise): median {np.nanmedian(before):.1f} "
             f"(max {np.nanmax(before):.1f}) -> {np.nanmedian(after):.1f} after a {bkg_mesh}-px background fit")
     st = finalize_stack(sci, var, psfs, np.array(sigp), np.array(times), WCS(ref_hdr), names, np.array(maglim),
-                        t0, log, static_frac=static_frac, pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE,
-                        exptime=float(np.median(exps)), instrument="DECam")
+                        t0, log, static_frac=static_frac, pixscale=pixscale, location=location, mpc_code=mpc_code,
+                        exptime=float(np.median(exps)), instrument=instrument)
     # the per-pixel noise above underestimates PSF-scale noise (reprojection correlates pixels); the
     # renormalisation measured the factor, so the depth estimate takes it into account too
     fac = np.asarray(st.info.get("noise_renorm_native", np.ones(T)), float)
     st.maglim = st.maglim - 2.5 * np.log10(np.clip(fac, 1e-3, None))
-    st.info.update(exposures_listed=n_listed, exposures_used=N, exposures_rescued=n_nozp - len(bad_zp))
+    st.info.update(exposures_used=N, **(info or {}))
     if bkg_mesh:
         st.info["bkg_mesh"] = bkg_mesh
         st.info["bkg_block_scatter"] = dict(before=float(np.nanmedian(before)), after=float(np.nanmedian(after)))
-    log(f"DECam: single-epoch depth after noise correction: median {np.median(st.maglim):.2f} mag (5 sigma)")
+    log(f"{label}: single-epoch depth after noise correction: median {np.median(st.maglim):.2f} mag (5 sigma)")
     return st
+
+
+def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, static_frac=0.5, bkg_mesh=BKG_MESH):
+    """Align, difference against the night's median, group consecutive exposures, mask -> Stack."""
+    t0 = time.time()
+    ok = [(e, p) for e, p in zip(exposures, paths) if p is not None]
+    wrong = [e["name"] for e, p in ok if _file_ccdnum(p[0]) != ccdnum]
+    if wrong:      # fetch() checks this; a stale cache file must not sink the whole night
+        log(f"DECam: dropping {len(wrong)} exposure(s) without CCD {ccdnum}: {', '.join(wrong[:5])}")
+        ok = [(e, p) for e, p in ok if e["name"] not in set(wrong)]
+    ref_e, (ref_img, ref_msk) = ok[len(ok) // 2]
+    with fits.open(ref_img) as h:
+        ext = next(x for x in h[1:] if x.data is not None)
+        ref_hdr = WCS(ext.header).to_header(relax=True)
+        shape = ext.data.shape
+    res = Parallel(n_jobs=n_jobs)(delayed(_load_one)(p[0], p[1], ccdnum, ref_hdr, shape) for _, p in ok)
+    # CP photometric calibration failed for some exposures (no MAGZERO): scale them on the stars
+    n_listed = len(exposures)
+    n_nozp = sum(1 for r in res if not np.isfinite(r[4]))
+    res, bad_zp = scale_missing_zp(res, [e["name"] for e, _ in ok], log=log)
+    if bad_zp:
+        ok = [x for k, x in enumerate(ok) if k not in set(bad_zp)]
+        res = [r for k, r in enumerate(res) if k not in set(bad_zp)]
+    return stack_from_res([e["name"] for e, _ in ok], res, ref_hdr, shape, log, max_epochs=max_epochs,
+                          static_frac=static_frac, bkg_mesh=bkg_mesh, label="DECam", unit=f"CCD {ccdnum}",
+                          pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam", t0=t0,
+                          info=dict(exposures_listed=n_listed, exposures_rescued=n_nozp - len(bad_zp)))

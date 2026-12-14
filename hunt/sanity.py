@@ -14,19 +14,19 @@ import numpy as np
 from astropy.table import Table
 
 RUNS = Path("/data/runs")
-UNIT_AREA = {"decam": 0.045, "ztf": 0.75}          # deg^2: one DECam CCD, one ZTF quadrant
+UNIT_AREA = {"decam": 0.045, "cfht": 0.026, "ztf": 0.75}          # deg^2: one DECam CCD, one ZTF quadrant
 # Scrambled-time tests at TNO speeds on ordinary (non-DEEP) DECam nights, 2019-08-31/09-01 (CCD 28):
 # 6 false positives, all with lh <= 13.75. Below WEAK_LH, a slow-search candidate is as likely noise as real.
 WEAK_LH = 14.0
 # unknown passing candidates per search unit above which a run is flagged (slow = TNO speeds)
-MANY = {("decam", "slow"): 5, ("decam", "fast"): 40, ("ztf", "slow"): 3, ("ztf", "fast"): 15}
+MANY = {("decam", "slow"): 5, ("decam", "fast"): 40, ("cfht", "slow"): 5, ("cfht", "fast"): 40, ("ztf", "slow"): 3, ("ztf", "fast"): 15}
 SLOW_MAX_ARCSEC_H = 10.0
 
 
 def _speed_range(info):
     """Searched speed range in arcsec/h and its class ('slow' = TNO speeds)."""
     s = info.get("settings", {})
-    if info.get("survey") == "decam":
+    if info.get("survey") in ("decam", "cfht"):
         lo, hi = s.get("vmin_arcsec_h"), s.get("vmax_arcsec_h")
     else:
         pix = 1.012
@@ -57,6 +57,13 @@ def compute(run):
         return flags, info
 
     # ---- data quality
+    pc = info.get("photcal")
+    if pc and abs(pc.get("dm", 0)) > 0.3:
+        add("warn", "zero_point_off",
+            f"The pipeline's zero point for these images is off by {pc['dm']:+.2f} mag compared with PS1 catalogue "
+            f"stars ({pc.get('n_images')} images, spread {pc.get('spread')}): candidate magnitudes in this run read "
+            f"{abs(pc['dm']):.2f} mag too {'bright' if pc['dm'] > 0 else 'faint'}. ADES drafts are corrected; the "
+            f"detection limit and depth estimates of this run are off by the same amount.")
     caps = info.get("search_caps") or []
     if caps:
         c = caps[0]
@@ -116,14 +123,14 @@ def compute(run):
                         f"{odd} of {n} unknown candidates move in directions unlike the {len(known)} known asteroid "
                         f"track(s) here (which move at {ref:.0f} deg): main-belt asteroids in one field move alike, so "
                         f"these are likely artefacts (near-Earth objects are the exception).")
-        if n and speed == "slow" and survey == "decam" and "lh" in c.colnames:
+        if n and speed == "slow" and survey in ("decam", "cfht") and "lh" in c.colnames:
             weak = int(np.sum(np.asarray(unk["lh"], float) < WEAK_LH))
             if weak:
                 add("info", "weak_candidates",
                     f"{weak} of {n} unknown candidates score below {WEAK_LH:g} (lh). Scrambled-time tests at TNO speeds "
                     f"on ordinary nights gave false positives up to 13.8, so these are as likely noise as real; "
                     f"only a second night can tell.")
-        if n and speed == "slow" and survey == "decam" and \
+        if n and speed == "slow" and survey in ("decam", "cfht") and \
                 {"mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate"} <= set(c.colnames):
             from . import motion
             allowed = motion.allowed_motions(float(np.nanmedian(c["ra_mid"])), float(np.nanmedian(c["dec_mid"])),

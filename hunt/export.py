@@ -157,6 +157,8 @@ def _where(i):
 
 
 def _detector(i):
+    if i.get("survey") == "cfht":
+        return f"CFHT MegaCam detector {i.get('ccdnum')}"
     if i.get("survey") == "decam" or i.get("ccdnum") is not None:
         return f"DECam detector {i.get('ccdnum')}"
     if i.get("field") is not None:
@@ -356,6 +358,9 @@ def _recovery_stamp(src, dst):
     import numpy as np
     if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
         return True
+    if src.name.endswith("_rgb.png"):        # colour picture (hunt/colour.py): copied as is, in colour
+        Image.open(src).convert("RGB").resize((120, 120), Image.LANCZOS).save(dst)
+        return True
     try:
         im = Image.open(src).convert("L")
         a = np.asarray(im)[:, : im.size[0] // 2] < 60
@@ -504,13 +509,31 @@ def _decam_programs(runs):
     return props
 
 
+# Photometric calibration (hunt/photcal.py) uses Pan-STARRS1 DR1 stars via VizieR. PS1 text verbatim from
+# outerspace.stsci.edu/display/PANSTARRS/ ("Credit where it is due", read 2026-12-14); VizieR sentence as quoted in
+# the astroquery VizieR documentation (the CDS acknowledgement pages answered 404 that day).
+PS1_ACK = """The Pan-STARRS1 Surveys (PS1) and the PS1 public science archive have been made possible through
+contributions by the Institute for Astronomy, the University of Hawaii, the Pan-STARRS Project Office, the Max-Planck
+Society and its participating institutes, the Max Planck Institute for Astronomy, Heidelberg and the Max Planck Institute
+for Extraterrestrial Physics, Garching, The Johns Hopkins University, Durham University, the University of Edinburgh,
+the Queen's University Belfast, the Harvard-Smithsonian Center for Astrophysics, the Las Cumbres Observatory Global
+Telescope Network Incorporated, the National Central University of Taiwan, the Space Telescope Science Institute, the
+National Aeronautics and Space Administration under Grant No. NNX08AR22G issued through the Planetary Science Division
+of the NASA Science Mission Directorate, the National Science Foundation Grant No. AST-1238877, the University of
+Maryland, Eotvos Lorand University (ELTE), the Los Alamos National Laboratory, and the Gordon and Betty Moore
+Foundation. Chambers et al. 2016, arXiv:1612.05560.</p><p>This research has made use of the VizieR catalogue access
+tool, CDS, Strasbourg, France. The original description of the VizieR service was published in A&AS 143, 23."""
+
+
 def _credits(runs):
     progs = _decam_programs(runs)
     if not progs:
         return ""
     p = "; ".join(f"NOIRLab Prop. ID {k}" + (f", PI {v}" if v else "") for k, v in sorted(progs.items()))
+    ps1 = any(i.get("photcal") for i in runs)
     return ("<h2>Acknowledgements</h2><p class=small>" + DECAM_ACK.replace("\n", " ").replace("{programs}", _e(p))
-            + "</p>")
+            + "</p>" + ("<p class=small>Brightness calibration: " + _e(PS1_ACK.replace("\n", " "))
+                        .replace("&lt;/p&gt;&lt;p&gt;", "</p><p class=small>") + "</p>" if ps1 else ""))
 
 
 def _testing(calib, real):

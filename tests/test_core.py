@@ -211,8 +211,11 @@ class TestArchiveBackoff(unittest.TestCase):
 class TestRecoverFilters(unittest.TestCase):
     def test_groups_other_filters_include_the_discovery_night(self):
         from hunt import recover as R
+        g = R._groups("2019-08-31", "g", ["2019-08-31"], ["r", "i"])
+        self.assertEqual(g, [("2019-08-31", "r"), ("2019-08-31", "i")])
+        # the discovery filter listed explicitly: measured on the discovery night too (colours)
         g = R._groups("2019-08-31", "g", ["2019-08-31"], ["r", "i", "g"])
-        self.assertEqual(g, [("2019-08-31", "r"), ("2019-08-31", "i")])     # no g: that is the discovery itself
+        self.assertEqual(g, [("2019-08-31", "g"), ("2019-08-31", "r"), ("2019-08-31", "i")])
         g = R._groups("2019-08-31", "g", ["2019-09-01"], None)
         self.assertEqual(g, [("2019-09-01", "g")])                          # old behaviour unchanged
 

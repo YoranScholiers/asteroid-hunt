@@ -159,8 +159,8 @@ def check_run(run, max_cands=200, log=print):
     if not sel:
         log("no passing/known candidates to check")
         return None
-    code = "W84" if info.get("survey") == "decam" else "I41"
-    band = "R" if info.get("survey") == "decam" else "r"
+    code = {"decam": "W84", "cfht": "568"}.get(info.get("survey"), "I41")
+    band = "R" if info.get("survey") in ("decam", "cfht") else "r"
     tracks = {}
     for i in sel:
         cid = int(cands["id"][i])

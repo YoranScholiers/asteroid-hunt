@@ -36,6 +36,7 @@ from joblib import Parallel, delayed
 from scipy.ndimage import gaussian_filter
 
 from . import decam as D
+from . import photcal as P
 
 RUNS = Path("/data/runs")
 
@@ -118,6 +119,19 @@ def _load_on(ref_hdr, shape, paths, ccdnum, n_jobs=8):
     return res
 
 
+def _catalog(paths, log):
+    """PS1 stars covering the CCD of the first downloaded exposure; None (with a note) if unavailable.
+    Never fatal: the uncalibrated magnitudes are still reported."""
+    p = next((p for p in paths if p is not None), None)
+    if p is None:
+        return None
+    try:
+        return P.catalog_for_image(p[0], log=log)
+    except Exception as e:      # catalogue service down: no retry loop, calibrated mags stay empty
+        log(f"   PS1 catalogue unavailable ({str(e)[:120]}); magnitudes not calibrated")
+        return None
+
+
 def _spread(ex, n):
     """At most n exposures, evenly spread in time (ex is sorted by time)."""
     if not n or len(ex) <= n:
@@ -127,10 +141,13 @@ def _spread(ex, n):
 
 def _groups(night0, filt0, nights, filters):
     """(night, filter) pairs to look at: other nights in the discovery filter, and every night (including
-    the discovery night itself) in the extra filters."""
+    the discovery night itself) in the extra filters. Listing the discovery filter among the extra filters
+    adds the discovery night in that filter too (same-night template): a calibrated magnitude in every filter
+    of one night, i.e. colours."""
     out = [(n, filt0) for n in nights if n != night0]
     for f in filters or []:
         if f == filt0:
+            out.insert(0, (night0, f))
             continue
         out += [(n, f) for n in dict.fromkeys([night0] + list(nights))]
     return out
@@ -178,7 +195,7 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
         if not ex:
             log(f"{night}: no {f} exposures of this field")
             continue
-        own = f != filt or self_test or own_template   # template from this night's own exposures
+        own = f != filt or self_test or own_template or night == info["night"]   # this night's own template
         if own and len(ex) < MIN_SELF_TEMPLATE:
             log(f"{night} {f}: only {len(ex)} exposures, too few for a same-night template")
             continue
@@ -187,6 +204,7 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             sel = [disc[i] for i in np.unique(np.linspace(0, len(disc) - 1, min(n_template, len(disc))).astype(int))]
             tpaths = [p for p in D.fetch(sel, ccdnum, log=log) if p is not None]
         paths = D.fetch(ex, ccdnum, log=log)
+        cat = _catalog(paths, log)        # PS1 stars for the calibrated magnitudes (cached; None if unavailable)
         if fetch_only:
             continue
         okp = [(e, p) for e, p in zip(ex, paths) if p is not None]
@@ -206,6 +224,19 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
         del tcube, tl
         # static sources as in the search (their residuals would dominate both the box and the controls)
         bright = D.template_source_mask(tmpl, s_t * 2.355, nsig=3.0)
+        # calibration of this night+filter against PS1 (MAGZERO scales differ by up to ~1.5 mag between
+        # filters and drift through the night), measured on this night's own median image
+        if own:
+            cal = P.offset(tmpl, wcs, f, s_t * 2.355, cat) if cat is not None else None
+        else:
+            calc = [r for r in rl if np.isfinite(r[4])]
+            med = D._nanmedian_rows(np.stack([r[0] for r in calc])) if calc else None
+            cal = (P.offset(med, wcs, f, float(np.median([r[2] for r in calc])), cat)
+                   if med is not None and cat is not None else None)
+            del med
+        dm = cal["dm"] if cal else np.nan
+        log(f"{night} {f}: PS1 calibration " + (f"{dm:+.3f} mag (scatter {cal['mad']:.3f}, {cal['n']} stars)"
+                                                 if cal else "not available"))
         psis, phis, mjds = [], [], []
         for img, mjd, fwhm, _, zp in rl:
             s_i = fwhm / 2.355
@@ -261,7 +292,8 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
                        night=night, filter=f, n_exp=len(mjds), dt_days=round(dt_d, 3), box_arcsec=round(half * D.PIXSCALE, 1),
                        mag_disc=float(c["mag"]))
             empty = dict(snr=np.nan, snr_exp=np.nan, flux_ratio=np.nan, mag=np.nan, offset_arcsec=np.nan,
-                         control_p99=np.nan, p_value=np.nan)
+                         control_p99=np.nan, p_value=np.nan, zp_offset=dm, mag_cal=np.nan,
+                         ra_rec=np.nan, dec_rec=np.nan, mjd_rec=np.nan)
             if not on.any():
                 rows.append(dict(row, verdict="off CCD", **empty))
                 continue
@@ -304,9 +336,14 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
                 verdict = "not seen"
             else:
                 verdict = "inconclusive"
+            mag = float(c["mag"]) - 2.5 * np.log10(fr) if fr > 0 else np.nan
+            # where the best offset puts the object at the mean time of the epochs on the CCD (linear motion)
+            pos = wcs.pixel_to_world(*(xy[on].mean(0) + [ix - half, iy - half]))
             rows.append(dict(row, verdict=verdict, snr=round(peak, 2), snr_exp=round(snr_exp, 2),
                              flux_ratio=round(fr, 2),
-                             mag=round(float(c["mag"]) - 2.5 * np.log10(fr), 2) if fr > 0 else np.nan,
+                             mag=round(mag, 2), zp_offset=dm, mag_cal=round(mag + dm, 2),
+                             ra_rec=round(float(pos.ra.deg), 6), dec_rec=round(float(pos.dec.deg), 6),
+                             mjd_rec=round(float(np.mean(mjds[on])), 5),
                              offset_arcsec=round(float(np.hypot(ix - half, iy - half) * D.PIXSCALE), 2),
                              control_p99=round(p99, 2), p_value=round(pval, 4)))
             _plot(run / "recovery" / (f"{int(c['id']):04d}_{night}" + (f"_{f}" if own else "") + ".png"), psis, phis,

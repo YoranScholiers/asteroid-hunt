@@ -112,6 +112,20 @@ to operate the project and the rules that are not in the README. Private/infra n
   FP 1/7, unknown leads 24/77 possible. Since 2026-12-14 a warning flag (`impossible_motion`, hunt/motion.py), not a cut. JPL fallback for SkyBoT (vet.known_from_jpl, returns
   a QTable) fixed the 2025-10 runs: their 23 "leads" were mostly tracks of 10 known asteroids.
 
+- Photometry (2026-12-14, `hunt/photcal.py`): the DECam CP zero point (MAGZERO) is NOT always right: on 2019-08-31/09-01
+  g it read 1.30-1.42 mag too bright vs PS1 DR1 stars (confirmed by known asteroids vs JPL V: -0.75 instead of ~+0.35);
+  other nights agree with JPL. Every `decam-run` now ends with a PS1 check (run.json `photcal`, flag `zero_point_off`
+  if |dm| > 0.3); `photcal <runs>` backfills; ADES adds dm. `recover` reports `mag_cal`/`zp_offset` per night+filter
+  and the found position (`ra_rec`/`dec_rec`/`mjd_rec`: 0.4-0.7" from another observer's report of the same object).
+  Catalogue: VizieR II/349/ps1 via the CfA mirror (CDS main CGI 404 on 2026-12-14), cached cones in /data/catalogs,
+  'cds' lock, no retry loops. Colours: `decam-recover <run> --ids N --nights <night> --filters g r i --out
+  recovery_colours.ecsv`, then `colour-image <run> N` (moving-frame stack per filter, Sun's colour = white).
+  Filters taken hours apart mix colour with rotation: say so.
+- `decam.stack_from_res` (generic loader tail shared with CFHT) validated 2026-12-14: `decam_c28_mba_bin4_refactor`
+  is identical to `decam_c28_mba_bkg` (all 367 candidates, every number).
+- CFHT (`cfht-run`, 2026-12-14): end-to-end on CLASSY 2022-08-22 ccd13 (49 x r, seeing 0.97", single-epoch depth 25.2,
+  6.5 min). CLASSY runs are archived (validation only). Known-TNO check: 2001 OK108 on ccd03 (job queued).
+  MegaCam header-only request: `<id>.fits.fz?fhead=true` (image size in ZNAXIS1/2, not NAXIS).
 - DEEP comparison (2026-12-13): the 2022-08-23 field is DEEP's own (2019A-0337), a 2022 follow-up pointing (not in
   DEEP VI, which covers only the B1 field 2019-2021, arXiv 2310.03678).
   DEEP's designated TNOs are in the MPC catalogue, so SkyBoT/JPL compare against them: on c28/c40/c47 all 3 expected

@@ -359,8 +359,71 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
             (outdir / "run.json").write_text(json.dumps(dict(
                 name=name, mode="night", status="incomplete", **ident,
                 settings={k: v for k, v in vars(opts).items() if k != "func"}), indent=1, default=str))
+        res = process_stack(st, "night", name, outdir, log, opts, reuse, T0, timing, ident, jd[0], jd[1],
+                            usage=D.usage)
+    del st
+    _photcal(outdir, paths, ccdnum, ex[0]["filter"], log)
+    return res
+
+
+def _photcal(outdir, paths, ccd, filt, log):
+    """PS1 zero-point check after a search (CPU, a few cached images, one cached catalogue query)."""
+    from . import photcal as P
+    from . import sanity as S
+    try:
+        if P.calibrate_run(outdir, paths, ccd, filt, log=log):
+            S.update(outdir, log=log)
+    except Exception as e:          # a check, never a reason to fail the run
+        log(f"photometric check failed: {e!r}")
+
+
+def run_cfht(night, ra, dec, ccd, opts, name=None):
+    """CFHT MegaCam: search one CCD of one night's sequence (same search/vetting as DECam)."""
+    from . import cfht as C
+    from .gpulock import gpu_lock
+    name, outdir, reuse, log = _open_run(name or f"cfht_{night}_{ra:.1f}_{dec:+.1f}_c{ccd:02d}", opts)
+    T0, timing = time.time(), {}
+    log(f"== {name}  CFHT MegaCam night {night}  RA {ra} Dec {dec}  ccd{ccd:02d}")
+    if reuse:
+        ex = json.loads((outdir / "exposures.json").read_text())
+    else:
+        ex = C.sequence_exposures(C.find_sequence(night, ra, dec))
+        tmax = 5.0 / opts.vmax_arcsec_h * 3600          # same trailing limit as DECam (decam.MAX_TRAIL_ARCSEC)
+        ex = [e for e in ex if e["exptime"] <= tmax]
+        if opts.max_exposures and len(ex) > opts.max_exposures:
+            ex = [ex[i] for i in np.linspace(0, len(ex) - 1, opts.max_exposures).astype(int)]
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "exposures.json").write_text(json.dumps(ex, indent=1))
+    log(f"{len(ex)} exposures ({ex[0]['date'][11:16]}-{ex[-1]['date'][11:16]} UT, filter {ex[0]['filter']})" if ex else "no exposures")
+    if len(ex) < 8:
+        log("too few exposures; skipping")
+        return None
+    paths = C.fetch(ex, ccd, log=log)             # outside the GPU lock
+    n_ok = sum(p is not None for p in paths)
+    if n_ok < MIN_FETCH_FRAC * len(ex):
+        raise IncompleteUnit(f"only {n_ok}/{len(ex)} exposures downloaded")
+    timing["fetch"] = time.time() - T0
+    opts.vmin_mba = opts.vmin_arcsec_h * 24 / C.PIXSCALE
+    opts.vmax_mba = opts.vmax_arcsec_h * 24 / C.PIXSCALE
+    if getattr(opts, "coarse_bin", None) is None:   # finer pixels than DECam (0.187" vs 0.263"): same rule for now
+        opts.coarse_bin = 4 if opts.vmin_arcsec_h >= 6 else 2
+    with gpu_lock(name, log=log):
+        t = time.time()
+        st = C.load_sequence(ex, paths, ccd, log=log, max_epochs=opts.max_epochs_decam)
+        timing["stack"] = time.time() - t
+        jd = [Time(ex[0]["date"]).jd, Time(ex[-1]["date"]).jd]
+        ident = dict(survey="cfht", night=night, ra=ra, dec=dec, ccdnum=ccd, proposal=ex[0].get("proposal"),
+                     filter=ex[0]["filter"], exposures=len(ex))
+        if not (outdir / "run.json").exists():
+            (outdir / "run.json").write_text(json.dumps(dict(
+                name=name, mode="night", status="incomplete", **ident,
+                settings={k: v for k, v in vars(opts).items() if k != "func"}), indent=1, default=str))
         return process_stack(st, "night", name, outdir, log, opts, reuse, T0, timing, ident, jd[0], jd[1],
-                             usage=D.usage)
+                             usage=C.usage)
+
+
+def cmd_cfht_run(a):
+    run_cfht(a.night, a.ra, a.dec, a.ccd, a, a.name)
 
 
 def cmd_decam_run(a):
@@ -431,6 +494,14 @@ def _ades_decam(a, run, log):
         if not meas:
             log(f"candidate {cid}: no segment reached SNR {a.min_snr}")
             continue
+        dm = (info.get("photcal") or {}).get("dm")
+        if dm is not None:              # MAGZERO scale -> PS1 (the CP zero point can be off by > 1 mag)
+            for m in meas:
+                m["mag"] += dm
+            log(f"candidate {cid}: magnitudes PS1-calibrated ({dm:+.3f} mag)")
+        else:
+            log(f"candidate {cid}: WARNING no PS1 calibration in run.json (run `photcal {run.name}`): "
+                f"magnitudes on the pipeline zero point")
         mt = Table(rows=meas)
         tsub = a.trksub or AD.trksub(run.name, cid)
         if a.horizons:
@@ -603,6 +674,8 @@ def cmd_revet(a):
     o.offline = True
     if info.get("survey") == "decam":
         return run_decam(info["night"], info["ra"], info["dec"], info["ccdnum"], o, info.get("proposal"), run.name)
+    if info.get("survey") == "cfht":
+        return run_cfht(info["night"], info["ra"], info["dec"], info["ccdnum"], o, run.name)
     run_unit(info["mode"], info["field"], info["ccd"], info["qid"], meta.meta["jd0"], meta.meta["jd1"],
              info["filter"], o, name=run.name)
 
@@ -818,7 +891,7 @@ def cmd_decam_recover(a):
     run = a.run
     log = _log_to(RUNS / run / "recover_log.txt")
     kw = dict(ids=a.ids or None, nights=a.nights or None, days=a.days, ccd=a.ccd, log=log,
-              filters=a.filters or None, max_exp=a.max_exp)
+              filters=a.filters or None, max_exp=a.max_exp, out_name=a.out)
     R.recover(run, fetch_only=True, **kw)     # downloads first, without holding the GPU lock
     with gpu_lock(f"recover {run}", log):
         R.recover(run, **kw)
@@ -829,6 +902,24 @@ def cmd_decam_followup(a):
     log = _log_to(RUNS / a.run / "followup_log.txt")
     F.run_followup(a.run, nights=a.nights or None, days=a.days, max_groups=a.max_groups, max_exp=a.max_exp,
                    include_known=not a.no_known, min_lh=a.min_lh, log=log)
+
+
+def cmd_photcal(a):
+    from . import decam as D
+    for run in a.runs:
+        d = RUNS / run
+        info = json.loads((d / "run.json").read_text())
+        if info.get("survey") != "decam":
+            print(f"{run}: only DECam runs")
+            continue
+        ex = json.loads((d / "exposures.json").read_text())
+        paths = D.fetch(ex, int(info["ccdnum"]), log=print)      # cached from the run
+        _photcal(d, paths, int(info["ccdnum"]), ex[0]["filter"], print)
+
+
+def cmd_colour_image(a):
+    from . import colour as K
+    K.colour_image(a.run, a.id, night=a.night, table=a.table, max_exp=a.max_exp)
 
 
 def cmd_cfht_index(a):
@@ -997,6 +1088,19 @@ def main(argv=None):
     _search_opts(dr)
     dr.set_defaults(func=cmd_decam_run)
 
+    cr = sub.add_parser("cfht-run", help="CFHT MegaCam: search one CCD of one night's sequence (from cfht-sequences)")
+    cr.add_argument("--night", required=True)
+    cr.add_argument("--ra", type=float, required=True)
+    cr.add_argument("--dec", type=float, required=True)
+    cr.add_argument("--ccd", type=int, default=13, help="MegaCam ccd00-ccd39 (13: near the centre)")
+    cr.add_argument("--name")
+    cr.add_argument("--vmin-arcsec-h", type=float, default=1.0)
+    cr.add_argument("--vmax-arcsec-h", type=float, default=6.0)
+    cr.add_argument("--max-exposures", type=int, default=0)
+    cr.add_argument("--max-epochs-decam", type=int, default=40, help="consecutive exposures are grouped to this many epochs")
+    _search_opts(cr)
+    cr.set_defaults(func=cmd_cfht_run)
+
     dpl = sub.add_parser("decam-plan", help="DECam: plan of single-night sequences (no archive request)")
     dpl.add_argument("--sequences", default=str(SEQUENCES))
     dpl.add_argument("--min-n", type=int, default=30, help="minimum exposures in the night's sequence")
@@ -1040,8 +1144,21 @@ def main(argv=None):
                     "and the --nights given; colour + independent detection")
     rc.add_argument("--max-exp", type=int, help="at most this many exposures per night and filter, spread in "
                     "time (limits downloads)")
+    rc.add_argument("--out", help="result file name in the run directory (default: recovery.ecsv, or "
+                    "recovery_filters.ecsv when only other filters are looked at)")
     rc.set_defaults(func=cmd_decam_recover)
 
+    pc = sub.add_parser("photcal", help="PS1 zero-point check of finished DECam runs (run.json photcal + flag)")
+    pc.add_argument("runs", nargs="+")
+    pc.set_defaults(func=cmd_photcal)
+    ci = sub.add_parser("colour-image", help="colour picture + calibrated colours of a recovered object "
+                        "(needs a decam-recover --filters g r i --out recovery_colours.ecsv result)")
+    ci.add_argument("run")
+    ci.add_argument("id", type=int)
+    ci.add_argument("--night", help="default: the run's night")
+    ci.add_argument("--table", default="recovery_colours.ecsv")
+    ci.add_argument("--max-exp", type=int, default=30)
+    ci.set_defaults(func=cmd_colour_image)
     mc = sub.add_parser("mpc-check", help="JPL catalogue + MPC published-observation check of a run's candidates")
     mc.add_argument("runs", nargs="+")
     mc.set_defaults(func=cmd_mpc_check)

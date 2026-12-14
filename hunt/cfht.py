@@ -13,6 +13,7 @@ Based on the CADC documentation (read 2026-12-14, before writing this):
   * Acknowledgement when results are published: CADC text + CFHT (see export.py once CFHT data is used).
 Nothing here downloads images yet: only metadata (one query per year of data, cached).
 """
+import contextlib
 import json
 import math
 import time
@@ -235,3 +236,198 @@ def summary(seqs, top=25, log=print, **kw):
     for f in fs[:top]:
         log(f"  {f['first']}..{f['last']}  RA {f['ra']:7.2f} Dec {f['dec']:+6.2f}  {f['nights']:2d} night(s)  "
             f"{f['n']:4d} exp  {f['hours']:5.1f} h  {f['filters']:5s} |beta| {abs(f['beta']):4.1f}  {f['proposal']} {f['target']}")
+
+
+# ------------------------------------------------------------------ images (one CCD per exposure)
+MAUNA_KEA = None              # astropy EarthLocation, built lazily (CFHT, MPC 568)
+MIN_STARS_REG = 20
+
+
+def _location():
+    global MAUNA_KEA
+    if MAUNA_KEA is None:
+        import astropy.units as u
+        from astropy.coordinates import EarthLocation
+        MAUNA_KEA = EarthLocation(lon=-155.46806 * u.deg, lat=19.82528 * u.deg, height=4204 * u.m)
+    return MAUNA_KEA
+
+
+def sequence_exposures(seq):
+    """Exposure dicts (like decam.find_exposures) for one entry of sequences.json, from the cached index."""
+    from astropy.time import Time
+    want = set(seq["products"])
+    rows = [r for r in load_index() if r["productID"] in want]
+    out = [dict(name=r["productID"], date=Time(_f(r["mjd"]), format="mjd").isot, exptime=_f(r["exptime"]),
+                filter=band_of(r["band"]), ra=_f(r["ra"]), dec=_f(r["dec"]), proposal=r.get("proposal_id"))
+           for r in rows]
+    out.sort(key=lambda e: e["date"])
+    return out
+
+
+def find_sequence(night, ra, dec, radius=0.1):
+    seqs = json.loads(SEQUENCES.read_text())
+    near = [s for s in seqs if s["night"] == night and abs(s["dec"] - dec) < radius
+            and abs((s["ra"] - ra + 180) % 360 - 180) * math.cos(math.radians(dec)) < radius]
+    if not near:
+        raise SystemExit(f"no CFHT sequence on {night} near RA {ra} Dec {dec} in {SEQUENCES}")
+    return max(near, key=lambda s: s["n"])
+
+
+def fetch(exposures, ccd, log=print):
+    """One CCD (MegaCam 'ccdNN', FITS extension NN+1) of each processed image, via the documented `cutout=[N]`
+    (cached, one connection, >= MIN_INTERVAL_S apart). Returns a list of paths (None = failed)."""
+    from .locks import named
+    out, todo = [], 0
+    for e in exposures:
+        p = CACHE / "img" / e["date"][:10] / f"{e['name']}.ccd{ccd:02d}.fits"
+        todo += not p.exists()
+        out.append(p)
+    log(f"CFHT fetch: {len(out)} exposures, {todo} to download (CCD {ccd}); one connection, >= {MIN_INTERVAL_S:.0f} s apart")
+    t0 = time.time()
+    with (named("cadc", f"CFHT download CCD {ccd}", log) if todo else contextlib.nullcontext()):
+        for k, (e, p) in enumerate(zip(exposures, out)):
+            if p.exists():
+                continue
+            try:
+                r = _request("GET", f"{DATA_URL}/{e['name']}.fits.fz", params={"cutout": f"[{ccd + 1}]"}, timeout=900)
+                if not r.content.startswith(b"SIMPLE"):
+                    raise RuntimeError("not a FITS file")
+                p.parent.mkdir(parents=True, exist_ok=True)
+                tmp = p.with_suffix(".part")
+                tmp.write_bytes(r.content)
+                with fits_open(tmp) as h:
+                    if not any(x.header.get("EXTNAME") == f"ccd{ccd:02d}" for x in h):
+                        raise RuntimeError(f"extension {ccd + 1} is not ccd{ccd:02d}")
+                tmp.rename(p)
+            except ArchiveDown:
+                raise
+            except Exception as ex:
+                log(f"  failed {e['name']}: {ex!r}")
+                out[k] = None
+            if (k + 1) % 10 == 0:
+                log(f"  {k + 1}/{len(out)} ({time.time() - t0:.0f} s, {usage()})")
+    log(f"CFHT fetch done in {time.time() - t0:.0f} s; CADC usage {usage()}")
+    return out
+
+
+def fits_open(p):
+    from astropy.io import fits
+    return fits.open(p)
+
+
+def _measure_fwhm(data):
+    """Median FWHM (px) of well-measured isolated stars (sep): 2 x half-light radius (Gaussian)."""
+    import numpy as np
+    import sep
+    a = np.ascontiguousarray(np.nan_to_num(data), dtype=np.float32)
+    bad = ~np.isfinite(data)
+    bkg = sep.Background(a, mask=bad, bw=128, bh=128)
+    a -= bkg.back()
+    o = sep.extract(a, 20.0, err=bkg.globalrms, mask=bad, minarea=9)
+    o = o[(o["flag"] == 0)]
+    if len(o) < 10:
+        return float("nan")
+    lo, hi = np.percentile(o["flux"], [30, 90])
+    o = o[(o["flux"] > lo) & (o["flux"] < hi)]
+    r, fl = sep.flux_radius(a, o["x"], o["y"], 6.0 * o["a"], 0.5, subpix=5)
+    r = r[(fl == 0) & np.isfinite(r) & (r > 0.5)]
+    return float(2.0 * np.median(r)) if len(r) >= 5 else float("nan")
+
+
+def _read(path):
+    """Trimmed image (DATASEC), its WCS, zero point for the total counts, mid-exposure MJD, FWHM (px), exptime.
+    Masked (NaN): zeros (Elixir bad pixels / no data) and saturated pixels with a 3" margin."""
+    import numpy as np
+    from astropy.wcs import WCS
+    from scipy.ndimage import binary_dilation
+    with fits_open(path) as h:
+        ext = next(x for x in h if x.data is not None)
+        hdr = ext.header
+        x0, x1, y0, y1 = (int(v) for v in hdr["DATASEC"].strip("[]").replace(":", ",").split(","))
+        data = ext.data[y0 - 1:y1, x0 - 1:x1].astype(np.float32)
+        wcs = WCS(hdr)[y0 - 1:y1, x0 - 1:x1]
+    sat = float(hdr.get("SATURATE", hdr.get("MAXLIN", np.inf)))
+    bad = (data == 0) | binary_dilation(data >= 0.9 * sat, iterations=16)
+    data[bad] = np.nan
+    exptime = float(hdr["EXPTIME"])
+    zp = float(hdr.get("PHOT_C", np.nan)) + 2.5 * np.log10(exptime)      # docs: m = -2.5 log DN + 2.5 log t + PHOT_C
+    mjd = float(hdr["MJD-OBS"]) + exptime / 2 / 86400
+    return data, wcs, zp, mjd, _measure_fwhm(data), exptime
+
+
+def _load_one(path, ref_hdr, shape):
+    import numpy as np
+    from astropy.wcs import WCS
+    from scipy.ndimage import binary_erosion
+    from .stack import EDGE_PX, ZP_COMMON, reproject_bilinear
+    data, wcs, zp, mjd, fwhm, exptime = _read(path)
+    data -= np.nanmedian(data)
+    if np.isfinite(zp):
+        data *= 10 ** (-0.4 * (zp - ZP_COMMON))
+    img = reproject_bilinear(data, wcs, WCS(ref_hdr), shape)
+    good = binary_erosion(np.isfinite(img), iterations=EDGE_PX, border_value=0)
+    img[~good] = np.nan
+    return img, mjd, fwhm, exptime, zp
+
+
+def align_and_scale(res, names, log=print, max_rms=0.35, max_dzp=1.0):
+    """Elixir WCS is good to only 0.5-1" (2-5 px at 0.187"/px): register EVERY exposure to the median of the
+    night with an affine star fit (decam.register_affine) and rescale its flux on the stars (decam.relative_scale;
+    PHOT_C is only valid on photometric nights). Drops frames that cannot be registered or are far too cloudy."""
+    import numpy as np
+    from . import decam as D
+    from .stack import ZP_COMMON
+    tmpl = D._nanmedian_rows(np.stack([r[0] for r in res]))
+    fwhm_t = float(np.nanmedian([r[2] for r in res]))
+    ref_xy = D._stars(tmpl, 10.0, fwhm_t)
+    bright = D.template_source_mask(tmpl, fwhm_t)
+    out, dropped, offs, ks = [], [], [], []
+    for k, (img, mjd, fwhm, exptime, zp) in enumerate(res):
+        fw = fwhm if np.isfinite(fwhm) else fwhm_t
+        r = D.register_affine(img, ref_xy, fw, max_shift=40.0)
+        why = None
+        if r is None:
+            why = "too few stars to register"
+        elif r[1] > max_rms:
+            why = f"registration rms {r[1]:.2f} px"
+        if why is None:
+            off = D._max_displacement(r[0], img.shape)
+            if off > 0.1:
+                img = D.resample_affine(img, r[0])
+            offs.append(off)
+            f = D.relative_scale(img, tmpl, bright, fw / 2.355, fwhm_t / 2.355)
+            if f is None:
+                why = "no usable stars for the flux scale"
+            elif abs(2.5 * np.log10(f)) > max_dzp:
+                why = f"flux scale {f:.2f} (clouds?)"
+        if why:
+            dropped.append(k)
+            log(f"CFHT: {names[k]}: {why}; skipped")
+            continue
+        ks.append(f)
+        out.append((img * f, mjd, fw, exptime, zp - 2.5 * np.log10(f) if np.isfinite(zp) else ZP_COMMON))
+    if offs:
+        log(f"CFHT: {len(out)} exposures registered on the stars (WCS corrections up to {max(offs):.1f} px, median "
+            f"{np.median(offs):.1f}); flux scales {min(ks):.2f}..{max(ks):.2f}")
+    return out, dropped
+
+
+def load_sequence(exposures, paths, ccd, log=print, max_epochs=40, n_jobs=8, static_frac=0.5):
+    """CFHT MegaCam single-night sequence of one CCD -> Stack (same differencing/stacking as DECam)."""
+    import numpy as np
+    from joblib import Parallel, delayed
+    from astropy.wcs import WCS
+    from . import decam as D
+    t0 = time.time()
+    ok = [(e, p) for e, p in zip(exposures, paths) if p is not None]
+    data, wcs, *_ = _read(ok[len(ok) // 2][1])
+    ref_hdr, shape = wcs.to_header(relax=True), data.shape
+    res = Parallel(n_jobs=n_jobs)(delayed(_load_one)(p, ref_hdr, shape) for _, p in ok)
+    res, dropped = align_and_scale(res, [e["name"] for e, _ in ok], log)
+    ok = [x for k, x in enumerate(ok) if k not in set(dropped)]
+    if len(ok) < 5:
+        raise RuntimeError(f"only {len(ok)} usable exposures")
+    return D.stack_from_res([e["name"] for e, _ in ok], res, ref_hdr, shape, log, max_epochs=max_epochs,
+                            static_frac=static_frac, label="CFHT", unit=f"ccd{ccd:02d}", pixscale=PIXSCALE,
+                            location=_location(), mpc_code=MPC_CODE, instrument="MegaCam", t0=t0,
+                            info=dict(exposures_listed=len(exposures), exposures_dropped=len(dropped)))
