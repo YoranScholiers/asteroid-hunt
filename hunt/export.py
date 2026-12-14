@@ -39,7 +39,10 @@ LEADS = ("PASS", "UNCHECKED")
 NOTES = {   # sanity-check code -> (short note, explanation)
     "many_candidates": ("many false alarms", "Far more unconfirmed detections than usual: mostly noise or artefacts."),
     "search_limit": ("search capped", "The search kept only its best results, so some faint objects may be missing."),
-    "odd_directions": ("image artefacts", "Many detections move the same way, a sign of streaks or bad pixels."),
+    "odd_directions": ("image artefacts", "Many detections move unlike the known asteroids in the same field: a sign "
+                                          "of streaks or bad pixels."),
+    "impossible_motion": ("impossible directions", "Some slow detections move in a way no distant object can at that "
+                                                  "place and date: almost certainly artefacts."),
     "background": ("bright sky", "Moonlight or twilight brightened the sky, so the search could not go as faint."),
     "known_check_failed": ("catalogue offline", "The known-object lookup failed at the time of the search."),
 }

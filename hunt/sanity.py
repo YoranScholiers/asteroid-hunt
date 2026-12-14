@@ -123,6 +123,19 @@ def compute(run):
                     f"{weak} of {n} unknown candidates score below {WEAK_LH:g} (lh). Scrambled-time tests at TNO speeds "
                     f"on ordinary nights gave false positives up to 13.8, so these are as likely noise as real; "
                     f"only a second night can tell.")
+        if n and speed == "slow" and survey == "decam" and \
+                {"mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate"} <= set(c.colnames):
+            from . import motion
+            allowed = motion.allowed_motions(float(np.nanmedian(c["ra_mid"])), float(np.nanmedian(c["dec_mid"])),
+                                             float(np.nanmedian(c["mjd_mid"])))
+            bad = [int(r["id"]) for r in unk if np.isfinite(r["ra_rate"])
+                   and not motion.check((float(r["ra_rate"]), float(r["dec_rate"])), allowed)[0]]
+            if bad:
+                add("warn", "impossible_motion",
+                    f"{len(bad)} of {n} unknown candidates (#{', #'.join(map(str, bad[:30]))}"
+                    f"{', ...' if len(bad) > 30 else ''}) move in a direction or at a speed no object at 20-200 AU can "
+                    f"have in this field on this date: almost certainly artefacts. (Validated: all 21 known distant "
+                    f"objects pass this test; 6 of 7 false alarms from scrambled runs fail it.)")
         if n >= 5 and lo is not None and hi is not None and hi > lo and "rate_arcsec_h" in c.colnames:
             r = np.asarray(unk["rate_arcsec_h"], float)
             top = np.mean(r > lo + 0.75 * (hi - lo))
