@@ -189,9 +189,10 @@ class TestArchiveBackoff(unittest.TestCase):
             with mock.patch.object(D.requests, "request", return_value=ok), \
                  mock.patch.object(D.time, "time", side_effect=lambda: next(clock)), \
                  mock.patch.object(D.time, "sleep"):
-                D._request("GET", "u")                    # took 100 s: strained
+                D._request("GET", "u")                    # took 100 s: busy -> slow down, but not "trouble"
                 self.assertGreaterEqual(D._state["gap"], 10)
-                self.assertEqual(D._state["slow"], 1)
+                self.assertLessEqual(D._state["gap"], D.MAX_GAP_S)
+                self.assertEqual(D._state["slow"], 0)
                 g = D._state["gap"]
                 D._request("GET", "u")                    # fast: relax
                 self.assertLess(D._state["gap"], g)

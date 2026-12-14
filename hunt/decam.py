@@ -10,8 +10,9 @@ Being polite to the archive (its server is slow; we don't know what it runs on):
     that CCD of the mask file (earlier versions fetched the whole ~7 MB mask; those cached files are still used);
   * at most MAX_CONNECTIONS requests at a time, >= MIN_INTERVAL_S between request starts,
     backoff on errors, and a circuit breaker that stops after repeated failures;
-  * signs of strain (a request slower than SLOW_S, or an error) switch to one connection and a gap that
-    doubles up to MAX_GAP_S; fast answers relax it again; SLOW_STOP slow requests in a row also stop;
+  * a slow answer (> SLOW_S: busy or throttled server) or an error switches to one connection and a gap that
+    doubles up to MAX_GAP_S; fast answers relax it again. Slowness alone never stops a job; SLOW_STOP answers
+    in a row near a timeout (> VERY_SLOW_S) do, like FAIL_STOP errors;
   * everything is cached under /data/decam/cache and never downloaded twice.
 """
 import contextlib
@@ -53,9 +54,10 @@ _lock = threading.Lock()
 _nolock = contextlib.nullcontext()
 _state = dict(last=0.0, fails=0, slow=0, gap=MIN_INTERVAL_S, requests=0, bytes=0)
 _single = threading.Lock()    # held around requests while the archive is strained: one request at a time
-SLOW_S = 30.0                 # a request taking longer than this counts as a sign of strain
-SLOW_STOP = 5                 # consecutive slow requests -> stop (ArchiveDown), like FAIL_STOP
-MAX_GAP_S = 120.0
+SLOW_S = 30.0                 # slower than this: the server is busy or throttling -> slow down (don't stop)
+VERY_SLOW_S = 300.0           # slower than this (near a timeout) counts as trouble
+SLOW_STOP = 3                 # consecutive very slow requests -> stop (ArchiveDown), like FAIL_STOP errors
+MAX_GAP_S = 20.0
 
 
 def _strain(why):
@@ -85,7 +87,8 @@ def _request(method, url, tries=4, timeout=300, **kw):
         if _state["fails"] >= FAIL_STOP:
             raise ArchiveDown(f"{_state['fails']} consecutive failures; stopping to spare the archive")
         if _state["slow"] >= SLOW_STOP:
-            raise ArchiveDown(f"{_state['slow']} very slow requests in a row; stopping to spare the archive")
+            raise ArchiveDown(f"{_state['slow']} requests in a row took over {VERY_SLOW_S:.0f} s; stopping to spare "
+                              "the archive")
         strained = _state["gap"] > MIN_INTERVAL_S
         with _slots, (_single if strained else _nolock):
             with _lock:
@@ -103,11 +106,10 @@ def _request(method, url, tries=4, timeout=300, **kw):
             dt = time.time() - t0
         if r is not None and r.status_code == 200:
             _state["fails"] = 0
-            if dt > SLOW_S:
-                _state["slow"] += 1
+            _state["slow"] = _state["slow"] + 1 if dt > VERY_SLOW_S else 0
+            if dt > SLOW_S:     # busy or throttled: a slow answer is the server pacing us, so just go gently
                 _strain(f"{dt:.0f} s for {len(r.content) / 1e6:.1f} MB")
             else:
-                _state["slow"] = 0
                 _relax()
             return r
         _state["fails"] += 1
