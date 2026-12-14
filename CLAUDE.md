@@ -104,6 +104,11 @@ to operate the project and the rules that are not in the README. Private/infra n
   Since 2026-12-14 the site is JSON data (`data/`) drawn by `hunt/site_app.js` (docs/decam.md): runs only appear
   under a salted key, and `export.leaks()` refuses an export that holds a lead's RA+Dec or a run name. New fields
   for leads must stay free of positions/times; extend tests/test_export.py when adding any.
+  Finds are AUTOMATIC since 2026-12-14 (`export._evidence`, `_auto_finds`; Method page "How sure we are"): evidence
+  strong/good/weak per lead from separate sightings (night x filter, S/N >= 7), clarity (S/N >= 10; >= 25 alone),
+  independent detection by the other night's own search, and detector trust (scrambled-test false alarms >= 10 ->
+  a sighting there only counts from S/N 20). Checked: known asteroids found again all strong/good; 1 Sep CCD 35 leads
+  weak. finds.json now only adds hand-written text (reported/confirmed entries, overrides, single-night candidates).
 - Public **status page** (2026-12-14, `hunt/status.py`): the notify tick writes site/status.html + status.json
   (`status-page --print` by hand). ALLOW-LIST only: never copy log text, labels, args (except a `--night` date), run
   names, paths, hosts or config into it; log lines only map to fixed step names (`STEPS`) + integers. New fields

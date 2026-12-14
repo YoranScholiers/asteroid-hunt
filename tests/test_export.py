@@ -70,7 +70,10 @@ class TestExport(unittest.TestCase):
         k = leads[0]["k"]
         self.assertRegex(k, r"^[0-9a-f]{10}$")
         self.assertIn(f"data/objects/{k}-1.json", files)
-        self.assertIn(f"object.html?k={k}&id=1", json.loads(files["data/site.json"])["finds"][0]["href"])
+        site = json.loads(files["data/site.json"])
+        self.assertEqual(site["finds"], [])                  # one night only: not a find, just "also waiting"
+        self.assertIn(f"object.html?k={k}&id=1", site["also"][0]["href"])
+        self.assertEqual(leads[0]["ev"], "one night")
 
     def test_second_export_changes_nothing(self):
         logs = []
@@ -98,6 +101,44 @@ class TestExport(unittest.TestCase):
         js = (Path(self.X.__file__).with_name("site_app.js")).read_text()
         for g in self.X.GROUP.values():
             self.assertRegex(js, rf'\["{g}", "')
+
+
+class TestEvidence(unittest.TestCase):
+    """The evidence levels (export._evidence) on hand-made sightings."""
+    def setUp(self):
+        from hunt import export as X
+        self.X = X
+        self.i = dict(night="2019-08-31", ccdnum=28, filter="g", settings=dict(vmin_arcsec_h=10))
+        X.TRUST.clear()
+        X.TRUST[("2019-09-01", 35, "asteroids")] = 27      # noisy detector
+        X.TRUST[("2019-09-01", 27, "asteroids")] = 0
+
+    def tearDown(self):
+        self.X.TRUST.clear()
+
+    def fu(self, night="2019-09-01", f="g", snr=12.0, ccd=27, verdict="recovered", other=None):
+        return dict(night=night, filter=f, snr=snr, ccd=ccd, verdict=verdict, other=other)
+
+    def ev(self, *fol):
+        return self.X._evidence(self.i, list(fol))["ev"]
+
+    def test_levels(self):
+        self.assertEqual(self.ev(), "one night")
+        self.assertEqual(self.ev(self.fu(f="g"), self.fu(f="r")), "strong")          # two filters, clear
+        self.assertEqual(self.ev(self.fu(snr=12, other=("x", 1))), "strong")          # clear + independent
+        self.assertEqual(self.ev(self.fu(snr=30)), "strong")                          # very clear once
+        self.assertEqual(self.ev(self.fu(snr=8)), "good")
+        self.assertEqual(self.ev(self.fu(snr=6, other=("x", 1))), "good")             # faint but independent
+        self.assertEqual(self.ev(self.fu(snr=5)), "one night")                        # too faint to count
+        self.assertEqual(self.ev(self.fu(verdict="inconclusive", snr=9)), "one night")
+        # same night, other filters: more sightings, but not a second night
+        e = self.X._evidence(self.i, [self.fu(night="2019-08-31", f="r", ccd=None), self.fu(snr=8)])
+        self.assertEqual((e["ev"], e["sightings"], e["filters"]), ("good", 3, ["g", "r"]))
+
+    def test_noisy_detector(self):
+        self.assertEqual(self.ev(self.fu(ccd=35, snr=14), self.fu(ccd=35, f="r", snr=13)), "weak")
+        self.assertEqual(self.ev(self.fu(ccd=35, snr=14, other=("x", 1))), "weak")
+        self.assertEqual(self.ev(self.fu(ccd=35, snr=500)), "strong")                # bright: unmistakable
 
 
 if __name__ == "__main__":

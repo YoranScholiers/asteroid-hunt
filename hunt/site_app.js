@@ -15,7 +15,8 @@ const param = k => new URLSearchParams(location.search).get(k) || "";
 const GROUPS = [   // lead status groups (export.GROUP), most interesting first
   ["new", "Two nights, in no catalogue"], ["two", "Two nights, identified"], ["known", "Identified or reported"],
   ["single", "One night so far"], ["weak", "Weak: likely noise"], ["artefact", "Artefact"]];
-const SORTS = [["rank", "Most interesting first"], ["score", "Highest score"], ["bright", "Brightest"],
+const EVS = ["strong", "good", "weak", "one night"];
+const SORTS = [["rank", "Most interesting first"], ["certain", "Most certain"], ["seen", "Most sightings"], ["score", "Highest score"], ["bright", "Brightest"],
   ["fast", "Fastest"], ["new", "Newest night"]];
 
 async function get(path) {
@@ -38,7 +39,8 @@ function thumb(l, withDay) {
   const img = l.img ? `<img class=px loading=lazy alt="" src="${IMG(l.img)}">` : "";
   return `<a id="${E(l.k)}-${l.id}" href="object.html?k=${E(l.k)}&amp;id=${l.id}">${img}#${l.id} · mag ${F(l.mag)}` +
     `<br>${F(l.rate)}″/h · score ${F(l.score, 0)}<br>${withDay ? E(l.day) + " · " : ""}` +
-    `<span class=${l.cls === "red" ? "red" : "mute"}>${E(l.st)}</span></a>`;
+    `<span class=${l.cls === "red" ? "red" : "mute"}>${E(l.st)}</span>` +
+    (l.ev && l.ev !== "one night" ? `<br>${E(l.ev)} evidence · seen ${l.sightings}×` : "") + `</a>`;
 }
 
 function find(f) {
@@ -58,6 +60,11 @@ async function index() {
   const t = s.totals;
   let h = `<p class=intro>${s.intro.map(([st, x]) => st === "em" ? `<em>${E(x)}</em>` : E(x)).join("")}</p>`;
   if (s.finds.length) h += `<h2>Finds</h2><div class=finds>${s.finds.map(find).join("")}</div>`;
+  if (s.also && s.also.length) h += `<p class="small mute" style="margin-top:14px">Also waiting for a second night: ` +
+    s.also.map(a => a.href ? `<a href="${E(a.href)}">${E(a.text)}</a>` : E(a.text)).join(", ") + `.</p>`;
+  h += `<p class="small mute">Finds are picked automatically from the evidence: how often an object was seen, on ` +
+    `how many nights and in how many colours, how clearly, and how trustworthy that detector is. See ` +
+    `<a href="method.html#evidence">Method</a>.</p>`;
   h += `<h2>So far</h2><div class=nums><div><b>${t.nights}</b>nights searched</div><div><b>${t.fields}</b>detector fields</div>` +
     `<div><b>${t.known}</b>known objects found again</div><div><b>${F(t.depth)}</b>deepest magnitude</div></div>`;
   h += `<h2>Nights</h2><div id=nights></div><p class='small mute'>Depth is the faintest magnitude reached in a single ` +
@@ -114,6 +121,8 @@ function leadList(all) {
   const by = {
     rank: (a, b) => rank[a.grp] - rank[b.grp] || b.night.localeCompare(a.night) || (b.score ?? 0) - (a.score ?? 0),
     score: (a, b) => (b.score ?? 0) - (a.score ?? 0),
+    certain: (a, b) => EVS.indexOf(a.ev) - EVS.indexOf(b.ev) || b.sightings - a.sightings || (b.score ?? 0) - (a.score ?? 0),
+    seen: (a, b) => b.sightings - a.sightings || EVS.indexOf(a.ev) - EVS.indexOf(b.ev) || (b.score ?? 0) - (a.score ?? 0),
     bright: (a, b) => (a.mag ?? 99) - (b.mag ?? 99),
     fast: (a, b) => (b.rate ?? 0) - (a.rate ?? 0),
     new: (a, b) => b.night.localeCompare(a.night) || rank[a.grp] - rank[b.grp] || (b.score ?? 0) - (a.score ?? 0)};
@@ -121,7 +130,7 @@ function leadList(all) {
   // filters live in the address (#q=..&n=..&g=..&s=..), so a filtered list can be bookmarked or shared
   const st = new URLSearchParams(location.hash.slice(1));
   q.value = st.get("q") || ""; fn.value = st.get("n") || ""; fg.value = st.get("g") || ""; fs.value = st.get("s") || "rank";
-  const text = l => `#${l.id} ${l.st} ${l.det} ${l.kind} ${l.day} ${l.night} ${GROUPS.find(g => g[0] === l.grp)[1]}`.toLowerCase();
+  const text = l => `#${l.id} ${l.st} ${l.ev} ${l.det} ${l.kind} ${l.day} ${l.night} ${GROUPS.find(g => g[0] === l.grp)[1]}`.toLowerCase();
   const draw = () => {
     const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
     const ls = all.filter(l => (!fn.value || l.night === fn.value) && (!fg.value || l.grp === fg.value) &&
