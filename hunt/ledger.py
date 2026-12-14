@@ -1,0 +1,167 @@
+"""Work ledger for the server/worker split (user, 2026-12-15): which work exists, who does it, what came back.
+
+The server (later on the NAS) owns this SQLite file. Workers (the PCs) never touch it directly: they ask the
+server over HTTP, outward connections only. Pure standard library, so the server needs no scientific packages.
+
+  units      one piece of work: kind (a fixed set, see KINDS), arguments, status
+             queued -> claimed (by one worker, until claim_expires) -> done / failed.
+             A claim that expires (the worker crashed or lost power) goes back to queued; after MAX_ATTEMPTS
+             failed or expired tries the unit is 'failed' and waits for a person.
+  permits    the download budget, shared by ALL workers: per archive at most `max_active` downloads at a time
+             and at least `gap_s` between the start of two. A worker asks before downloading and returns the permit
+             when done (or it expires). So adding PCs never adds load on an archive.
+  workers    last heartbeat + a small status dict per worker (shown on the status page).
+"""
+import json
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+
+MAX_ATTEMPTS = 2
+CLAIM_S = 3 * 3600                 # a claim lasts this long unless the worker renews it (heartbeat)
+PERMIT_S = 1800                    # a download permit expires after this (a crashed worker frees it)
+# what a unit may be: the worker maps each kind to a fixed command line builder, nothing else runs
+KINDS = {"decam-run", "decam-multinight", "followup-next", "mpc-check", "revet", "link", "photcal",
+         "colour-image", "cfht-run"}
+# archive -> (max downloads at a time over all workers, seconds between two starts)
+ARCHIVES = {"noirlab": (1, 60), "cadc": (1, 60), "irsa": (1, 60)}
+
+SCHEMA = """
+create table if not exists units (
+  key text primary key, kind text not null, args text not null, label text default '',
+  priority integer default 0, status text not null default 'queued', worker text, claimed_at real,
+  claim_expires real, attempts integer default 0, added real, ended real, result text, error text);
+create table if not exists permits (
+  id text primary key, archive text not null, worker text, granted real, expires real, returned real);
+create table if not exists workers (name text primary key, seen real, status text);
+create index if not exists units_status on units(status, priority, added);
+"""
+
+
+class Ledger:
+    def __init__(self, path, now=time.time, archives=None):
+        self.path, self.now = str(path), now
+        self.archives = dict(ARCHIVES, **(archives or {}))
+        db = sqlite3.connect(self.path, timeout=30)
+        try:
+            db.executescript(SCHEMA)          # (executescript commits by itself: outside _db's transaction)
+            db.execute("pragma journal_mode=wal")
+        finally:
+            db.close()
+
+    @contextmanager
+    def _db(self):
+        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("begin immediate")          # one writer at a time: claims can't be handed out twice
+            yield db
+            db.execute("commit")
+        except BaseException:
+            db.execute("rollback")
+            raise
+        finally:
+            db.close()
+
+    # ---------------------------------------------------------------- units
+    def add(self, key, kind, args, label="", priority=0):
+        """Add a unit (ignored if the key exists). Returns True if it was new."""
+        if kind not in KINDS:
+            raise ValueError(f"unknown kind {kind!r}")
+        if not isinstance(args, list) or not all(isinstance(a, str) and len(a) < 300 for a in args):
+            raise ValueError("args must be a list of short strings")
+        with self._db() as db:
+            cur = db.execute("insert or ignore into units(key, kind, args, label, priority, added) values (?,?,?,?,?,?)",
+                             (key, kind, json.dumps(args), label[:200], int(priority), self.now()))
+            return cur.rowcount == 1
+
+    def _expire(self, db):
+        now = self.now()
+        for r in db.execute("select key, attempts from units where status='claimed' and claim_expires < ?", (now,)):
+            st = "queued" if r["attempts"] < MAX_ATTEMPTS else "failed"
+            db.execute("update units set status=?, worker=null, error=coalesce(error, 'claim expired') where key=?",
+                       (st, r["key"]))
+        db.execute("update permits set returned=? where returned is null and expires < ?", (now, now))
+
+    def claim(self, worker, kinds=None):
+        """The next unit for this worker (highest priority, then oldest), or None."""
+        with self._db() as db:
+            self._expire(db)
+            q = "select * from units where status='queued'"
+            p = []
+            if kinds:
+                q += f" and kind in ({','.join('?' * len(kinds))})"
+                p += list(kinds)
+            r = db.execute(q + " order by priority desc, added limit 1", p).fetchone()
+            if r is None:
+                return None
+            now = self.now()
+            db.execute("update units set status='claimed', worker=?, claimed_at=?, claim_expires=?, "
+                       "attempts=attempts+1 where key=?", (worker, now, now + CLAIM_S, r["key"]))
+            return dict(key=r["key"], kind=r["kind"], args=json.loads(r["args"]), label=r["label"])
+
+    def finish(self, worker, key, ok, result=None, error=None):
+        """A worker reports a unit. Only the worker holding the claim may finish it."""
+        with self._db() as db:
+            r = db.execute("select status, worker, attempts from units where key=?", (key,)).fetchone()
+            if r is None or r["status"] != "claimed" or r["worker"] != worker:
+                raise PermissionError(f"{key} is not claimed by {worker}")
+            st = "done" if ok else ("queued" if r["attempts"] < MAX_ATTEMPTS else "failed")
+            db.execute("update units set status=?, ended=?, result=?, error=?, worker=case when ?='queued' "
+                       "then null else worker end where key=?",
+                       (st, self.now(), json.dumps(result) if result is not None else None,
+                        (error or "")[:500] or None, st, key))
+            return st
+
+    def retry(self, key):
+        with self._db() as db:
+            cur = db.execute("update units set status='queued', attempts=0, worker=null where key=? and status='failed'",
+                             (key,))
+            return cur.rowcount == 1
+
+    # ---------------------------------------------------------------- download budget
+    def permit(self, worker, archive):
+        """Ask to download from an archive now. Returns (permit id, None) or (None, seconds to wait)."""
+        if archive not in self.archives:
+            raise ValueError(f"unknown archive {archive!r}")
+        max_active, gap = self.archives[archive]
+        with self._db() as db:
+            self._expire(db)
+            now = self.now()
+            active = db.execute("select count(*) from permits where archive=? and returned is null",
+                                (archive,)).fetchone()[0]
+            last = db.execute("select max(granted) from permits where archive=?", (archive,)).fetchone()[0] or 0
+            if active >= max_active:
+                return None, 60
+            if now - last < gap:
+                return None, int(gap - (now - last)) + 1
+            pid = uuid.uuid4().hex
+            db.execute("insert into permits(id, archive, worker, granted, expires) values (?,?,?,?,?)",
+                       (pid, archive, worker, now, now + PERMIT_S))
+            return pid, None
+
+    def release(self, worker, pid):
+        with self._db() as db:
+            db.execute("update permits set returned=? where id=? and worker=? and returned is null",
+                       (self.now(), pid, worker))
+
+    # ---------------------------------------------------------------- workers
+    def heartbeat(self, worker, status=None, renew=()):
+        """A worker is alive; renews the claims it still works on."""
+        with self._db() as db:
+            now = self.now()
+            db.execute("insert into workers(name, seen, status) values (?,?,?) on conflict(name) do update set "
+                       "seen=excluded.seen, status=excluded.status", (worker, now, json.dumps(status or {})))
+            for k in renew:
+                db.execute("update units set claim_expires=? where key=? and worker=? and status='claimed'",
+                           (now + CLAIM_S, k, worker))
+
+    def summary(self):
+        with self._db() as db:
+            self._expire(db)
+            counts = {r[0]: r[1] for r in db.execute("select status, count(*) from units group by status")}
+            workers = [dict(name=r["name"], seen=r["seen"]) for r in db.execute("select name, seen from workers")]
+            active = {r[0]: r[1] for r in db.execute(
+                "select archive, count(*) from permits where returned is null group by archive")}
+        return dict(units=counts, workers=workers, downloads_active=active)
