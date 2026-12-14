@@ -348,14 +348,27 @@ def _testing(calib, real):
                  f"moons. So far <b>{len(known)}</b> different known objects were found again"
                  + (f"; {len(missed)} that the catalogues said should be visible were missed (often too close to "
                     "the edge or a bright star, or with an uncertain catalogue position)." if missed else ".") + "</p>")
+    ast = VALID / "known_astrometry_summary.json"
+    if ast.exists():
+        a = json.loads(ast.read_text()).get("all", {})
+        if a.get("n"):
+            parts.append("<h2>Position accuracy</h2><p>For known objects we measure the position the same way as "
+                         "for a new find and compare it with where JPL's orbit says the object was. Over "
+                         f"{a['n']} measurements of {a['objects']} objects the typical difference is "
+                         f"<b>{a['median_total']:.2f}″</b> (90% within {a['p90_total']:.2f}″). That is less than half "
+                         "a pixel, well inside what the Minor Planet Center needs.</p>")
     inj = VALID / "injection_depth.ecsv"
     if inj.exists():
         t = Table.read(inj)
+        t.sort("night", reverse=True)
+        gain = float(np.nanmedian(np.asarray(t["m50"], float) - np.asarray(t["est"], float)))
         rows = [[_date(r["night"]), _e("distant objects" if r["mode"] == "tno" else "asteroids"), int(r["exposures"]),
                  _f(r["est"], 1), f"<b>{_f(r['m50'], 1)}</b>", f"{float(r['plateau']):.0%}"] for r in t]
         parts.append("<h2>Fake objects</h2><p>We add a few hundred artificial moving objects of known brightness to "
                      "the real images and run the search again. The magnitude where half of them are found is the "
-                     "real depth of the search. Stacking reaches about one magnitude fainter than a single image.</p>"
+                     f"real depth of the search. Stacking reaches about {gain:.1f} magnitudes fainter than a single image. "
+                     "On crowded or bright nights some bright fake objects are missed too (last column), for example "
+                     "where they cross bright stars or bad columns.</p>"
                      + _table(["Night", "Search", "Images", "Single image", "Search depth (50%)", "Bright ones found"],
                               rows, right=(2, 3, 4, 5)))
     scr = [i for i in calib if i.get("settings", {}).get("scramble")]
@@ -374,9 +387,12 @@ def _testing(calib, real):
         t = Table.read(tno)
         kind = np.asarray(t["kind"]).astype(str)
         phys = np.asarray(t["physical"]).astype(bool)
-        rows = [[lab, int((kind == k).sum()), int((phys & (kind == k)).sum())]
-                for k, lab in (("known", "Known distant objects"), ("scrambled", "False alarms (scrambled)"),
-                               ("real", "Unconfirmed leads"))]
+        known = np.array([str(x) not in ("", "--", "None") for x in t["known"]]) if "known" in t.colnames \
+            else np.zeros(len(t), bool)
+        groups = (("Known distant objects (should all pass)", known & (kind == "real")),
+                  ("False alarms from scrambled runs", kind == "scramble"),
+                  ("Unconfirmed leads", ~known & (kind == "real")))
+        rows = [[lab, int(m.sum()), int((phys & m).sum())] for lab, m in groups]
         parts.append("<h2>Direction test for distant objects</h2><p>Seen from Earth, something far beyond Neptune "
                      "can only drift in a narrow range of directions, set mostly by Earth's own motion around the "
                      "Sun. A slow lead moving any other way cannot be real.</p>"

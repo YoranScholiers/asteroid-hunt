@@ -56,6 +56,25 @@ Field: DEEP, 2022-08-23, RA 357.5 Dec −2.7, VR, 115 × 120 s, seeing 1.2″.
 | false positives (scrambled order) | 0 (both binnings, with and without the background fit) | 0, 0, 0 (3 seeds); 0 with the background fit |
 | time per CCD (stack + search) | ~28 s + ~100 s with 4×4 (was 65 s + 1700 s) | ~65 s + ~30 s (was 170 s + 25 s) |
 
+### Ordinary nights (2026-12-14)
+
+The same tests on the 10 non-DEEP nights (CCD 28, both speed ranges, 300 fakes each; outputs in
+`$DATA_DIR/validation/`, scripts in `scripts/`):
+
+- **Depth.** The 50% injection depth is the single-image depth (`maglim_median`) **+1.12 mag** for asteroid
+  searches (scatter 0.17, n = 10) and **+1.15 mag** for TNO searches (scatter 0.28). DEEP fits the same rule.
+  Bright fakes are found 94–100% of the time on clean nights. Busy or cloudy nights find fewer: 2019-07-06/08 78–87%,
+  and 2013-08-06 (Neptune and clouds) 65–69%.
+- **Astrometry** (`scripts/validate_known_astrometry.py`): known objects measured like a new find (3 segments per
+  night) and compared with JPL Horizons. 107 positions of 38 objects: median offset **0.10″**, 90% within 0.23″,
+  mean −0.07″ in RA·cosDec and +0.03″ in Dec. At S/N < 10 the reported errors match the scatter (χ ≈ 1). At high S/N
+  the scatter (~0.1″, which includes the objects' own orbit uncertainty) is much larger than the formal error. That
+  is why ADES drafts use `--rms-floor 0.15`.
+- **TNO direction test** (`scripts/tno_direction_check.py`): at 20–200 AU the apparent motion must point in a narrow
+  range set mostly by Earth's reflex motion. Known objects: 21/21 possible. Scrambled false alarms: 1/7 possible.
+  Unknown real leads: 24/77 possible. So about two thirds of the slow leads cannot be distant objects. The test is
+  not yet a cut in the pipeline.
+
 ## Search limits
 
 The coarse search keeps up to 2 M results (paged, sorted by likelihood) and refines up to
