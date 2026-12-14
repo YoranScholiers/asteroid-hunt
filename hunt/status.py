@@ -133,7 +133,13 @@ def _night(j):
 def _job(j, now, data):
     cmd = j.get("cmd")
     st = j.get("status") if j.get("status") in STATES else "other"
-    out = dict(what=WHAT.get(cmd, "Other task"), kind=j.get("kind") if j.get("kind") in KINDS else None,
+    args = j.get("args") if isinstance(j.get("args"), list) else []
+    what = WHAT.get(cmd, "Other task")
+    if cmd in ("decam-run", "cfht-run", "run") and "--scramble" in args:      # flags only, nothing copied
+        what = "False-alarm test (scrambled image times)"
+    elif cmd in ("decam-run", "cfht-run", "run") and "--inject" in args:
+        what = "Depth test (fake objects)"
+    out = dict(what=what, kind=j.get("kind") if j.get("kind") in KINDS else None,
                status=st, night=_night(j), automatic=str(j.get("label", "")).startswith("[autopilot]"),
                queued=_iso(j.get("created")), started=_iso(j.get("started")), ended=_iso(j.get("ended")))
     if st == "running":

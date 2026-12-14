@@ -94,13 +94,16 @@ Please ask the archive before running anything large.
 - A public status page (`status.html` on the site): what is running, its step and progress, the queue, the
   follow-up list and the autopilot, built only from an allow-list of safe fields.
 
+- Idle work: while the graphics card is free, it runs false-alarm tests (scrambled image times) and depth tests
+  (fake objects) on saved images of every search that has none yet. These never download anything.
+
 **Next**
 - A track record: every submission, the MPC's verdict and how far our positions are from the MPC's orbits. The goal
   is "N accepted, 0 false" before asking experienced observers to review the method.
 - Multi-night stacking for TNOs: correct each image for Earth's motion at a few trial distances, then search all
   nights of a field together (inspired by heliostack, arXiv 2604.16731). Validated with known TNOs, injected fakes
   and scrambled controls before use.
-- Cache-aware job kinds, and a list of local validation tasks that fill idle GPU time.
+- Cache-aware job kinds (a job whose images are all saved counts as local work).
 - Health checks (heartbeats to an uptime monitor).
 
 **Later**

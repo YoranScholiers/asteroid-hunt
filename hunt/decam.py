@@ -296,16 +296,30 @@ def _fetch_ccd(e, ccdnum, img, key="image"):
     raise ValueError(f"CCD {ccdnum} not found in the {key} of {e['name']} (extension {idx} holds CCDNUM {got})")
 
 
+def _ccd_paths(e, ccdnum):
+    """Cache paths of one exposure's CCD image and its mask (whole mask file if an older download has it)."""
+    d = CACHE / e["date"][:10]
+    img = d / f"{e['name'].replace('.fits.fz', '')}.ccd{ccdnum:02d}.fits"
+    msk = d / f"{e['image']}.mask_{e['mask']}.fits.fz"
+    if not msk.exists():
+        msk = d / f"{e['image']}.mask_{e['mask']}.ccd{ccdnum:02d}.fits"
+    return img, msk
+
+
+def missing_files(exposures, ccdnum):
+    """How many image/mask files fetch() would still have to download (0 = everything is cached)."""
+    return sum((not i.exists()) + (not m.exists()) for i, m in (_ccd_paths(e, ccdnum) for e in exposures))
+
+
+def query_cached(night, proposal=None):
+    """True if find_exposures(night, proposal) is answered from the cache (no archive request)."""
+    return (CACHE / "queries" / f"{night}_{proposal or 'any'}.json").exists()
+
+
 def fetch(exposures, ccdnum, log=print):
     """Download one CCD of each image + each mask file (cached). Returns list of (img_path, mask_path) or None."""
     night_dir = lambda e: CACHE / e["date"][:10]
-    jobs = []
-    for e in exposures:
-        img = night_dir(e) / f"{e['name'].replace('.fits.fz', '')}.ccd{ccdnum:02d}.fits"
-        msk = night_dir(e) / f"{e['image']}.mask_{e['mask']}.fits.fz"     # whole mask file (older downloads)
-        if not msk.exists():                                                  # else: only our CCD of it
-            msk = night_dir(e) / f"{e['image']}.mask_{e['mask']}.ccd{ccdnum:02d}.fits"
-        jobs.append((e, img, msk))
+    jobs = [(e, *_ccd_paths(e, ccdnum)) for e in exposures]
     todo = sum((not i.exists()) + (not m.exists()) for _, i, m in jobs)
     log(f"DECam fetch: {len(jobs)} exposures, {todo} files to download (cached: {2 * len(jobs) - todo}); "
         f"{MAX_CONNECTIONS} connections, >= {MIN_INTERVAL_S:.0f} s apart")

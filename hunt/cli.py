@@ -326,6 +326,8 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
     if reuse:
         ex = json.loads((outdir / "exposures.json").read_text())
     else:
+        if getattr(opts, "offline", False) and not D.query_cached(night, proposal):
+            raise SystemExit(f"--offline: the image list of {night} is not cached; not asking the archive")
         ex = D.usable(D.find_exposures(night, proposal, ra, dec), opts.vmax_arcsec_h, log=log)
         filters = sorted({e["filter"] for e in ex})
         if len(filters) > 1:            # one filter per sequence: keep the most common (before subsampling,
@@ -339,6 +341,8 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
     if len(ex) < 10:
         log("too few exposures; skipping")
         return None
+    if getattr(opts, "offline", False) and D.missing_files(ex, ccdnum):
+        raise SystemExit(f"--offline: {D.missing_files(ex, ccdnum)} files are not cached; not downloading")
     paths = D.fetch(ex, ccdnum, log=log)          # outside the GPU lock: downloads don't hold up other runs
     n_ok = sum(p is not None for p in paths)
     if n_ok < MIN_FETCH_FRAC * len(ex):
@@ -1029,7 +1033,7 @@ def _search_opts(p):
     g.add_argument("--max-epochs", type=int, default=0)
     g.add_argument("--inject", type=int, default=0, help="inject N synthetic objects (recovery test)")
     g.add_argument("--inject-mag", type=float, nargs=2, default=[18.5, 22.5])
-    g.add_argument("--offline", action="store_true", help="don't contact IRSA; use cached images only")
+    g.add_argument("--offline", action="store_true", help="cached images only (ZTF: don't contact IRSA; DECam: stop instead of downloading)")
     g.add_argument("--scramble", action="store_true", help="shuffle image order: false-positive calibration run")
     g.add_argument("--no-mpc-check", action="store_true", help="skip the automatic JPL/MPC identity check")
     g.add_argument("--seed", type=int, default=1)

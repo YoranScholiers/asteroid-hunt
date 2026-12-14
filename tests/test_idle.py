@@ -1,0 +1,124 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+STD = dict(cmd="decam-run", vmin_arcsec_h=1.0, vmax_arcsec_h=6.0, max_exposures=0, max_epochs_decam=40,
+           coarse_bin=2, proposal=None, inject=0, scramble=False, lh_min=10.0, tol=2.0)
+
+
+def make_run(root, name, night="2019-08-31", ccd=28, n_pass=0, archived=False, maglim=23.5, **settings):
+    d = root / name
+    d.mkdir()
+    s = dict(STD, name=name, **settings)
+    (d / "run.json").write_text(json.dumps(dict(name=name, survey="decam", night=night, ra=348.7, dec=-6.0,
+                                                proposal="2019B-1010",
+                                                ccdnum=ccd, n_pass=n_pass, maglim_median=maglim, settings=s)))
+    (d / "exposures.json").write_text("[]")
+    if archived:
+        (d / "ARCHIVED").write_text("archived")
+    return d
+
+
+class TestIdle(unittest.TestCase):
+    def setUp(self):
+        from hunt import idle
+        self.I = idle
+        self.root = Path(tempfile.mkdtemp())
+        make_run(self.root, "decam_a_c28", n_pass=2)                                   # TNO speeds, 2 leads
+        make_run(self.root, "decam_a_c28_mba", n_pass=9, vmin_arcsec_h=6.0, vmax_arcsec_h=60.0, coarse_bin=4,
+                 maglim=22.96)
+        make_run(self.root, "decam_a_c28_scramble_scrambled", scramble=True)            # a's scramble exists
+        make_run(self.root, "decam_b_c28", night="2019-09-01", n_pass=5, archived=True)   # archived: skipped
+        make_run(self.root, "decam_c_c28", night="2019-09-02", n_pass=50, lh_min=7.0)    # non-standard: skipped
+        make_run(self.root, "decam_d_c28", night="2019-09-03", n_pass=1, cmd="decam-batch")  # batch: plan's proposal
+
+    def test_tasks(self):
+        t = self.I.tasks(self.root)
+        self.assertEqual([x["key"] for x in t], ["scramble:decam_a_c28_mba", "scramble:decam_d_c28",
+                                                  "inject:decam_a_c28_mba", "inject:decam_a_c28", "inject:decam_d_c28"])
+        d = next(x for x in t if x["base"] == "decam_d_c28")
+        self.assertEqual(d["args"][d["args"].index("--proposal") + 1], "2019B-1010")
+        a = t[2]["args"]
+        self.assertIn("--offline", a)
+        self.assertEqual(a[a.index("--name") + 1], "decam_a_c28_mba_inj")       # -> *_inj_inj300 (summary script)
+        self.assertEqual(a[a.index("--inject-mag") + 1:a.index("--inject-mag") + 3], ["22.5", "25.5"])
+        self.assertEqual(a[a.index("--vmin-arcsec-h") + 1], "6.0")
+        self.assertEqual(a[a.index("--coarse-bin") + 1], "4")
+        self.assertIn("--scramble", t[0]["args"])
+        self.assertNotIn("--inject", t[0]["args"])
+
+    def _kick(self, jobs, state=None, holder=None, cfg=None):
+        sub = []
+        state = {} if state is None else state
+        with mock.patch("hunt.gpulock.holder", return_value=holder):
+            msg = self.I.kick(cfg or {}, state, jobs, lambda c, a, l: sub.append((c, a, l)), log=lambda *a: None,
+                              runs_dir=self.root, cache_check=lambda t, r: True)
+        return msg, sub, state
+
+    def test_kick_rules(self):
+        msg, sub, state = self._kick([])
+        self.assertEqual(len(sub), 1)
+        self.assertEqual(sub[0][0], "decam-run")
+        self.assertTrue(sub[0][2].startswith("[idle]") and sub[0][2].endswith("key=scramble:decam_a_c28_mba"))
+        running_idle = dict(id="1", status="running", label=sub[0][2], cmd="decam-run")
+        self.assertEqual(self._kick([running_idle])[1], [])                         # one at a time
+        self.assertEqual(self._kick([dict(id="2", status="queued", label="x", cmd="revet")])[1], [])
+        two = [dict(id=str(i), status="running", label="x", cmd="followup-next") for i in (3, 4)]
+        self.assertEqual(self._kick(two)[1], [])                                    # both lanes busy
+        self.assertEqual(self._kick([], holder={"what": "search"})[1], [])          # GPU in use
+        self.assertEqual(self._kick([], cfg=dict(idle_work=False))[1], [])
+        # a download job runs, the GPU is free: start
+        self.assertEqual(len(self._kick([dict(id="5", status="running", label="x", cmd="followup-next")])[1]), 1)
+        # daily budget
+        import time
+        st = dict(idle_jobs={time.strftime("%Y-%m-%d", time.gmtime()): 12})
+        self.assertEqual(self._kick([], state=st)[1], [])
+
+    def test_failed_twice_is_skipped(self):
+        state = {}
+        lab = "[idle] false-alarm test (scrambled times) decam_a_c28_mba key=scramble:decam_a_c28_mba"
+        for n in range(2):
+            jobs = [dict(id=f"f{i}", status="failed", label=lab, cmd="decam-run") for i in range(n + 1)]
+            msg, sub, state = self._kick(jobs, state=state)
+        self.assertEqual(state["idle_attempts"]["scramble:decam_a_c28_mba"], 2)
+        self.assertTrue(sub[0][2].endswith("key=scramble:decam_d_c28"))
+
+    def test_not_cached_is_skipped(self):
+        sub = []
+        with mock.patch("hunt.gpulock.holder", return_value=None):
+            msg = self.I.kick({}, {}, [], lambda c, a, l: sub.append(l), log=lambda *a: None, runs_dir=self.root,
+                              cache_check=lambda t, r: t["kind"] == "inject")
+        self.assertTrue(sub[0].endswith("key=inject:decam_a_c28_mba"))
+
+    def test_cache_check(self):
+        from hunt import decam as D
+        cache = Path(tempfile.mkdtemp())
+        e = dict(date="2019-08-31T01:00:00", name="c4d_190831_010000_ooi_g_v1.fits.fz", image="img", mask="msk")
+        with mock.patch.object(D, "CACHE", cache):
+            self.assertEqual(D.missing_files([e], 28), 2)
+            self.assertFalse(D.query_cached("2019-08-31"))
+            img, msk = D._ccd_paths(e, 28)
+            img.parent.mkdir(parents=True)
+            img.write_text("x")
+            msk.write_text("x")
+            (cache / "queries").mkdir()
+            (cache / "queries" / "2019-08-31_any.json").write_text("[]")
+            self.assertEqual(D.missing_files([e], 28), 0)
+            self.assertTrue(D.query_cached("2019-08-31"))
+            (self.root / "decam_a_c28" / "exposures.json").write_text(json.dumps([e]))
+            t = next(x for x in self.I.tasks(self.root) if x["base"] == "decam_a_c28")
+            self.assertTrue(self.I.cached(t, self.root))
+
+    def test_status_page_names_tests(self):
+        from hunt import status
+        j = dict(cmd="decam-run", args=["--night", "2019-08-31", "--scramble"], status="queued",
+                 label="[idle] x key=scramble:decam_secret")
+        out = status._job(j, 0, Path("/nonexistent"))
+        self.assertEqual(out["what"], "False-alarm test (scrambled image times)")
+        self.assertNotIn("secret", json.dumps(out))
+
+
+if __name__ == "__main__":
+    unittest.main()

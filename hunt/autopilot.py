@@ -37,7 +37,7 @@ API = "http://127.0.0.1:8890/api"
 
 DEFAULTS = dict(enabled=False, nights_per_day=3, max_nights_per_field=3, ccds="28", ntfy_url="", ntfy_token="",
                 min_n=30, max_beta=15.0, min_gal_b=15.0, max_gap_days=4, min_free_gb=50, followups_per_day=6,
-                followup_gap_min=10, followup_items_per_day=48)
+                followup_gap_min=10, followup_items_per_day=48, idle_work=True, idle_per_day=12)
 # max_gap_days 4: with one CCD (9x18 arcmin) a TNO at ~3"/h drifts ~5 arcmin in 4 days and stays on the chip;
 # main-belt asteroids (~30"/h) leave it within a day, so only consecutive nights can link those.
 # depth/usefulness bonus per filter for TNOs (mag-like): VR widest, TNOs are red (r/i better than g)
@@ -371,7 +371,8 @@ def _site_stale():
 def refresh_site(jobs, log=print):
     """Re-export the public site when results changed outside a batch (which exports itself), but only while the
     queue is idle (the export reads results that a running job may be writing)."""
-    if any(j["status"] in ("queued", "running") for j in jobs) or not _site_stale():
+    from .idle import is_idle_job      # idle tests only write calibration runs (finished run.json at the end)
+    if any(j["status"] in ("queued", "running") and not is_idle_job(j) for j in jobs) or not _site_stale():
         return
     from . import export
     try:
@@ -419,6 +420,13 @@ def _notify_tick(log):
             fuqueue.kick(cfg, state, jobs, submit, log)
         except Exception as e:
             log(f"follow-up queue: {e!r}")
+        try:                                  # free GPU time: one validation test on cached images (hunt/idle.py)
+            from . import idle
+            jobs = _api("/jobs")              # again: the follow-up kick may just have queued a piece
+            idle.kick(cfg, state, jobs, submit, log)
+            idle.summarise(jobs, state, log)
+        except Exception as e:
+            log(f"idle work: {e!r}")
         try:                                  # public status page (allow-listed fields only, see hunt/status.py)
             from . import status
             status.write(jobs, cfg, state)
@@ -472,7 +480,9 @@ def _tick(log, dry):
         log("autopilot disabled (config.json: enabled=false): notifications only")
         _save(STATE, state)
         return
-    if any(j["status"] == "queued" or (j["status"] == "running" and j["cmd"] in BUSY_CMDS) for j in jobs):
+    from .idle import is_idle_job      # idle tests (hunt/idle.py) never hold up new nights
+    if any(not is_idle_job(j) and (j["status"] == "queued" or (j["status"] == "running" and j["cmd"] in BUSY_CMDS))
+           for j in jobs):
         log("queue busy: nothing to do")
         _save(STATE, state)
         return

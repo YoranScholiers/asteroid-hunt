@@ -58,6 +58,11 @@ to operate the project and the rules that are not in the README. Private/infra n
   and pause respected) and Retry for failed pieces (`fuqueue.retry`). Run page: "Add to follow-up". Job page:
   "Start next" (job `front` field, see `pick_next`; still 2 lanes, local-before-download still applies).
   Never show config secrets there (`AUTOPILOT_SHOWN` whitelist). mpc-check no longer blocks the hourly tick.
+- **Idle work** (2026-12-14, `hunt/idle.py`, docs/autopilot.md): the notify tick starts ONE scramble/injection test
+  (`decam-run --offline`: DECam now stops instead of downloading) on cached images when nothing waits, a lane and
+  the GPU are free; <= `idle_per_day` (12); `[idle]` jobs never block the tick or the site export. Injection runs
+  refresh /data/validation/injection_depth.ecsv. First result: 2019-09-01 c35 asteroid-speed scramble = 27 false
+  alarms (base run 69 leads, background flag): CCD 35 leads are weak evidence.
 - Archiving a run (dashboard) asks for a reason, stored in `runs/<run>/ARCHIVED` as `archived <time> (<reason>)`.
 - `revet <run>` re-applies the cuts from `search_results.npz` (no search, no download). Use it after changing
   vetting code. Re-run injection/scramble runs too, to check that the change doesn't hurt completeness or false positives.
