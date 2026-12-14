@@ -142,7 +142,9 @@ MIN_MOVE_FWHM = 4.0            # the object must move this many FWHM over those 
 
 
 def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_control=200, log=print, seed=1,
-            filters=None, max_exp=None, self_test=False):
+            filters=None, max_exp=None, self_test=False, fetch_only=False):
+    """fetch_only: only download what the recovery needs (no GPU/memory-heavy work), so the caller can
+    take the GPU lock afterwards for the computation alone."""
     run = Path(run if str(run).startswith("/") else RUNS / run)
     info = json.loads((run / "run.json").read_text())
     if info.get("survey") != "decam":
@@ -185,6 +187,8 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             sel = [disc[i] for i in np.unique(np.linspace(0, len(disc) - 1, min(n_template, len(disc))).astype(int))]
             tpaths = [p for p in D.fetch(sel, ccdnum, log=log) if p is not None]
         paths = D.fetch(ex, ccdnum, log=log)
+        if fetch_only:
+            continue
         okp = [(e, p) for e, p in zip(ex, paths) if p is not None]
         if not okp:
             continue
@@ -309,6 +313,9 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
                   xy[on], half, ix - half, iy - half, snr_n, f"#{int(c['id'])} {night} {f}: {verdict}  S/N {peak:.1f} (expected {snr_exp:.1f}, "
                                      f"control 99% {p99:.1f})  flux ratio {fr:.2f}")
         del psis, phis
+    if fetch_only:
+        log(f"recovery downloads ready; archive usage {D.usage()}")
+        return None
     t = Table(rows=rows) if rows else Table()
     if rows:
         (run / "recovery").mkdir(exist_ok=True)

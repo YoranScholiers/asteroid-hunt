@@ -1,4 +1,5 @@
 """ZTF archive access via IRSA IBE: metadata queries, planning, cached parallel downloads."""
+import contextlib
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -51,7 +52,14 @@ def _server_error(r):
 
 
 def _get(url, params=None, timeout=300, tries=6):
-    """The only function that talks to IRSA. Rate-limited, concurrency-limited, outage-aware."""
+    """The only function that talks to IRSA. The 'irsa' lock keeps the limits across processes."""
+    from .locks import named
+    with named("irsa", "IRSA request"):
+        return _get1(url, params, timeout, tries)
+
+
+def _get1(url, params=None, timeout=300, tries=6):
+    """Rate-limited, concurrency-limited, outage-aware."""
     for k in range(tries):
         # outage breaker: while in outage, everyone waits; one probe per pause
         while True:
@@ -205,7 +213,9 @@ def fetch(meta, suffixes=("scimrefdiffimg.fits.fz", "diffimgpsf.fits"), workers=
     jobs = [(s, i) + product_url(row, s) for i, row in enumerate(meta) for s in suffixes]
     out = {s: [None] * len(meta) for s in suffixes}
     t0 = time.time()
-    with ThreadPoolExecutor(workers) as ex:
+    from .locks import named          # one downloading job at a time (jobs may run side by side)
+    todo = any(not Path(j[3]).exists() for j in jobs)
+    with (named("irsa", "ZTF download", log) if todo else contextlib.nullcontext()), ThreadPoolExecutor(workers) as ex:
         for (s, i, _, _), res in zip(jobs, ex.map(lambda j: _safe_fetch(j[2], j[3]), jobs)):
             out[s][i] = res
     n_ok = sum(p is not None for p in out[suffixes[0]])

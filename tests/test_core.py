@@ -186,7 +186,10 @@ class TestArchiveBackoff(unittest.TestCase):
             D._state.update(last=0.0, fails=0, slow=0, gap=D.MIN_INTERVAL_S)
             ok = mock.Mock(status_code=200, content=b"x" * 10)
             clock = iter([0, 0, 0, 100, 100, 100, 100, 101, 101, 101, 101, 102] + list(range(200, 400)))
-            with mock.patch.object(D.requests, "request", return_value=ok), \
+            import contextlib
+            from hunt import locks
+            with mock.patch.object(locks, "named", lambda *a, **k: contextlib.nullcontext()), \
+                 mock.patch.object(D.requests, "request", return_value=ok), \
                  mock.patch.object(D.time, "time", side_effect=lambda: next(clock)), \
                  mock.patch.object(D.time, "sleep"):
                 D._request("GET", "u")                    # took 100 s: busy -> slow down, but not "trouble"

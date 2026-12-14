@@ -134,6 +134,12 @@ def chains(n, pairs):
 
 
 def run_link(runs=None, lh_low=8.0, out=None, log=print, orbits=True, **kw):
+    from .locks import named          # jobs run side by side: one writer of /data/links at a time
+    with named("links", "link", log):
+        return _run_link(runs, lh_low, out, log, orbits, **kw)
+
+
+def _run_link(runs=None, lh_low=8.0, out=None, log=print, orbits=True, **kw):
     cands = load_candidates(runs, lh_low=lh_low)
     if len(cands) == 0:
         log("no candidates to link")

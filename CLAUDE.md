@@ -20,7 +20,10 @@ to operate the project and the rules that are not in the README. Private/infra n
 ## How to run things
 - Code in `hunt/` is mounted into the containers (no rebuild needed). Data: `$DATA_DIR` (.env) on the host
   = `/data` in the containers (runs/, decam/cache/, plans/, jobs/, links/, coverage/).
-- **Run jobs through the dashboard queue**, which runs one GPU job at a time:
+- **Run jobs through the dashboard queue**, which runs up to 2 jobs side by side (since 2026-12-14): heavy parts
+  take the GPU lock (one stack in memory), downloads take a per-archive lock (`hunt/locks.py`: 'noirlab', 'irsa';
+  also 'links'), so one job downloads while the other computes and each archive still sees <= 2 connections.
+  Lock order: never wait for the GPU lock while holding an archive lock in the same thread. Queue:
   `T=$(grep JUPYTER_TOKEN .env|cut -d= -f2); curl -s -H "X-Token: $T" -H 'Content-Type: application/json'
   -d '{"cmd":"decam-run","args":[...],"label":"..."}' http://127.0.0.1:8890/api/jobs`.
   Allowed cmds: `ALLOWED_CMDS` in `hunt/dashboard.py`. Logs: `$DATA_DIR/jobs/<id>.log`, status in `<id>.json`.
@@ -32,7 +35,8 @@ to operate the project and the rules that are not in the README. Private/infra n
 - **Memory: 31 GB RAM, shared with the desktop.** A TNO-mode DECam stack of ~130 exposures takes ~14 GB, an asteroid
   run ~6 GB. Never load two stacks at once: scripts that call `decam.load_sequence` (validation scripts, ades) must
   wait until the job queue is idle, not run beside a job. Check `free -g` before starting heavy work.
-- GPU lock: fcntl flock on `/data/.gpu.lock` (JSON holder info). Searches, revets and recover take it.
+- GPU lock: fcntl flock on `/data/.gpu.lock` (JSON holder info). Searches, revets and recover take it
+  (recover downloads first, then locks). ZTF `run_unit` still downloads inside the GPU lock (todo if ZTF is used more).
 - Orbit fit: Find_Orb is built into the image (offline, DE440). Automatic: `link` (also at the end of every
   `decam-batch`) gives each object seen on >= 2 nights a PRELIMINARY orbit from its track fits (hunt/orbit.py;
   links.ecsv orbit_* columns, /data/links/orbits/). Class ends in "?" when Find_Orb's U >= 9 (barely constrained).

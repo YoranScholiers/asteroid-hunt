@@ -817,9 +817,11 @@ def cmd_decam_recover(a):
     from .gpulock import gpu_lock      # CPU-only, but heavy on memory: don't overlap with a search
     run = a.run
     log = _log_to(RUNS / run / "recover_log.txt")
+    kw = dict(ids=a.ids or None, nights=a.nights or None, days=a.days, ccd=a.ccd, log=log,
+              filters=a.filters or None, max_exp=a.max_exp)
+    R.recover(run, fetch_only=True, **kw)     # downloads first, without holding the GPU lock
     with gpu_lock(f"recover {run}", log):
-        R.recover(run, ids=a.ids or None, nights=a.nights or None, days=a.days, ccd=a.ccd, log=log,
-                  filters=a.filters or None, max_exp=a.max_exp)
+        R.recover(run, **kw)
 
 
 def cmd_flags(a):

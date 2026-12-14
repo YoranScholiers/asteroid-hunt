@@ -3,7 +3,8 @@
 Runs inside the dashboard container, started by a host timer (`python -m hunt autopilot tick`, hourly).
 Each tick:
   1. notifies (ntfy, optional) about new multi-night links of unknown objects and about failed jobs;
-  2. does nothing else while a job is queued or running;
+  2. does nothing else while a job is queued or a DECam download/search job is running (the queue runs two
+     jobs side by side, so e.g. a manual recovery or a ZTF job doesn't hold the autopilot up);
   3. re-runs mpc-check once for runs whose JPL/MPC check failed (>= 6 h later);
   4. queues the next field(s) of the ranked plan as a decam-batch job, up to `nights_per_day` nights per day.
 Never submits anything to the MPC. Archive politeness: only queues work; the download limits in decam.py apply,
@@ -27,6 +28,7 @@ DATA = Path("/data")
 STATE = DATA / "autopilot" / "state.json"
 CONFIG = DATA / "autopilot" / "config.json"
 PLAN = DATA / "plans" / "autopilot_tno.ecsv"
+BUSY_CMDS = {"decam-batch", "decam-run", "decam-recover", "mpc-check"}   # running one of these: don't queue more
 SEQUENCES = DATA / "decam" / "sequences.json"
 API = "http://127.0.0.1:8890/api"
 
@@ -404,7 +406,7 @@ def _tick(log, dry):
         log("autopilot disabled (config.json: enabled=false): notifications only")
         _save(STATE, state)
         return
-    if any(j["status"] in ("queued", "running") for j in jobs):
+    if any(j["status"] == "queued" or (j["status"] == "running" and j["cmd"] in BUSY_CMDS) for j in jobs):
         log("queue busy: nothing to do")
         _save(STATE, state)
         return

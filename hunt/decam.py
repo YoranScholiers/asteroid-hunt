@@ -82,7 +82,13 @@ def usage():
 
 
 def _request(method, url, tries=4, timeout=300, **kw):
-    """The only function that talks to the archive."""
+    """The only function that talks to the archive. The 'noirlab' lock keeps the limits across processes."""
+    from .locks import named
+    with named("noirlab", "NOIRLab request"):
+        return _request1(method, url, tries, timeout, **kw)
+
+
+def _request1(method, url, tries=4, timeout=300, **kw):
     for attempt in range(tries):
         if _state["fails"] >= FAIL_STOP:
             raise ArchiveDown(f"{_state['fails']} consecutive failures; stopping to spare the archive")
@@ -296,8 +302,10 @@ def fetch(exposures, ccdnum, log=print):
             if done[0] % 10 == 0:
                 log(f"  {done[0]}/{len(jobs)} exposures ready ({time.time() - t0:.0f} s, {usage()})")
 
-    with ThreadPoolExecutor(MAX_CONNECTIONS) as pool:
-        res = list(pool.map(one, jobs))
+    from .locks import named          # one downloading job at a time (jobs may run side by side)
+    with (named("noirlab", f"DECam download CCD {ccdnum}", log) if todo else contextlib.nullcontext()):
+        with ThreadPoolExecutor(MAX_CONNECTIONS) as pool:
+            res = list(pool.map(one, jobs))
     log(f"DECam fetch done in {time.time() - t0:.0f} s; archive usage {usage()}")
     return res
 

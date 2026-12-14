@@ -383,19 +383,25 @@ def coverage_summary():
 
 # ------------------------------------------------------------------ jobs
 class Jobs:
-    """Persistent FIFO queue; one `python -m hunt ...` process at a time (runs also take the GPU lock)."""
+    """Persistent FIFO queue; up to MAX_PARALLEL `python -m hunt ...` processes at a time.
+
+    Running side by side is safe because the heavy parts serialise themselves: searches/recoveries/ADES take
+    the GPU lock (so only one stack is ever in memory), and downloads take a per-archive lock (hunt/locks.py),
+    so each archive still sees at most our usual <= 2 connections. In practice one job downloads while the
+    other computes."""
+    MAX_PARALLEL = 2
 
     def __init__(self):
         JOBS.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
-        self.proc = None
-        self.current = None
+        self.procs = {}                            # job id -> Popen
         for j in self.all():                       # dashboard restarted: running jobs died with it
             if j["status"] == "running":
                 j.update(status="interrupted", ended=time.time())
                 self._save(j)
         self.wake = threading.Event()
-        threading.Thread(target=self._worker, daemon=True).start()
+        for _ in range(self.MAX_PARALLEL):
+            threading.Thread(target=self._worker, daemon=True).start()
 
     def _save(self, j):
         (JOBS / f"{j['id']}.json").write_text(json.dumps(j, indent=1))
@@ -423,6 +429,9 @@ class Jobs:
             raise ValueError("bad arguments")
         with self.lock:
             jid = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
+            while (JOBS / f"{jid}.json").exists():
+                time.sleep(0.002)
+                jid = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
             j = dict(id=jid, cmd=cmd, args=args, label=label[:200], status="queued", created=time.time(),
                      started=None, ended=None, rc=None, log=f"jobs/{jid}.log")
             self._save(j)
@@ -435,43 +444,42 @@ class Jobs:
             if j["status"] == "queued":
                 j.update(status="cancelled", ended=time.time())
                 self._save(j)
-            elif j["status"] == "running" and self.current == jid and self.proc:
-                os.killpg(self.proc.pid, signal.SIGTERM)
+            elif j["status"] == "running" and jid in self.procs:
+                os.killpg(self.procs[jid].pid, signal.SIGTERM)
                 j["cancel_requested"] = True
                 self._save(j)
             return j
 
     def _worker(self):
         while True:
-            nxt = next((j for j in self.all() if j["status"] == "queued"), None)
+            with self.lock:
+                nxt = next((j for j in self.all() if j["status"] == "queued"), None)
+                if nxt is not None:
+                    j = nxt
+                    j.update(status="running", started=time.time())
+                    self._save(j)
+                    logf = open(DATA / j["log"], "ab")
+                    argv = ["python", "-m", "hunt", j["cmd"], *j["args"]]
+                    logf.write(f"$ {' '.join(argv)}\n".encode())
+                    logf.flush()
+                    proc = subprocess.Popen(argv, cwd="/work", stdout=logf, stderr=subprocess.STDOUT,
+                                            stdin=subprocess.DEVNULL, start_new_session=True,
+                                            env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                    self.procs[j["id"]] = proc
             if nxt is None:
                 self.wake.wait(5)
                 self.wake.clear()
                 continue
-            with self.lock:
-                j = self.get(nxt["id"])
-                if j["status"] != "queued":
-                    continue
-                j.update(status="running", started=time.time())
-                self._save(j)
-                logf = open(DATA / j["log"], "ab")
-                argv = ["python", "-m", "hunt", j["cmd"], *j["args"]]
-                logf.write(f"$ {' '.join(argv)}\n".encode())
-                logf.flush()
-                self.proc = subprocess.Popen(argv, cwd="/work", stdout=logf, stderr=subprocess.STDOUT,
-                                             stdin=subprocess.DEVNULL, start_new_session=True,
-                                             env={**os.environ, "PYTHONUNBUFFERED": "1"})
-                self.current = j["id"]
-            rc = self.proc.wait()
+            rc = proc.wait()
             logf.close()
             with self.lock:
-                j = self.get(self.current)
+                j = self.get(nxt["id"])
                 status = "cancelled" if j.get("cancel_requested") else ("done" if rc == 0 else "failed")
                 if rc == 3 and j["cmd"] == "batch":
                     status = "stopped (IRSA down)"
                 j.update(status=status, rc=rc, ended=time.time())
                 self._save(j)
-                self.proc, self.current = None, None
+                self.procs.pop(nxt["id"], None)
 
 
 JOBQ = None
