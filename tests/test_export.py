@@ -1,0 +1,104 @@
+"""Public site export: data files carry no positions of unconfirmed leads and no run names, known objects keep
+theirs, a second export changes nothing, and the leak check stops an export that would publish a position."""
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+from astropy.table import Table
+
+RUN = "decam_2019-08-31_348.7_-6.0_c28_mba"
+LEAD_RA, LEAD_DEC = 348.712345, -5.987654          # unconfirmed: must never appear
+KNOWN_RA, KNOWN_DEC = 348.601234, -6.102345        # catalogued: shown in full
+
+
+class TestExport(unittest.TestCase):
+    def setUp(self):
+        from hunt import export as X
+        self.X = X
+        self.tmp = Path(tempfile.mkdtemp())
+        runs = self.tmp / "runs"
+        d = runs / RUN
+        (d / "cands").mkdir(parents=True)
+        (d / "run.json").write_text(json.dumps(dict(
+            survey="decam", night="2019-08-31", ccdnum=28, filter="g", epochs=40, maglim_median=23.5, mode="mba",
+            ra=348.7, dec=-6.0, settings=dict(vmin_arcsec_h=10, vmax_arcsec_h=60),
+            flags=[dict(level="warn", code="impossible_motion", msg="leads #7 (348.71 -5.98) move oddly")])))
+        t = Table(dict(id=[1, 2, 3], status=["PASS", "KNOWN", "UNCHECKED"], known=["", "2001 QE199", ""],
+                       lh=[30.0, 80.0, 12.0], mag=[24.1, 21.0, 25.0], rate_arcsec_h=[30.0, 35.0, 20.0],
+                       ra_mid=[LEAD_RA, KNOWN_RA, LEAD_RA + 0.01], dec_mid=[LEAD_DEC, KNOWN_DEC, LEAD_DEC + 0.01],
+                       mjd_mid=[58726.2] * 3))
+        t.write(d / "candidates.ecsv")
+        self.saved = {k: getattr(X, k) for k in ("RUNS", "LINKS", "FINDS", "VALID", "SALT")}
+        X.RUNS, X.LINKS, X.FINDS, X.VALID = runs, self.tmp / "no_links.ecsv", self.tmp / "finds.json", self.tmp / "v"
+        X.SALT, X._salt = self.tmp / "salt", None
+        X.FINDS.write_text(json.dumps([dict(title="A find", text="text", status="candidate",
+                                            status_text="needs a second night", image=dict(run=RUN, id=1))]))
+        self.out = self.tmp / "site"
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(self.X, k, v)
+        self.X._salt = None
+
+    def texts(self):
+        return {p.relative_to(self.out).as_posix(): p.read_text() for p in self.out.rglob("*")
+                if p.is_file() and p.suffix in (".json", ".html", ".js")}
+
+    def test_no_positions_or_run_names(self):
+        self.X.export(self.out, log=lambda *a: None)
+        files = self.texts()
+        self.assertIn("data/site.json", files)
+        leads = json.loads(files["data/leads.json"])
+        self.assertEqual(sorted(l["id"] for l in leads), [1, 3])
+        for l in leads:
+            self.assertFalse({"ra", "dec", "ra_mid", "dec_mid", "mjd", "mjd_mid"} & set(l))
+        for path, text in files.items():
+            for x in (LEAD_RA, LEAD_DEC, LEAD_RA + 0.01, LEAD_DEC + 0.01):
+                for dd in (2, 3, 4):
+                    s = f"{x:.{dd}f}"
+                    self.assertNotIn(s, text, f"{s} in {path}")
+            self.assertNotIn(RUN, text, path)
+            self.assertNotIn("348.7", text, path)       # field centre, also via a flag message
+        night = json.loads(files["data/nights/2019-08-31.json"])
+        known = night["searches"][0]["known"]
+        self.assertEqual(known[0][0], "2001 QE199")
+        self.assertEqual((known[0][3], known[0][4]), (round(KNOWN_RA, 4), round(KNOWN_DEC, 4)))
+        self.assertIn("night.html?d=2019-08-31", files["nights/2019-08-31.html"])      # old address redirects
+        k = leads[0]["k"]
+        self.assertRegex(k, r"^[0-9a-f]{10}$")
+        self.assertIn(f"data/objects/{k}-1.json", files)
+        self.assertIn(f"object.html?k={k}&id=1", json.loads(files["data/site.json"])["finds"][0]["href"])
+
+    def test_second_export_changes_nothing(self):
+        logs = []
+        self.X.export(self.out, log=logs.append)
+        self.X.export(self.out, log=logs.append)
+        self.assertIn("(0 files changed, 0 removed)", logs[-1])
+
+    def test_stale_files_removed_status_kept(self):
+        self.X.export(self.out, log=lambda *a: None)
+        (self.out / "nights" / "old.html").write_text("x")
+        (self.out / "status.json").write_text("{}")
+        self.X.export(self.out, log=lambda *a: None)
+        self.assertFalse((self.out / "nights" / "old.html").exists())
+        self.assertTrue((self.out / "status.json").exists())
+
+    def test_leak_check_refuses(self):
+        self.X.export(self.out, log=lambda *a: None)
+        before = self.texts()
+        self.X.FINDS.write_text(json.dumps([dict(title=f"at {LEAD_RA:.4f} {LEAD_DEC:.4f}", text="", status="candidate")]))
+        with self.assertRaises(RuntimeError):
+            self.X.export(self.out, log=lambda *a: None)
+        self.assertEqual(before, self.texts())            # nothing written
+
+    def test_js_knows_every_group(self):
+        js = (Path(self.X.__file__).with_name("site_app.js")).read_text()
+        for g in self.X.GROUP.values():
+            self.assertRegex(js, rf'\["{g}", "')
+
+
+if __name__ == "__main__":
+    unittest.main()

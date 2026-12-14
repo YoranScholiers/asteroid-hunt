@@ -101,6 +101,9 @@ to operate the project and the rules that are not in the README. Private/infra n
 - Public read-only site: `export-site` -> /data/site -> a host timer copies it to the web server (see
   `deploy/`). Unconfirmed candidates' positions are withheld on purpose (user's choice): keep it that way.
   Never expose the live dashboard. Archived runs are left out (validation duplicates archived).
+  Since 2026-12-14 the site is JSON data (`data/`) drawn by `hunt/site_app.js` (docs/decam.md): runs only appear
+  under a salted key, and `export.leaks()` refuses an export that holds a lead's RA+Dec or a run name. New fields
+  for leads must stay free of positions/times; extend tests/test_export.py when adding any.
 - Public **status page** (2026-12-14, `hunt/status.py`): the notify tick writes site/status.html + status.json
   (`status-page --print` by hand). ALLOW-LIST only: never copy log text, labels, args (except a `--night` date), run
   names, paths, hosts or config into it; log lines only map to fixed step names (`STEPS`) + integers. New fields

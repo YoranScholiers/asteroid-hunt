@@ -1,9 +1,13 @@
-"""Read-only public copy of the results as a static website (plain HTML + images, no scripts, no server code).
+"""Read-only public copy of the results as a website: JSON data + a few pages that draw it in the browser.
 
     python -m hunt export-site [--out /data/site]
 
-Pages: Results (finds, totals, one row per night), one page per night (every search of that night), Method and
-Testing (calibration runs and validation results).
+Data (data/): site.json (finds, totals, one row per night, objects seen on several nights), leads.json (every lead
+for search and filter), nights/<night>.json (every search of that night), objects/<key>-<id>.json (every sighting of
+one lead). Pages: index.html (Results, with lead search/filter), night.html?d=<night>, object.html?k=<key>&id=<id>,
+drawn by app.js (hunt/site_app.js); Method and Testing stay plain HTML. Old addresses (nights/<night>.html,
+objects/<run>-<id>.html) redirect. Runs appear under a salted key, never by name (names hold the field centre).
+Still plain files: no server code, nothing to attack. Only files whose content changed are rewritten.
 
 Meant to be served by a plain web server (e.g. nginx, see deploy/) and exposed to the internet. Deliberately leaves out
 everything that is private or could be misused:
@@ -20,6 +24,7 @@ Without the file the section is left out.
 Only writes inside --out, and only deletes files inside it if it carries this exporter's marker file.
 """
 import datetime as dt
+import hashlib
 import html
 import json
 import shutil
@@ -83,6 +88,13 @@ td{padding:9px 10px 9px 0;border-bottom:1px solid #eee}.r{text-align:right}td.m{
 .thumbs a{text-decoration:none;font-size:12px;color:#777;line-height:1.35}.thumbs img.px{width:100%;aspect-ratio:1;margin-bottom:4px}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 20px;margin:0 0 14px;font-size:15px}dt{color:#777}dd{margin:0}
 footer{margin-top:80px;font-size:13px;color:#999}
+.thumbs a.hl{outline:2px solid #c8102e;outline-offset:4px;color:#111}
+.filters{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 14px}
+.filters input,.filters select,button.more{font:inherit;font-size:14px;padding:6px 10px;border:1px solid #ccc;
+ border-radius:6px;background:#fff;color:#111}.filters input{flex:1 1 180px}
+
+.col{flex-direction:column}.col .pair>b{width:60px;flex:none}.col figure{width:auto;display:flex;gap:14px}
+.col figcaption{margin-top:0;font-size:13px;max-width:420px}button.more{cursor:pointer;margin-top:6px}th.s{cursor:pointer;user-select:none}th.s:hover{color:#111}
 @media(max-width:640px){.w{padding:28px 20px 60px}header{margin-bottom:40px}header nav a{margin:0 16px 0 0}
  .intro{font-size:21px;margin-bottom:44px}.find{grid-template-columns:72px 1fr;gap:16px}.find img.px{width:72px;height:72px}
  .nums{grid-template-columns:1fr 1fr}.m{display:none}}
@@ -108,8 +120,10 @@ def _date(s):
         return str(s)
 
 
-def _page(title, body, depth=0, on=""):
+def _page(title, body, depth=0, on="", app=False):
     up = "../" * depth
+    if app:
+        body += f'<script src="{up}app.js" defer></script>'
     nav = "".join(f'<a class="{"on" if k == on else ""}" href="{up}{k}.html">{v}</a>'
                   for k, v in (("index", "Results"), ("method", "Method"), ("testing", "Testing"), ("status", "Status")))
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -244,9 +258,56 @@ def _shown(run, cid, alias):
         return None, None
 
 
-def _search_block(i, outdir):
-    """One search (detector + speed range) on a night page. Images go to outdir/img/."""
+GROUP = {0: "new", 1: "two", 2: "known", 3: "single", 4: "weak", 5: "artefact"}   # status rank -> filter group
+
+
+def _num(x, d=1):
+    """Rounded float for the JSON data, or None."""
+    try:
+        x = float(x)
+    except (TypeError, ValueError):
+        return None
+    return round(x, d) if np.isfinite(x) else None
+
+
+def _copy(src, dst):
+    if not dst.exists() or dst.stat().st_mtime < src.stat().st_mtime:
+        shutil.copy2(src, dst)
+
+
+def _lead_status(night, cid, lh, fol, ident, bad, codes):
+    """(rank, text, css class): the one thing that matters most about a lead."""
+    from .sanity import WEAK_LH
+    fl = fol.get(cid, [])
+    rec = [fu for fu in fl if fu["verdict"] == "recovered" and fu["night"] != night]   # other nights
+    idt = ident.get(cid, "")
+    if cid in bad:
+        return 5, "artefact (impossible motion)", "mute"
+    if rec:
+        sa = rec[0]["same_as"]
+        who = sa.split(", ", 1)[1] if sa.startswith("= #") and ", " in sa else (sa.split(" (")[0] if sa else "")
+        if who and who != "unknown there too":
+            return 1, f"2 nights · {_short_id(who)}", "mute"
+        if idt and idt != ID_NEW:
+            return 1, f"2 nights · {_short_id(idt)}", "mute"
+        return 0, "2 nights · new?", "red"
+    if idt and idt not in (ID_NEW, "identity check incomplete"):
+        return 2, _short_id(idt), "mute"
+    if "weak_candidates" in codes and lh < WEAK_LH:
+        return 4, "weak: likely noise", "mute"
+    for v in ("inconclusive", "unclear", "not seen"):
+        fu = next((fu for fu in fl if fu["verdict"] == v), None)
+        if fu:
+            return 3, f"{FOLLOW_WORDS[v]} {_day(fu['night'])}", "mute"
+    return 3, "not in JPL/MPC" if idt == ID_NEW else (idt or "not checked"), "mute"
+
+
+def _search_data(i, out, imgs):
+    """One search (detector + speed range) of a night -> (block for the night page, [leads], {object key: data}).
+    Images go to out/img/ under the run's site key: no run names (they hold the field centre) in public names.
+    Leads carry brightness, speed, score and status only: never a position or time."""
     d, c = i["_dir"], i.get("_cands")
+    k, night = _key(d.name), _night(i)
     s = i.get("settings", {})
     speeds = (f"{_f(s.get('vmin_arcsec_h'), 0)}–{_f(s.get('vmax_arcsec_h'), 0)}″ per hour"
               if s.get("vmin_arcsec_h") is not None else "")
@@ -265,111 +326,71 @@ def _search_block(i, outdir):
                     + (" (corrected against catalogue stars)" if abs(dm) > 0.3 else "")),
           ("Known objects", f"{len(known)} found again" + (f", {len(missed)} expected but missed" if missed else "")),
           ("Leads", i.get("n_pass", 0))]
-    warn = [f for f in i.get("flags") or [] if f["level"] == "warn"]
-    notes = "".join(f'<p class=small><span class=red>{_e(NOTES[f["code"]][0] if f["code"] in NOTES else f["code"])}.</span> '
-                    f'{_e(NOTES[f["code"]][1] if f["code"] in NOTES else f.get("msg", ""))}</p>' for f in warn)
-    parts = [f'<div class=search id="{_e(d.name)}"><h3>{_e(_detector(i))} · {_e(_kind(i))}</h3>',
-             "<dl>" + "".join(f"<dt>{_e(k)}</dt><dd>{_e(v)}</dd>" for k, v in dl) + "</dl>", notes]
+    # flag messages can hold numbers and lead ids: only the fixed texts in NOTES are published
+    notes = [list(NOTES[f["code"]]) for f in i.get("flags") or [] if f["level"] == "warn" and f["code"] in NOTES]
+    blk = dict(k=k, title=f"{_detector(i)} · {_kind(i)}", dl=[[a, str(b)] for a, b in dl], notes=notes,
+               known=[], leads=[], pairs=[])
     if c is None:
-        return "".join(parts) + "</div>"
+        return blk, [], {}
     st = np.asarray(c["status"]).astype(str)
-    g = lambda r, k: r[k] if k in c.colnames else None
+    g = lambda r, col: r[col] if col in c.colnames else None
     leads = [r for r, s_ in zip(c, st) if s_ in LEADS]
     conf = [r for r, s_ in zip(c, st) if s_ in CONFIRMED]
-    if conf:
-        rows, seen = [], set()
-        for r in sorted(conf, key=lambda r: -float(g(r, "lh") or 0)):   # one row per object: its strongest track
-            name = str(r["known"]) if "known" in c.colnames and str(r["known"]) not in ("", "--") else ""
-            if not name and "mpc_dup_desig" in c.colnames and str(r["mpc_dup_desig"]) not in ("", "--"):
-                name = str(r["mpc_dup_desig"])
-            if name and name in seen:
-                continue
-            seen.add(name)
-            rows.append([_e(name or "reported earlier"), _f(mag(g(r, "mag")), 1), _f(g(r, "rate_arcsec_h"), 1),
-                         _f(g(r, "ra_mid"), 4), _f(g(r, "dec_mid"), 4), _f(g(r, "mjd_mid"), 4)])
-        parts.append('<p class="small mute" style="margin-top:22px">Known objects found again</p>'
-                     + _table(["Object", "Mag", "″/hour", "RA°", "Dec°", "MJD"], rows,
-                              right=(1, 2, 3, 4, 5), muted=(3, 4, 5)))
-    if leads:
-        (outdir / "img").mkdir(parents=True, exist_ok=True)
-        ident = _identity(d)
-        codes = {f.get("code"): f.get("msg", "") for f in i.get("flags") or []}
-        import re as _re
-        from .sanity import WEAK_LH
-        bad = {int(x) for x in _re.findall(r"#(\d+)", codes.get("impossible_motion", "").split(")")[0])}
-        fol = _followups(d)
-        th, pairs = [], []
-        def status(cid, lh):
-            """(rank, text, css class): the one thing that matters most about a lead."""
-            fl = fol.get(cid, [])
-            rec = [fu for fu in fl if fu["verdict"] == "recovered" and fu["night"] != i["night"]]   # other nights
-            idt = ident.get(cid, "")
-            if cid in bad:
-                return 5, "artefact (impossible motion)", "mute"
-            if rec:
-                sa = rec[0]["same_as"]
-                who = sa.split(", ", 1)[1] if sa.startswith("= #") and ", " in sa else (sa.split(" (")[0] if sa else "")
-                if who and who != "unknown there too":
-                    return 1, f"2 nights · {_short_id(who)}", "mute"
-                if idt and idt != ID_NEW:
-                    return 1, f"2 nights · {_short_id(idt)}", "mute"
-                return 0, "2 nights · new?", "red"
-            if idt and idt != ID_NEW:
-                return 2, _short_id(idt), "mute"
-            if "weak_candidates" in codes and lh < WEAK_LH:
-                return 4, "weak: likely noise", "mute"
-            for v in ("inconclusive", "unclear", "not seen"):
-                fu = next((fu for fu in fl if fu["verdict"] == v), None)
-                if fu:
-                    return 3, f"{FOLLOW_WORDS[v]} {_day(fu['night'])}", "mute"
-            return 3, "not in JPL/MPC" if idt == ID_NEW else (idt or "not checked"), "mute"
-
-        lh_of = lambda r: float(g(r, "lh") or 0)
-        for r in sorted(leads, key=lambda r: (status(int(r["id"]), lh_of(r))[0], -lh_of(r))):
-            cid = int(r["id"])
-            png = d / "cands" / f"{cid:04d}.png"
-            _, txt, cls = status(cid, lh_of(r))
-            cap = (f"#{cid} · mag {_f(mag(g(r, 'mag')), 1)}<br>{_f(g(r, 'rate_arcsec_h'), 1)}″/h · score "
-                   f"{_f(g(r, 'lh'), 0)}<br><span class={cls}>{_e(txt)}</span>")
-            for fu in fol.get(cid, []):
-                if fu["verdict"] in ("recovered", "inconclusive") and fu["png"] is not None:
-                    pairs.append((cid, fu))
-            page = (_object_page(i, r, cid, fol.get(cid, []), outdir, mag)
-                    if (fol.get(cid) or OBJ_BACK.get((d.name, cid))) and png.exists() else None)
-            if png.exists():
-                full = outdir / "img" / f"{d.name}_{cid:04d}.png"
-                small = outdir / "img" / f"{d.name}_{cid:04d}_s.png"
-                if not full.exists() or full.stat().st_mtime < png.stat().st_mtime:
-                    shutil.copy2(png, full)
-                img = f'<img class=px loading=lazy alt="" src="img/{small.name}">' if _stamp(png, small) else ""
-                href = f"../objects/{page}" if page else f"img/{full.name}"
-                th.append(f'<a id="{_e(d.name)}-{cid}" href="{_e(href)}">{img}{cap}</a>')
-            else:
-                th.append(f'<a id="{_e(d.name)}-{cid}">{cap}</a>')
-        parts.append('<p class="small mute" style="margin-top:22px">Leads: unconfirmed, positions withheld. Each image '
-                     'is all exposures added up along the detected motion; click one for details (and every sighting, if it '
-                     'was looked for on other nights). Red: seen on two nights and in no catalogue.</p>'
-                     f'<div class=thumbs>{"".join(th)}</div>')
-        if pairs:          # grouped: each lead's discovery image next to its image on the other night
-            rows = []
-            for cid, fu in sorted(pairs, key=lambda p: (p[1]["verdict"] != "recovered", p[0])):
-                a = outdir / "img" / f"{d.name}_{cid:04d}_s.png"
-                b = outdir / "img" / f"fu_{d.name}_{fu['png'].stem}.png"
-                if not a.exists() or not _recovery_stamp(fu["png"], b):
-                    continue
-                where = f" · CCD {fu['ccd']}" if fu["ccd"] else ""
-                rows.append(f'<div class=pair><a href="#{_e(d.name)}-{cid}"><b>#{cid}</b></a>'
-                            f'<figure><img class=px alt="" src="img/{a.name}"><figcaption>{_e(_day(i["night"]))} · '
-                            f'found</figcaption></figure><figure><img class=px alt="" src="img/{b.name}">'
-                            f'<figcaption>{_e(_day(fu["night"]))}{_e(where)} · {_e(FOLLOW_WORDS[fu["verdict"]])}'
-                            + (f'<br>{_e(fu["same_as"])}' if fu["same_as"] else "") +
-                            f'</figcaption></figure></div>')
-            if rows:
-                parts.append('<p class="small mute" style="margin-top:22px">Looked for on another night: where each '
-                             'lead should be, given its motion (it may have moved onto a neighbouring detector). Found '
-                             'again on a second night is the strongest sign that a lead is real.</p>'
-                             f'<div class=pairs>{"".join(rows)}</div>')
-    return "".join(parts) + "</div>"
+    seen = set()
+    for r in sorted(conf, key=lambda r: -float(g(r, "lh") or 0)):   # one row per object: its strongest track
+        name = str(r["known"]) if "known" in c.colnames and str(r["known"]) not in ("", "--") else ""
+        if not name and "mpc_dup_desig" in c.colnames and str(r["mpc_dup_desig"]) not in ("", "--"):
+            name = str(r["mpc_dup_desig"])
+        if name and name in seen:
+            continue
+        seen.add(name)        # known (catalogued) or already reported: positions may be shown
+        blk["known"].append([name or "reported earlier", _num(mag(g(r, "mag")), 1), _num(g(r, "rate_arcsec_h"), 1),
+                             _num(g(r, "ra_mid"), 4), _num(g(r, "dec_mid"), 4), _num(g(r, "mjd_mid"), 4)])
+    if not leads:
+        return blk, [], {}
+    (out / "img").mkdir(parents=True, exist_ok=True)
+    ident = _identity(d)
+    codes = {f.get("code"): f.get("msg", "") for f in i.get("flags") or []}
+    import re as _re
+    bad = {int(x) for x in _re.findall(r"#(\d+)", codes.get("impossible_motion", "").split(")")[0])}
+    fol = _followups(d)
+    lh_of = lambda r: float(g(r, "lh") or 0)
+    out_leads, objs, pairs = [], {}, []
+    for r in sorted(leads, key=lambda r: (_lead_status(night, int(r["id"]), lh_of(r), fol, ident, bad, codes)[0],
+                                          -lh_of(r))):
+        cid = int(r["id"])
+        rank, txt, cls = _lead_status(night, cid, lh_of(r), fol, ident, bad, codes)
+        png = d / "cands" / f"{cid:04d}.png"
+        small = full = None
+        if png.exists():
+            full, sn = f"{k}_{cid:04d}.png", f"{k}_{cid:04d}_s.png"
+            _copy(png, out / "img" / full)
+            imgs.add(full)
+            if _stamp(png, out / "img" / sn):
+                small = sn
+                imgs.add(sn)
+        lead = dict(k=k, id=cid, night=night, day=_day(night), kind=_kind(i), det=_detector(i),
+                    mag=_num(mag(g(r, "mag")), 1), rate=_num(g(r, "rate_arcsec_h"), 1), score=_num(g(r, "lh"), 0),
+                    st=txt, cls=cls, grp=GROUP[rank], rank=rank, img=small, full=full,
+                    seen=len({fu["night"] for fu in fol.get(cid, []) if fu["verdict"] == "recovered"
+                              and fu["night"] != night}) + 1)
+        out_leads.append(lead)
+        objs[f"{k}-{cid}"] = _object_data(i, r, cid, fol.get(cid, []), out, mag, imgs, lead)
+        for fu in fol.get(cid, []):
+            if fu["verdict"] in ("recovered", "inconclusive") and fu["png"] is not None and small:
+                pairs.append((cid, small, fu))
+    blk["leads"] = out_leads
+    # grouped: each lead's discovery image next to its image on the other night
+    for cid, a, fu in sorted(pairs, key=lambda p: (p[2]["verdict"] != "recovered", p[0])):
+        b = f"fu_{k}_{fu['png'].stem}.png"
+        if not _recovery_stamp(fu["png"], out / "img" / b):
+            continue
+        imgs.add(b)
+        where = f" · CCD {fu['ccd']}" if fu["ccd"] else ""
+        blk["pairs"].append(dict(id=cid, a=a, b=b, cap0=f"{_day(night)} · found",
+                                 cap1=f"{_day(fu['night'])}{where} · {FOLLOW_WORDS[fu['verdict']]}",
+                                 same=fu["same_as"] or ""))
+    return blk, out_leads, objs
 
 
 ID_NEW = "unknown to JPL and MPC"
@@ -455,76 +476,70 @@ def _same_as(night, ccd, ra, dec, mjd, rate=None):
 OBJ_BACK = {}      # (run, id) found on another night -> [(run, id, night)] of the leads that led there
 
 
-def _obj_name(run, cid):
-    return f"{run}-{cid}.html"
-
-
-def _object_page(i, r, cid, fol, outdir, mag):
-    """Static page with every sighting of one lead (no positions): discovery, other-night looks, same object
-    found by the other night's own search, and leads from other nights that led here."""
-    d = i["_dir"]
-    g = lambda k: r[k] if k in r.colnames else None
-    objdir = outdir.parent / "objects"
-    objdir.mkdir(exist_ok=True)
-    full = f"{d.name}_{cid:04d}.png"
-    rows = [f'<div class=pair><b>{_e(_day(i["night"]))}</b><figure><a href="../nights/img/{full}">'
-            f'<img class=px alt="" src="../nights/img/{d.name}_{cid:04d}_s.png"></a><figcaption>found by the search '
-            f'(detector {_e(i.get("ccdnum"))}, filter {_e(i.get("filter"))})<br>{len(i.get("_exp") or []) or i.get("epochs")} '
-            f'images added up</figcaption></figure></div>']
+def _object_data(i, r, cid, fol, out, mag, imgs, lead):
+    """Data for object.html: every sighting of one lead (no positions): discovery, other-night looks, the same
+    object found by the other night's own search, colour pictures, and leads from other nights that led here."""
+    d, k, night = i["_dir"], lead["k"], lead["night"]
+    g = lambda col: r[col] if col in r.colnames else None
+    filt = f", filter {i.get('filter')}" if i.get("filter") else ""
+    rows = [dict(day=_day(night), img=lead["img"], full=lead["full"], href=None, link=None,
+                 cap=[f"found by the search ({_detector(i)}{filt})",
+                      f"{len(i.get('_exp') or []) or i.get('epochs')} images added up"])]
     for fu in fol:
-        img = ""
+        img = full = None
         if fu["png"] is not None:
-            small = outdir / "img" / f"fu_{d.name}_{fu['png'].stem}.png"
-            big = outdir / "img" / f"fu_full_{d.name}_{fu['png'].name}"
-            if not big.exists() or big.stat().st_mtime < fu["png"].stat().st_mtime:
-                shutil.copy2(fu["png"], big)
-            if _recovery_stamp(fu["png"], small):
-                img = f'<a href="../nights/img/{big.name}"><img class=px alt="" src="../nights/img/{small.name}"></a>'
-        other = ""
+            full, small = f"fu_full_{k}_{fu['png'].name}", f"fu_{k}_{fu['png'].stem}.png"
+            _copy(fu["png"], out / "img" / full)
+            imgs.add(full)
+            if _recovery_stamp(fu["png"], out / "img" / small):
+                img = small
+                imgs.add(small)
+        link = None
         if fu.get("other"):
             orun, oid = fu["other"]
-            other = (f'<br><a href="../nights/{_e(fu["night"])}.html#{_e(orun)}-{oid}">{_e(fu["same_as"])}</a>')
+            link = dict(href=f"night.html?d={fu['night']}#{_key(orun)}-{int(oid)}", text=fu["same_as"])
+        same = fu["night"] == night
+        word = FOLLOW_WORDS.get(fu["verdict"], fu["verdict"])
+        if same:
+            word = "same night, other filter: " + word.replace("found again", "seen")
         snr = f", S/N {fu['snr']:.1f}" if fu.get("snr") else ""
-        rows.append(f'<div class=pair><b>{_e(_day(fu["night"]))}</b><figure>{img}<figcaption>'
-                    f'{_e(("same night, other filter: " if fu["night"] == i["night"] else "") + FOLLOW_WORDS.get(fu["verdict"], fu["verdict"]).replace("found again", "seen" if fu["night"] == i["night"] else "found again"))}{_e(snr)}'
-                    f'{" · detector " + str(fu["ccd"]) if fu.get("ccd") else ""} · filter {_e(fu["filter"])}'
-                    f'{other}</figcaption></figure></div>')
+        det = f" · detector {fu['ccd']}" if fu.get("ccd") else ""
+        rows.append(dict(day=_day(fu["night"]), img=img, full=full, href=None, link=link,
+                         cap=[f"{word}{snr}{det} · filter {fu['filter']}"]))
     # colour pictures: this lead's, and those made from the same object's detection on another night
     srcs = [(d, cid)] + list(dict.fromkeys((RUNS / fu["other"][0], int(fu["other"][1])) for fu in fol
                                            if fu.get("other")))
-    pics = [(sd, cp) for sd, sid in srcs for cp in sorted((sd / "recovery").glob(f"colour_{sid:04d}_*_rgb.png"))]
-    for sd, cp in pics:
-        night = cp.stem.split("_")[2]
-        dst = outdir / "img" / f"{sd.name}_{cp.name}"
-        if not dst.exists() or dst.stat().st_mtime < cp.stat().st_mtime:
-            shutil.copy2(cp, dst)
-        full = cp.with_name(cp.name.replace("_rgb.png", ".png"))
-        fdst = outdir / "img" / f"{sd.name}_{full.name}"
-        if full.exists() and (not fdst.exists() or fdst.stat().st_mtime < full.stat().st_mtime):
-            shutil.copy2(full, fdst)
-        rows.append(f'<div class=pair><b>{_e(_day(night))}</b><figure><a href="../nights/img/{fdst.name}">'
-                    f'<img class=px alt="" src="../nights/img/{dst.name}"></a><figcaption>colour (i, r, g = red, '
-                    f'green, blue; the Sun\'s colour = white)</figcaption></figure></div>')
+    for sd, sid in srcs:
+        for cp in sorted((sd / "recovery").glob(f"colour_{sid:04d}_*_rgb.png")):
+            cnight = cp.stem.split("_")[2]
+            small = f"{_key(sd.name)}_{cp.name}"
+            _copy(cp, out / "img" / small)
+            imgs.add(small)
+            fsrc = cp.with_name(cp.name.replace("_rgb.png", ".png"))
+            full = None
+            if fsrc.exists():
+                full = f"{_key(sd.name)}_{fsrc.name}"
+                _copy(fsrc, out / "img" / full)
+                imgs.add(full)
+            rows.append(dict(day=_day(cnight), img=small, full=full, href=None, link=None,
+                             cap=["colour (i, r, g = red, green, blue; the Sun's colour = white)"]))
     for brun, bid, bnight in OBJ_BACK.get((d.name, cid), []):
-        rows.insert(0, f'<div class=pair><b>{_e(_day(bnight))}</b><figure><a href="{_obj_name(brun, bid)}">'
-                       f'<img class=px alt="" src="../nights/img/{brun}_{bid:04d}_s.png"></a><figcaption>'
-                       f'seen before: lead #{bid} of {_e(_day(bnight))}, found here again by its follow-up'
-                       f'</figcaption></figure></div>')
+        bk = _key(brun)
+        has = (RUNS / brun / "cands" / f"{bid:04d}.png").exists()
+        rows.insert(0, dict(day=_day(bnight), img=f"{bk}_{bid:04d}_s.png" if has else None, full=None,
+                            href=f"object.html?k={bk}&id={bid}", link=None,
+                            cap=[f"seen before: lead #{bid} of {_day(bnight)}, found here again by its follow-up"]))
     ident = _identity(d).get(cid, "")
     later = [f"{fu['same_as']}" for fu in fol if fu.get("same_as") and "unknown there too" not in fu["same_as"]]
     if ident and later:
-        ident = f"{ident} on {_day(i['night'])}; " + "; ".join(later)
+        ident = f"{ident} on {_day(night)}; " + "; ".join(later)
     dl = [("Brightness", f"magnitude {_f(mag(g('mag')), 1)}"), ("Speed", f"{_f(g('rate_arcsec_h'), 1)}″ per hour"),
-          ("Score", _f(g("lh"), 0)), ("Identity check", ident or "not checked")]
-    body = (f"<h1>Lead #{cid}</h1><p class=mute><a href=\"../nights/{_e(i['night'])}.html#{_e(d.name)}-{cid}\">"
-            f"{_e(_date(i['night']))}</a> · {_e(_kind(i))} search · position withheld until confirmed</p>"
-            + "<dl>" + "".join(f"<dt>{_e(a)}</dt><dd>{_e(b)}</dd>" for a, b in dl) + "</dl>"
-            + '<h2>Every sighting</h2><p class="small mute">Each image is many exposures added up along the motion. '
-              'Other nights: the place where the lead should be, given its motion, searched the same way (click for '
-              'the details: left the stacked image, right how strongly each nearby position responds).</p>'
-            + f'<div class=pairs style="flex-direction:column">{"".join(rows)}</div>')
-    (objdir / _obj_name(d.name, cid)).write_text(_page(f"Lead #{cid}, {_date(i['night'])}", body, depth=1))
-    return _obj_name(d.name, cid)
+          ("Score", _f(g("lh"), 0)), ("Status", lead["st"]), ("Identity check", ident or "not checked")]
+    return dict(k=k, id=cid, night=night, date=_date(night), kind=_kind(i), dl=[list(x) for x in dl], rows=rows)
+
+
+def _obj_name(run, cid):
+    return f"{run}-{cid}.html"
 
 
 def _short_id(t):
@@ -535,8 +550,11 @@ def _short_id(t):
 
 def _day(night):
     from datetime import date
-    y, m, dd = map(int, night.split("-"))
-    return f"{dd} {date(y, m, dd).strftime('%b')}"
+    try:
+        y, m, dd = map(int, str(night)[:10].split("-"))
+        return f"{dd} {date(y, m, dd).strftime('%b')}"
+    except ValueError:
+        return str(night)
 
 
 def _identity(d):
@@ -599,69 +617,68 @@ def _recovery_stamp(src, dst):
         return False
 
 
-def _checks_html(f, out):
-    figs = []
-    for c in f.get("checks") or []:
-        src = RUNS / str(c.get("run", "")) / "recovery" / Path(str(c.get("file", ""))).name
-        dst = out / "img" / f"check_{c.get('run')}_{Path(str(c.get('file'))).stem}.png"
-        if src.exists() and _recovery_stamp(src, dst):
-            figs.append(f'<figure><img class=px alt="" src="img/{_e(dst.name)}"><figcaption>{_e(c.get("caption"))}'
-                        f'</figcaption></figure>')
-    if not figs:
-        return ""
-    return (f'<p class=small>{_e(f.get("checks_text") or "")}</p>' if f.get("checks_text") else "") + \
-        f'<div class=checks>{"".join(figs)}</div>'
-
-
-def _finds_html(out, alias):
+def _finds_data(out, alias, imgs, objkeys):
+    """Finds section (from finds.json, edited by hand) as data for the front page."""
     if not FINDS.exists():
-        return "", []
+        return [], []
     try:
         finds = json.loads(FINDS.read_text())
     except ValueError:
-        return "", []
+        return [], []
     (out / "img").mkdir(parents=True, exist_ok=True)
     rows = []
     for f in finds:
-        im, href = "<div></div>", ""
+        img = href = None
         if f.get("image"):
-            run, cid = f["image"]["run"], int(f["image"]["id"])
+            run, cid = str(f["image"]["run"]), int(f["image"]["id"])
             try:
                 night = _night(json.loads((RUNS / run / "run.json").read_text()))
                 srun, scid = _shown(run, cid, alias)
-                href = f"nights/{night}.html" + (f"#{srun}-{scid}" if srun else "")
+                if srun and f"{_key(srun)}-{scid}" in objkeys:
+                    href = f"object.html?k={_key(srun)}&id={scid}"
+                else:
+                    href = f"night.html?d={night}" + (f"#{_key(srun)}-{scid}" if srun else "")
             except (OSError, ValueError):
-                href = ""
+                href = None
             src = RUNS / run / "cands" / f"{cid:04d}.png"
-            dst = out / "img" / f"find_{run}_{cid:04d}.png"
-            if src.exists() and _stamp(src, dst):
-                im = f'<img class=px alt="" src="img/{dst.name}">'
-                if href:
-                    im = f'<a href="{_e(href)}">{im}</a>'
-        st = [_e(x) for x in (f.get("status_text") or "").split(" · ") if x]
-        if f.get("status") in ("reported", "confirmed") and st:
-            st[0] = f"<span class=red>{st[0]}</span>"
-        rows.append(f'<div class="find{" dim" if f.get("status") == "dropped" else ""}">{im}<div>'
-                    + (f'<h3><a class=plain href="{_e(href)}">{_e(f.get("title"))}</a></h3>' if href
-                       else f'<h3>{_e(f.get("title"))}</h3>') + f'<p>{_e(f.get("text"))}</p>' + _checks_html(f, out)
-                    + (f"<div class=st>{' · '.join(st)}</div>" if st else "") + "</div></div>")
-    return f'<h2>Finds</h2><div class=finds>{"".join(rows)}</div>', finds
+            name = f"find_{_key(run)}_{cid:04d}.png"
+            if src.exists() and _stamp(src, out / "img" / name):
+                img = name
+                imgs.add(name)
+        checks = []
+        for c in f.get("checks") or []:
+            src = RUNS / str(c.get("run", "")) / "recovery" / Path(str(c.get("file", ""))).name
+            name = f"check_{_key(str(c.get('run')))}_{Path(str(c.get('file'))).stem}.png"
+            if src.exists() and _recovery_stamp(src, out / "img" / name):
+                imgs.add(name)
+                checks.append(dict(img=name, caption=str(c.get("caption") or "")))
+        rows.append(dict(title=str(f.get("title") or ""), text=str(f.get("text") or ""),
+                         dim=f.get("status") == "dropped", href=href, img=img,
+                         status=[x for x in str(f.get("status_text") or "").split(" · ") if x],
+                         red=f.get("status") in ("reported", "confirmed"),
+                         checks_text=str(f.get("checks_text") or "") if checks else "", checks=checks))
+    return rows, finds
 
 
 def _intro(finds):
+    """The front page's opening sentence as [style, text] parts ('em' = highlighted)."""
     n = lambda s: sum(1 for f in finds if f.get("status") == s)
     word = lambda k: {1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}.get(k, str(k))
     pl = lambda k, s: f"{word(k)} {s}{'s' if k > 1 else ''}"
     bits = []
     if n("confirmed"):
-        bits.append(f"<em>{pl(n('confirmed'), 'new asteroid')}</em> confirmed")
+        bits.append([["em", pl(n("confirmed"), "new asteroid")], ["", " confirmed"]])
     if n("reported"):
-        bits.append(f"<em>{pl(n('reported'), 'new asteroid')}</em> reported")
+        bits.append([["em", pl(n("reported"), "new asteroid")], ["", " reported"]])
     if n("candidate"):
-        bits.append(f"{pl(n('candidate'), 'candidate')} waiting for a second night")
-    so_far = (" So far: " + ", ".join(bits) + ".") if bits else ""
-    return ("<p class=intro>We search old public telescope images for asteroids too faint to see in any single "
-            f"picture.{so_far}</p>")
+        bits.append([["", f"{pl(n('candidate'), 'candidate')} waiting for a second night"]])
+    parts = [["", "We search old public telescope images for asteroids too faint to see in any single picture."]]
+    if bits:
+        parts.append(["", " So far: "])
+        for j, b in enumerate(bits):
+            parts += ([["", ", "]] if j else []) + b
+        parts.append(["", "."])
+    return parts
 
 
 METHOD = """<h1>Method</h1>
@@ -820,12 +837,13 @@ def _testing(calib, real):
     return "".join(parts)
 
 
-def _links_section(finds):
+def _links_data(finds):
+    """'Seen on several nights' rows: [label, [dates], detections]."""
     if not LINKS.exists():
-        return ""
+        return []
     t = Table.read(LINKS)
     if len(t) == 0 or "run" not in t.colnames:
-        return ""
+        return []
     rows = []
     for g in sorted(set(t["link"])):
         m = t[t["link"] == g]
@@ -836,80 +854,173 @@ def _links_section(finds):
         st = set(np.asarray(m["status"]).astype(str))
         label = (known or (f'{find["title"]} (see Finds)' if find else None)
                  or ("reported earlier by others" if "REPORTED" in st else "unconfirmed"))
-        nights = ", ".join(_date(x) for x in sorted(set(np.asarray(m["night"]).astype(str))))
-        rows.append([_e(label), nights, len(m)])
-    return ("<h2>Seen on several nights</h2><p class='small mute'>Detections on different nights that move "
-            "consistently, so they are the same object. This is how a lead gets confirmed.</p>"
-            + _table(["Object", "Nights", "Detections"], rows, right=(2,)))
+        rows.append([label, [_date(x) for x in sorted(set(np.asarray(m["night"]).astype(str)))], len(m)])
+    return rows
+
+
+SALT = Path("/data/autopilot/site_salt")
+
+
+def _key(run):
+    """Public id of a run: a salted hash, because run names hold the field centre (a coarse position of every lead
+    in it) and could be guessed back from an unsalted hash. The salt lives outside the site and the repo."""
+    global _salt
+    if _salt is None:
+        try:
+            _salt = SALT.read_text().strip()
+        except OSError:
+            _salt = ""
+        if not _salt:
+            import secrets
+            _salt = secrets.token_hex(16)
+            SALT.parent.mkdir(parents=True, exist_ok=True)
+            SALT.write_text(_salt + "\n")
+            SALT.chmod(0o600)
+    return hashlib.sha256(f"{_salt}:{run}".encode()).hexdigest()[:10]
+
+
+_salt = None
+
+
+def _json(x):
+    return json.dumps(x, ensure_ascii=False, separators=(",", ":"))
+
+
+def _redirect(to):
+    """Small page for an old address (the site used to be one static page per night and per lead)."""
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex">'
+            f'<meta http-equiv="refresh" content="0;url={_e(to)}"><title>Moved</title></head>'
+            f'<body><p><a href="{_e(to)}">This page has moved.</a></p></body></html>')
+
+
+def leaks(files, runs):
+    """Text files that would publish a position of an unconfirmed lead or a run name (field centre):
+    [(path, what)]. A position = its RA AND Dec in one file, at 4 decimals as the known-object tables print them
+    (one coordinate alone is not a position: in a field 0.2 deg wide, a known object shares one now and then)."""
+    pos = []
+    for i in runs:
+        c = i.get("_cands")
+        if c is None or "ra_mid" not in c.colnames:
+            continue
+        st = np.asarray(c["status"]).astype(str)
+        for r in c[np.isin(st, LEADS)]:
+            ra, dec = float(r["ra_mid"]), float(r["dec_mid"])
+            if np.isfinite(ra) and np.isfinite(dec):
+                pos.append((f"{ra:.4f}", f"{dec:.4f}", f"position of lead #{int(r['id'])} of a {_night(i)} search"))
+    names = {i["_dir"].name for i in runs}
+    bad = []
+    for path, text in files.items():
+        bad += [(path, what) for ra, dec, what in pos if ra in text and dec in text]
+        bad += [(path, "a run name") for n in names if n in text]
+    return bad
+
+
+def _put(path, text):
+    """Write only when the content changed (the copy to the web server then only moves what changed)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.read_text() == text:
+        return False
+    tmp = path.with_name(f".tmp-{path.name}")
+    tmp.write_text(text)
+    tmp.replace(path)
+    return True
+
+
+APP = Path(__file__).with_name("site_app.js")
+SHELL = ('<main id=app data-page="{p}"><p class=mute>Loading…</p></main>'
+         '<noscript><p>This page needs JavaScript to show the results.</p></noscript>')
 
 
 def export(out="/data/site", log=print):
+    """Write the site: data/*.json (the results, without positions of unconfirmed leads) + pages that draw them
+    in the browser (app.js) + the static Method and Testing pages. Only changed files are rewritten."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()) and not (out / MARKER).exists():
         raise SystemExit(f"{out} is not empty and was not created by export-site; refusing to write there")
     (out / MARKER).write_text("written by python -m hunt export-site\n")
-    (out / "style.css").write_text(CSS)
+    (out / "img").mkdir(exist_ok=True)
     real, calib, alias = _load_runs()
+    files, imgs = {}, set()
 
     by = {}
     for i in real:
         by.setdefault(_night(i), []).append(i)
-    (out / "nights").mkdir(exist_ok=True)
     OBJ_BACK.clear()            # leads found again by another night's own search: link back from there
     for i in real:
         for cid, fl in _followups(i["_dir"]).items():
             for fu in fl:
                 if fu.get("other"):
                     OBJ_BACK.setdefault(fu["other"], []).append((i["_dir"].name, cid, str(i.get("night"))))
-    if (out / "objects").exists():
-        shutil.rmtree(out / "objects")          # rebuilt below from the current results
-    nrows, written = [], set()
+    nights, all_leads, objs, stubs = [], [], {}, {}
     for n in sorted(by, reverse=True):
         rs = sorted(by[n], key=lambda i: (str(i.get("ccdnum") or i.get("field")), _kind(i)))
         where = ", ".join(dict.fromkeys(_where(i) for i in rs))
         inst = rs[0].get("instrument") or ("DECam" if rs[0].get("survey") == "decam" else "")
-        body = (f"<h1>{_e(_date(n))}</h1><p class=mute>{_e(where)} · {len(rs)} search{'es' if len(rs) > 1 else ''}"
-                f"{' · ' + _e(inst) if inst else ''}</p>" + "".join(_search_block(i, out / "nights") for i in rs))
-        (out / "nights" / f"{n}.html").write_text(_page(_date(n), body, depth=1))
-        written.add(f"{n}.html")
+        blocks = []
+        for i in rs:
+            b, leads, o = _search_data(i, out, imgs)
+            blocks.append(b)
+            all_leads += leads
+            objs.update(o)
+            for cid, fl in _followups(i["_dir"]).items():      # old address of a lead page -> new one
+                if fl or OBJ_BACK.get((i["_dir"].name, cid)):
+                    stubs[f"objects/{_obj_name(i['_dir'].name, cid)}"] = (_key(i["_dir"].name), cid)
+        files[f"data/nights/{n}.json"] = _json(dict(d=n, date=_date(n), where=where, inst=inst, searches=blocks))
+        files[f"nights/{n}.html"] = _redirect(f"../night.html?d={n}")
         notes = sorted({NOTES[f["code"]][0] for i in rs for f in i.get("flags") or []
                         if f["level"] == "warn" and f["code"] in NOTES})
-        nrows.append([f'<a href="nights/{n}.html">{_e(_date(n))}</a>', _e(where), max(i.get("epochs") or 0 for i in rs),
-                      _f(max(float(i.get("maglim_median") or 0) for i in rs), 1),
-                      len({k for i in rs for k in (i.get("known_recovered") or [])}),
-                      sum(i.get("n_pass") or 0 for i in rs), _e(", ".join(notes))])
+        nights.append(dict(d=n, date=_date(n), where=where, images=max(i.get("epochs") or 0 for i in rs),
+                           depth=_num(max(float(i.get("maglim_median") or 0) for i in rs), 1),
+                           known=len({k for i in rs for k in (i.get("known_recovered") or [])}),
+                           leads=sum(i.get("n_pass") or 0 for i in rs), notes=notes))
+    for key, o in objs.items():
+        files[f"data/objects/{key}.json"] = _json(o)
+    for p, (k, cid) in stubs.items():      # only for leads that still are leads
+        if f"{k}-{cid}" in objs:
+            files[p] = _redirect(f"../object.html?k={k}&id={cid}")
 
-    finds_html, finds = _finds_html(out, alias)
+    finds_rows, finds = _finds_data(out, alias, imgs, set(objs))
     known = {k for i in real for k in (i.get("known_recovered") or [])}
     fields = {(_night(i), i.get("ccdnum") or (i.get("field"), i.get("ccd"), i.get("qid"))) for i in real}
-    depth = max((float(i.get("maglim_median") or 0) for i in real), default=0)
-    body = (_intro(finds) + finds_html
-            + "<h2>So far</h2><div class=nums>"
-            + f"<div><b>{len(by)}</b>nights searched</div><div><b>{len(fields)}</b>detector fields</div>"
-            + f"<div><b>{len(known)}</b>known objects found again</div><div><b>{depth:.1f}</b>deepest magnitude</div></div>"
-            + "<h2>Nights</h2>"
-            + _table(["Night", "Constellation", "Images", "Depth", "Known", "Leads", "Notes"], nrows,
-                     right=(2, 3, 4, 5), muted=(6,))
-            + "<p class='small mute'>Depth is the faintest magnitude reached in a single image; stacking goes about "
-              "one magnitude deeper. Leads are unconfirmed detections: most are noise, and only a second night can "
-              "confirm one. Notes are explained on the <a href='method.html'>Method</a> page.</p>"
-            + _links_section(finds))
-    (out / "index.html").write_text(_page("Asteroid Hunt", body, on="index"))
+    site = dict(updated=time.strftime("%-d %B %Y", time.gmtime()), intro=_intro(finds), finds=finds_rows,
+                totals=dict(nights=len(by), fields=len(fields), known=len(known),
+                            depth=_num(max((float(i.get("maglim_median") or 0) for i in real), default=0), 1)),
+                nights=nights, links=_links_data(finds))
+    files["data/site.json"] = _json(site)
+    files["data/leads.json"] = _json(all_leads)
+    files["style.css"] = CSS
+    files["app.js"] = APP.read_text()
+    files["index.html"] = _page("Asteroid Hunt", SHELL.format(p="index"), on="index", app=True)
+    files["night.html"] = _page("Night", SHELL.format(p="night"), app=True)
+    files["object.html"] = _page("Lead", SHELL.format(p="object"), app=True)
     notes = "".join(f"<dt>{_e(a)}</dt><dd>{_e(b)}</dd>" for a, b in NOTES.values())
-    (out / "method.html").write_text(_page("Method", METHOD.replace("{notes}", notes)
-                                                   .replace("{credits}", _credits(real + calib)), on="method"))
-    (out / "testing.html").write_text(_page("Testing", _testing(calib, real), on="testing"))
+    files["method.html"] = _page("Method", METHOD.replace("{notes}", notes)
+                                 .replace("{credits}", _credits(real + calib)), on="method")
+    files["testing.html"] = _page("Testing", _testing(calib, real), on="testing")
 
-    # remove what earlier exports (incl. the old layout) wrote but this one did not; only inside our marked folder
-    keep = {"style.css", MARKER, "index.html", "method.html", "testing.html", "img", "nights", "objects",
-            "status.html", "status.json"}      # the status files are written by the notify tick (hunt/status.py)
-    for p in list(out.iterdir()):
-        if p.name not in keep:
-            shutil.rmtree(p) if p.is_dir() else p.unlink()
-    used = written | {"img"}
-    for p in list((out / "nights").iterdir()):
-        if p.name not in used:
-            shutil.rmtree(p) if p.is_dir() else p.unlink()
-    log(f"export-site: {len(real)} searches on {len(by)} nights, {len(calib)} calibration runs -> {out}")
+    # older reruns of a shown search: only their names are checked (their positions are never read here, and a
+    # lead there can be a known object, printed in full, in the newer run)
+    runs = real + [dict(_dir=RUNS / r, _cands=None) for r in alias]
+    bad = leaks(files, runs)
+    if bad:      # nothing is written: the copy on the web server keeps the last good version
+        raise RuntimeError(f"export-site refused: {len(bad)} leaks, e.g. {bad[:3]}")
+    changed = sum(_put(out / p, t) for p, t in files.items())
+
+    # remove what earlier exports wrote but this one did not; only inside our marked folder. Hidden files stay
+    # (the marker, and the status page's temporary files: status.html/json are written by hunt/status.py)
+    keep = set(files) | {f"img/{x}" for x in imgs} | {"status.html", "status.json"}
+    gone = 0
+    for p in sorted(out.rglob("*"), reverse=True):          # deepest first
+        rel = p.relative_to(out).as_posix()
+        if any(part.startswith(".") for part in p.relative_to(out).parts):
+            continue
+        if p.is_dir():
+            if not any(p.iterdir()):
+                p.rmdir()
+        elif rel not in keep:
+            p.unlink()
+            gone += 1
+    log(f"export-site: {len(real)} searches on {len(by)} nights, {len(all_leads)} leads, {len(calib)} calibration "
+        f"runs -> {out} ({changed} files changed, {gone} removed)")
     return out

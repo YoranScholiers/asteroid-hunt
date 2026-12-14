@@ -111,15 +111,25 @@ missing or failed. Flags never change candidates; they say where to look before 
 
 ## Public read-only site
 
-(`python -m hunt export-site`, automatic at the end of every `decam-batch`): plain HTML +
-candidate images in `/data/site` (host: `$DATA_DIR/site`), no server code (only the status page has a tiny script). Leaves out the
+(`python -m hunt export-site`, automatic at the end of every `decam-batch`): JSON data + candidate images +
+a few pages that draw the data in the browser (`hunt/site_app.js`), in `/data/site` (host: `$DATA_DIR/site`).
+Still plain files on a static web server: no server code. Leaves out the
 positions/times/directions of unconfirmed candidates (so nobody can report them first), review notes, logs,
 settings and archived runs. A user systemd timer (`asteroid-site-sync.timer` -> `scripts/sync_site.sh`)
 copies it every 10 min to a network share, only when that share is mounted; a small nginx container behind a
 TLS reverse proxy serves it (templates in `deploy/`). The live dashboard stays on 127.0.0.1.
 
-Pages: Results (finds, totals, one row per night), one page per night (each search with its known objects and
-lead thumbnails), Method and Testing (injection depth, scrambled runs, TNO direction test from
+Data (2026-12-14): `data/site.json` (finds, totals, nights, multi-night objects), `data/leads.json` (every lead:
+brightness, speed, score, status; never a position or time), `data/nights/<night>.json`, `data/objects/<key>-<id>.json`.
+Runs appear under a salted key (salt in `/data/autopilot/site_salt`, not published), never by name: run names hold
+the field centre. Before writing, `export.leaks()` checks every text file for the RA and Dec of each unconfirmed lead
+(4 decimals) and for run names, and refuses the whole export if it finds one (the web copy keeps the last good
+version). Only files whose content changed are rewritten, so the sync copies little. Tests: `tests/test_export.py`.
+
+Pages: Results (finds, totals, a sortable table of nights, and every lead with search, status/night filters and
+sorting; the filters are kept in the address so a view can be shared), `night.html?d=<night>` (each search with its
+known objects and lead thumbnails), `object.html?k=<key>&id=<id>` (every sighting of one lead; every lead has one),
+Method and Testing (injection depth, scrambled runs, TNO direction test from
 `$DATA_DIR/validation/`). Reruns of the same night, detector and speed range show only the newest run.
 Status page (`status.html` + `status.json`): rewritten every 5 minutes by the notify timer (`autopilot notify`,
 or by hand: `python -m hunt status-page --print`) and copied by the same sync. It shows what is running (what kind
