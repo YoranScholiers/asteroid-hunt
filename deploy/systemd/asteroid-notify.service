@@ -1,0 +1,7 @@
+[Unit]
+Description=asteroid-hunt notifications (finished jobs, new multi-night objects) via ntfy
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/asteroid-hunt
+ExecStart=/usr/bin/docker compose exec -T dashboard python -m hunt autopilot notify

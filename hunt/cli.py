@@ -965,8 +965,10 @@ def main(argv=None):
     ob.set_defaults(func=cmd_orbit)
 
     ap = sub.add_parser("autopilot", help="keep searching TNO-friendly multi-night fields (daily budget; host timer)")
-    ap.add_argument("action", choices=["tick", "status", "dry"], help="tick = one step (timer); dry = tick without queueing")
-    ap.set_defaults(func=lambda a: (lambda A: A.status() if a.action == "status" else A.tick(dry=a.action == "dry"))(
+    ap.add_argument("action", choices=["tick", "status", "dry", "notify"],
+                    help="tick = one step (timer); dry = tick without queueing; notify = notifications only")
+    ap.set_defaults(func=lambda a: (lambda A: A.status() if a.action == "status" else A.notify_tick()
+                                    if a.action == "notify" else A.tick(dry=a.action == "dry"))(
         __import__("hunt.autopilot", fromlist=["tick"])))
 
     fl = sub.add_parser("flags", help="(re)compute the sanity flags of runs (default: all runs); local files only")

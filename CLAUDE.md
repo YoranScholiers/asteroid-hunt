@@ -78,7 +78,8 @@ to operate the project and the rules that are not in the README. Private/infra n
   `/data/autopilot/state.json`. Ranks fields for TNOs (multi-night within 10 d, |beta| <= 15, |b| >= 15, depth, filter VR > r > i > g) into `/data/plans/autopilot_tno.ecsv`, queues
   whole fields within the daily night budget, retries a failed identity check once, pauses 24 h on archive outage,
   skips units that failed twice. `autopilot status` shows the ranking; `autopilot dry` = tick without queueing.
-  ENABLED 2026-12-13. Fields = nights within 4 days in total (one CCD is 9'x18': a TNO at ~3"/h stays on it,
+  ENABLED 2026-12-13. Notifications: host timer `asteroid-notify.timer` runs `autopilot notify` every 5 min
+  (finished manual jobs with a short summary, new multi-night objects): no need for Claude to watch jobs. Fields = nights within 4 days in total (one CCD is 9'x18': a TNO at ~3"/h stays on it,
   main-belt asteroids leave within a day, so they link only on consecutive nights).
   2025-10-11/13 VR pair (depth ~26.8): one weak TNO-speed candidate per night (lh ~10.8), not the same object;
   night-1 #26 absent on night 2 -> noise. No asteroid common to both nights (expected, see above).

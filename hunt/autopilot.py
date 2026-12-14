@@ -224,7 +224,105 @@ def _new_links(state):
     return out
 
 
+def _job_summary(j, limit=350):
+    """A few plain lines about a finished job, from its log and outputs (never positions)."""
+    import re
+    lines = []
+    try:
+        tail = (DATA / j["log"]).read_text(errors="replace").splitlines()[-400:]
+    except OSError:
+        tail = []
+    for ln in tail:
+        ln = ln.strip()
+        if ln.startswith("report:"):
+            lines.append(re.sub(r"\s*->\s*\S+$", "", ln).replace("report: ", "") + "")
+        elif ln.startswith(("MPC/JPL check:", "FLAG [warn]")) or "linked objects" in ln:
+            lines.append(ln.split(":")[0] if ln.startswith("FLAG") and len(ln) > 120 else ln)
+    if j.get("cmd") == "decam-recover" and j.get("args"):
+        from astropy.table import Table
+        run = DATA / "runs" / j["args"][0]
+        name = ("recovery_filters.ecsv" if "--filters" in j["args"] else "recovery.ecsv")
+        try:
+            t = Table.read(run / name)
+            ids = [a for a in j["args"][j["args"].index("--ids") + 1:] if a.isdigit()] if "--ids" in j["args"] else []
+            if ids:
+                for r in t:
+                    if str(r["id"]) in ids:
+                        f = f" {r['filter']}" if "filter" in t.colnames else ""
+                        lines.append(f"#{r['id']} {r['night']}{f}: {r['verdict']} (S/N {r['snr']}, expected {r['snr_exp']})")
+            else:
+                from collections import Counter
+                lines.append("verdicts: " + ", ".join(f"{k} {v}" for k, v in Counter(t["verdict"]).most_common()))
+        except Exception:
+            pass
+    if j.get("status") == "failed":
+        err = [ln for ln in tail if "Error" in ln or "error:" in ln or "!!" in ln]
+        if err:
+            lines.append(err[-1].strip()[:200])
+    msg = "\n".join(dict.fromkeys(lines))
+    return msg[:limit] + ("..." if len(msg) > limit else "")
+
+
+def notify_jobs(cfg, state, jobs, log=print):
+    """Push a short note when a job that was NOT started by the autopilot finishes (autopilot jobs: see tick)."""
+    now = time.time()
+    since = state.get("notify_jobs_since")
+    if since is None:                       # first use: don't announce the whole history
+        state["notify_jobs_since"] = now
+        return
+    seen = set(state.setdefault("manual_jobs_notified", []))
+    for j in jobs:
+        if "[autopilot]" in (j.get("label") or "") or j["id"] in seen or j["status"] not in ("done", "failed"):
+            continue
+        if (j.get("ended") or 0) < since:
+            continue
+        seen.add(j["id"])
+        dur = ((j.get("ended") or now) - (j.get("started") or now)) / 60
+        title = f"asteroid-hunt: {'done' if j['status'] == 'done' else 'FAILED'}: {j.get('label') or j['cmd']}"
+        notify(cfg, title[:120], f"{dur:.0f} min. " + (_job_summary(j) or "(no summary)"), log)
+    state["manual_jobs_notified"] = sorted(seen)[-500:]
+
+
+class _StateLock:
+    """tick (hourly) and notify_tick (every few minutes) both rewrite state.json: one at a time."""
+    def __enter__(self):
+        import fcntl
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        self.f = open(STATE.with_suffix(".lock"), "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *a):
+        self.f.close()
+
+
+def notify_tick(log=print):
+    """Notifications only (cheap; a host timer runs it every few minutes): new multi-night objects, finished
+    manual jobs."""
+    with _StateLock():
+        _notify_tick(log)
+
+
+def _notify_tick(log):
+    cfg = config()
+    state = _load(STATE, {})
+    for key, nn, mag, rate in _new_links(state):
+        notify(cfg, "asteroid-hunt: object on several nights",
+               f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}. "
+               "Check the dashboard / Links page.", log)
+    try:
+        notify_jobs(cfg, state, _api("/jobs"), log)
+    except Exception as e:
+        log(f"dashboard not reachable: {e!r}")
+    _save(STATE, state)
+
+
 def tick(log=print, dry=False):
+    with _StateLock():
+        _tick(log, dry)
+
+
+def _tick(log, dry):
     cfg = config()
     state = _load(STATE, {})
     now = datetime.now(timezone.utc)
@@ -241,6 +339,7 @@ def tick(log=print, dry=False):
         log(f"dashboard not reachable: {e!r}")
         _save(STATE, state)
         return
+    notify_jobs(cfg, state, jobs, log)
     seen_jobs = set(state.setdefault("jobs_seen", []))
     for j in jobs:
         if j["status"] in ("failed", "done") and j["id"] not in seen_jobs and "[autopilot]" in (j.get("label") or ""):
