@@ -8,7 +8,8 @@ first-in-first-out list (/data/followup/queue.json):
   group             download that CCD for <= AUTO_EXP exposures of that night, then recover (GPU lock) and merge
                     into runs/<run>/recovery_followup.ecsv;
   slow              plain recover on the same CCD (TNO-speed leads, +-AUTO_DAYS);
-  plan   (stage B)  for leads found again and still unknown: +-WIDE_DAYS, every broad-band filter.
+  plan   (stage B)  for leads found again and still unknown: +-WIDE_DAYS, every broad-band filter. Stage B items
+                    jump the line (run_next): a possible discovery is finished before other runs' stage A.
 
 When the last item of a stage is done the stage is finished: MPC duplicate check at the other-night positions,
 stage B (if any lead was found again and is unknown), colour pictures, then the notifications (followup._notify:
@@ -106,7 +107,10 @@ def status(log=print):
 def run_next(log=print):
     """Do the oldest queued item. Returns the item or None. ArchiveDown propagates (item back to queued)."""
     with _locked() as q:
-        item = next((i for i in q["items"] if i["status"] == "queued"), None)
+        # stage B (a lead was found again on another night: a possible discovery) goes before everything else,
+        # so a started object is finished first instead of waiting behind every other run's stage A
+        queued = [i for i in q["items"] if i["status"] == "queued"]
+        item = next((i for i in queued if i.get("stage") == "B"), queued[0] if queued else None)
         if item is None:
             log("follow-up queue: nothing to do")
             return None

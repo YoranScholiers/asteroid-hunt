@@ -97,6 +97,22 @@ class TestFollowupQueue(unittest.TestCase):
             Q.retry("000001", log=lambda *a: None)
         self.assertEqual(len(Q.pending()), 1)
 
+    def test_stage_b_goes_first(self):
+        Q = self.Q
+        (self.runs / "r2").mkdir()
+        (self.runs / "r2" / "run.json").write_text(json.dumps({"night": "2019-09-01"}))
+        Q.enqueue_run("r", log=lambda *a: None)
+        Q.enqueue_run("r2", log=lambda *a: None)
+        with Q._locked() as q:                                   # r's stage A is over: its stage B plan is added last
+            q["items"][0]["status"] = "done"
+            Q._add(q, type="plan", run="r", stage="B", ids=[19])
+        seen = []
+        with mock.patch.object(Q, "_do", side_effect=lambda item, log: seen.append(item["key"]) or []), \
+                mock.patch.object(Q, "_finish_stage"):
+            Q.run_next(log=lambda *a: None)
+            Q.run_next(log=lambda *a: None)
+        self.assertEqual(seen, ["000003", "000002"])             # B before r2's stage A
+
 
 if __name__ == "__main__":
     unittest.main()
