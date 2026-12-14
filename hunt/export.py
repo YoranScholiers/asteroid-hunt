@@ -279,11 +279,14 @@ def _search_block(i, outdir):
                               right=(1, 2, 3, 4, 5), muted=(3, 4, 5)))
     if leads:
         (outdir / "img").mkdir(parents=True, exist_ok=True)
+        ident = _identity(d)
         th = []
         for r in sorted(leads, key=lambda r: -float(g(r, "lh") or 0)):
             cid = int(r["id"])
             png = d / "cands" / f"{cid:04d}.png"
             cap = f"#{cid} · mag {_f(g(r, 'mag'), 1)}<br>{_f(g(r, 'rate_arcsec_h'), 1)}″/h · score {_f(g(r, 'lh'), 0)}"
+            if cid in ident:
+                cap += f"<br><span class={'red' if ident[cid] == ID_NEW else 'mute'}>{_e(ident[cid])}</span>"
             if png.exists():
                 full = outdir / "img" / f"{d.name}_{cid:04d}.png"
                 small = outdir / "img" / f"{d.name}_{cid:04d}_s.png"
@@ -297,6 +300,46 @@ def _search_block(i, outdir):
                      'is all exposures added up along the detected motion; click one to see every exposure.</p>'
                      f'<div class=thumbs>{"".join(th)}</div>')
     return "".join(parts) + "</div>"
+
+
+ID_NEW = "unknown to JPL and MPC"
+
+
+def _identity(d):
+    """Lead id -> short identity-check result from mpc_check.ecsv (JPL sb_ident + MPC), for the captions."""
+    f = d / "mpc_check.ecsv"
+    if not f.exists():
+        return {}
+    try:
+        t = Table.read(f)
+    except Exception:
+        return {}
+    out = {}
+    s = lambda r, k: str(r[k]).strip() if k in t.colnames and str(r[k]) not in ("--", "None", "nan") else ""
+    ok = bool(t.meta.get("jpl_ok", True)) and bool(t.meta.get("cnd_ok", True))   # both lookups answered
+    for r in t:
+        jpl, poss, dup = s(r, "jpl_match"), s(r, "jpl_possible"), s(r, "mpc_dup")
+        n = int(float(dup)) if dup else -1
+        if jpl:
+            out[int(r["id"])] = f"known: {jpl}"
+        elif n > 0:
+            out[int(r["id"])] = "seen before by others, unidentified (MPC)"
+        elif poss:
+            out[int(r["id"])] = f"possibly {poss.split(' (')[0]}"
+        elif n == 0 and ok:
+            out[int(r["id"])] = ID_NEW
+        else:
+            out[int(r["id"])] = "identity check incomplete"
+    try:                         # our own reports (submissions.json members "run#id")
+        from .submissions import SUBS
+        for sub in json.loads(SUBS.read_text()) if SUBS.exists() else []:
+            for m in sub.get("members", []):
+                run, _, cid = m.partition("#")
+                if run == d.name and cid.isdigit():
+                    out[int(cid)] = "reported by us to the MPC"
+    except (OSError, ValueError):
+        pass
+    return out
 
 
 def _recovery_stamp(src, dst):
