@@ -392,10 +392,13 @@ def _followups(d):
             fu = dict(night=night, filter=filt, verdict=v, snr=snr,
                       ccd=int(r["ccd"]) if "ccd" in t.colnames else None,
                       png=next((p for p in pngs if p.exists()), None), same_as="", other=None)
-            if v == "recovered" and "ra_rec" in t.colnames and np.isfinite(r["ra_rec"]):
+            if v in ("recovered", "inconclusive") and "ra_rec" in t.colnames and np.isfinite(r["ra_rec"]):
                 hit = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]))
                 if hit:
                     fu["same_as"], fu["other"] = hit[0], (hit[1], hit[2])
+                    # the other night's own blind search detected something at the very spot the follow-up
+                    # points to: two independent methods agree, so it counts as found again
+                    fu["verdict"] = "recovered"
             out.setdefault(cid, []).append(fu)
     return out
 
