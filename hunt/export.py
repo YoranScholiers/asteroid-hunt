@@ -120,14 +120,20 @@ def _date(s):
         return str(s)
 
 
+def _ver(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:8]
+
+
 def _page(title, body, depth=0, on="", app=False):
     up = "../" * depth
+    # versioned addresses: the CDN in front of the site lets browsers keep .js/.css for hours, so a changed file
+    # must get a new address (the pages themselves are never cached)
     if app:
-        body += f'<script src="{up}app.js" defer></script>'
+        body += f'<script src="{up}app.js?v={_ver(APP.read_text())}" defer></script>'
     nav = "".join(f'<a class="{"on" if k == on else ""}" href="{up}{k}.html">{v}</a>'
                   for k, v in (("index", "Results"), ("method", "Method"), ("testing", "Testing"), ("status", "Status")))
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><title>{_e(title)}</title><link rel="stylesheet" href="{up}style.css"></head>
+<meta name="robots" content="noindex"><title>{_e(title)}</title><link rel="stylesheet" href="{up}style.css?v={_ver(CSS)}"></head>
 <body><div class=w><header><b><a href="{up}index.html">Asteroid Hunt</a></b><nav>{nav}</nav></header>
 {body}
 <footer>Images: Dark Energy Camera (NOIRLab Astro Data Archive) and Zwicky Transient Facility (IRSA).

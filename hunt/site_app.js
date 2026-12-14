@@ -6,6 +6,10 @@
 const E = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const F = (x, d = 1) => (x === null || x === undefined || !isFinite(x)) ? "" : Number(x).toFixed(d);
 const app = document.getElementById("app");
+// Image address with a version: raise IMGV to make browsers and the CDN fetch every image again (e.g. after a
+// "not found" got cached while the site was still being copied)
+const IMGV = 2;
+const IMG = name => `img/${encodeURIComponent(name)}?v=${IMGV}`;
 const param = k => new URLSearchParams(location.search).get(k) || "";
 
 const GROUPS = [   // lead status groups (export.GROUP), most interesting first
@@ -31,18 +35,18 @@ function table(heads, rows, {right = [], muted = [], sortable = false} = {}) {
 }
 
 function thumb(l, withDay) {
-  const img = l.img ? `<img class=px loading=lazy alt="" src="img/${E(l.img)}">` : "";
+  const img = l.img ? `<img class=px loading=lazy alt="" src="${IMG(l.img)}">` : "";
   return `<a id="${E(l.k)}-${l.id}" href="object.html?k=${E(l.k)}&amp;id=${l.id}">${img}#${l.id} · mag ${F(l.mag)}` +
     `<br>${F(l.rate)}″/h · score ${F(l.score, 0)}<br>${withDay ? E(l.day) + " · " : ""}` +
     `<span class=${l.cls === "red" ? "red" : "mute"}>${E(l.st)}</span></a>`;
 }
 
 function find(f) {
-  let im = f.img ? `<img class=px alt="" src="img/${E(f.img)}">` : "";
+  let im = f.img ? `<img class=px alt="" src="${IMG(f.img)}">` : "";
   if (im && f.href) im = `<a href="${E(f.href)}">${im}</a>`;
   const title = f.href ? `<h3><a class=plain href="${E(f.href)}">${E(f.title)}</a></h3>` : `<h3>${E(f.title)}</h3>`;
   const checks = f.checks.length ? (f.checks_text ? `<p class=small>${E(f.checks_text)}</p>` : "") +
-    `<div class=checks>${f.checks.map(c => `<figure><img class=px alt="" src="img/${E(c.img)}"><figcaption>${E(c.caption)}</figcaption></figure>`).join("")}</div>` : "";
+    `<div class=checks>${f.checks.map(c => `<figure><img class=px alt="" src="${IMG(c.img)}"><figcaption>${E(c.caption)}</figcaption></figure>`).join("")}</div>` : "";
   const st = f.status.map((x, i) => i === 0 && f.red ? `<span class=red>${E(x)}</span>` : E(x)).join(" · ");
   return `<div class="find${f.dim ? " dim" : ""}">${im || "<div></div>"}<div>${title}<p>${E(f.text)}</p>${checks}` +
     `${st ? `<div class=st>${st}</div>` : ""}</div></div>`;
@@ -159,8 +163,8 @@ async function night() {
     if (s.pairs.length) h += `<p class="small mute" style="margin-top:22px">Looked for on another night: where each ` +
       `lead should be, given its motion (it may have moved onto a neighbouring detector). Found again on a second ` +
       `night is the strongest sign that a lead is real.</p><div class=pairs>` + s.pairs.map(p =>
-        `<div class=pair><a href="#${E(s.k)}-${p.id}"><b>#${p.id}</b></a><figure><img class=px alt="" src="img/${E(p.a)}">` +
-        `<figcaption>${E(p.cap0)}</figcaption></figure><figure><img class=px alt="" src="img/${E(p.b)}">` +
+        `<div class=pair><a href="#${E(s.k)}-${p.id}"><b>#${p.id}</b></a><figure><img class=px alt="" src="${IMG(p.a)}">` +
+        `<figcaption>${E(p.cap0)}</figcaption></figure><figure><img class=px alt="" src="${IMG(p.b)}">` +
         `<figcaption>${E(p.cap1)}${p.same ? "<br>" + E(p.same) : ""}</figcaption></figure></div>`).join("") + `</div>`;
     h += `</div>`;
   }
@@ -182,8 +186,8 @@ async function object() {
   try { o = await get(`data/objects/${k}-${id}.json`); } catch (e) { return fail("This lead is not (or no longer) on the site."); }
   document.title = `Lead #${o.id}, ${o.date} · Asteroid Hunt`;
   const row = r => {
-    const target = r.href || (r.full ? "img/" + r.full : "");
-    let img = r.img ? `<img class=px alt="" src="img/${E(r.img)}">` : "";
+    const target = r.href || (r.full ? IMG(r.full) : "");
+    let img = r.img ? `<img class=px alt="" src="${IMG(r.img)}">` : "";
     if (img && target) img = `<a href="${E(target)}">${img}</a>`;
     return `<div class=pair><b>${E(r.day)}</b><figure>${img}<figcaption>${r.cap.map(E).join("<br>")}` +
       `${r.link ? `<br><a href="${E(r.link.href)}">${E(r.link.text)}</a>` : ""}</figcaption></figure></div>`;
