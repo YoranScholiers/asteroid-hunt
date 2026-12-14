@@ -367,7 +367,59 @@ by hand, after a visual check.</p>
 Known objects are shown in full.</p>
 <h2>Data</h2>
 <p>Dark Energy Camera images from the NOIRLab Astro Data Archive and Zwicky Transient Facility images from IRSA, both
-public. The code is open source.</p>"""
+public. The code is open source.</p>
+{credits}"""
+
+# Standard acknowledgement requested by NOIRLab for DECam data from the Astro Data Archive (short form, from
+# noirlab.edu/science/about/scientific-acknowledgments#decam, checked 2026-12-14). {programs} = the proposals used.
+DECAM_ACK = """This research draws upon DECam data as distributed by the Astro Data Archive at NSF NOIRLab. NOIRLab is
+managed by the Association of Universities for Research in Astronomy (AURA) under a cooperative agreement with the U.S.
+National Science Foundation.</p><p>This project used data obtained with the Dark Energy Camera (DECam), which was
+constructed by the Dark Energy Survey (DES) collaboration. Funding for the DES Projects has been provided by the DOE and
+NSF (USA), MISE (Spain), STFC (UK), HEFCE (UK), NCSA (UIUC), KICP (U. Chicago), CCAPP (Ohio State), MIFPA (Texas A&M),
+CNPQ, FAPERJ, FINEP (Brazil), MINECO (Spain), DFG (Germany) and the Collaborating Institutions in the Dark Energy Survey,
+which are Argonne Lab, UC Santa Cruz, University of Cambridge, CIEMAT-Madrid, University of Chicago, University College
+London, DES-Brazil Consortium, University of Edinburgh, ETH Zürich, Fermilab, University of Illinois, ICE (IEEC-CSIC),
+IFAE Barcelona, Lawrence Berkeley Lab, LMU München and the associated Excellence Cluster Universe, University of
+Michigan, NSF NOIRLab, University of Nottingham, Ohio State University, OzDES Membership Consortium, University of
+Pennsylvania, University of Portsmouth, SLAC National Lab, Stanford University, University of Sussex, and Texas A&M
+University.</p><p>Based on observations at NSF Cerro Tololo Inter-American Observatory, a program of NOIRLab
+({programs}), which is managed by the Association of Universities for Research in Astronomy (AURA) under a cooperative
+agreement with the U.S. National Science Foundation."""
+
+
+def _decam_programs(runs):
+    """{proposal id: PI surname} for the DECam images behind the shown runs (PI from a cached image header)."""
+    from astropy.io import fits
+    cache = RUNS.parent / "decam" / "cache"
+    props = {}
+    for i in runs:
+        p = i["_dir"] / "exposures.json"
+        if i.get("survey") != "decam" or not p.exists():
+            continue
+        d = json.loads(p.read_text())
+        for e in (d if isinstance(d, list) else d.get("exposures", [])):
+            pid = e.get("proposal")
+            if not pid or props.get(pid):
+                continue
+            props.setdefault(pid, "")
+            stem = str(e.get("name", "")).removesuffix(".fits.fz")
+            for f in cache.glob(f"*/{stem}.ccd*.fits") if stem else []:
+                try:
+                    props[pid] = str(fits.getheader(f, 0).get("PROPOSER") or "").strip()
+                    break
+                except OSError:
+                    continue
+    return props
+
+
+def _credits(runs):
+    progs = _decam_programs(runs)
+    if not progs:
+        return ""
+    p = "; ".join(f"NOIRLab Prop. ID {k}" + (f", PI {v}" if v else "") for k, v in sorted(progs.items()))
+    return ("<h2>Acknowledgements</h2><p class=small>" + DECAM_ACK.replace("\n", " ").replace("{programs}", _e(p))
+            + "</p>")
 
 
 def _testing(calib, real):
@@ -499,7 +551,8 @@ def export(out="/data/site", log=print):
             + _links_section(finds))
     (out / "index.html").write_text(_page("Asteroid Hunt", body, on="index"))
     notes = "".join(f"<dt>{_e(a)}</dt><dd>{_e(b)}</dd>" for a, b in NOTES.values())
-    (out / "method.html").write_text(_page("Method", METHOD.replace("{notes}", notes), on="method"))
+    (out / "method.html").write_text(_page("Method", METHOD.replace("{notes}", notes)
+                                                   .replace("{credits}", _credits(real + calib)), on="method"))
     (out / "testing.html").write_text(_page("Testing", _testing(calib, real), on="testing"))
 
     # remove what earlier exports (incl. the old layout) wrote but this one did not; only inside our marked folder
