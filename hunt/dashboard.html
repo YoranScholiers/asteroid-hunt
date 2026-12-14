@@ -54,7 +54,7 @@ white-space:pre-wrap;word-break:break-all;max-height:520px;overflow:auto;margin:
   <h1>☄ asteroid-hunt</h1>
   <nav id="nav">
     <a href="#/overview">Overview</a><a href="#/runs">Runs</a><a href="#/jobs">Jobs</a>
-    <a href="#/plans">Plans</a><a href="#/links">Links</a><a href="#/sky">Sky</a><a href="#/help">Help</a>
+    <a href="#/plans">Plans</a><a href="#/links">Links</a><a href="#/reports">Reports</a><a href="#/sky">Sky</a><a href="#/help">Help</a>
   </nav>
   <label class="mute small" style="margin-left:auto" title="Pause the automatic page refresh"><input type="checkbox" id="autoref"> auto-refresh</label>
   <span id="clock" class="mute small" style="margin-left:12px"></span>
@@ -215,7 +215,7 @@ pages.overview = async (app) => {
 
 function runsTable(rows) {
   return table(rows, [
-    {t:"run", f:r=>`<b>${esc(r.name)}</b>${r.archived?' <span class="badge">archived</span>':""}`}, {t:"state", f:r=>badge(r.state)},
+    {t:"run", f:r=>`<b>${esc(r.name)}</b>${r.archived?` <span class="badge" title="${esc(r.archive_reason||"no reason given")}">archived</span>`:""}`}, {t:"state", f:r=>badge(r.state)},
     {t:"kind", f:r=>r.kind==="calibration"?badge("calibration"):""}, {t:"mode",k:"mode"},
     {t:"unit", f:r=>r.survey==="decam"?`DECam ${esc(r.night)} ${fmt(r.ra)},${fmt(r.dec)} ccd${r.ccdnum} ${esc(r.filter||"")}`
         :(r.field!=null?`ZTF ${r.field}/c${String(r.ccd).padStart(2,"0")}/q${r.qid} ${esc(r.filter||"")}`:"–")},
@@ -257,6 +257,8 @@ pages.run = async (app, name, params) => {
   <div class="row"><h2 style="margin:0">${esc(name)}</h2>${badge(R.state)}
     ${(i.settings||{}).inject || (i.settings||{}).scramble ? badge("calibration") : ""}
     <span style="flex:1"></span>
+    ${R.archived ? `<span class="badge">archived</span><span class="mute small" id="archwhy">${esc(R.archive_reason||"no reason given")}</span>
+      <button id="archedit" title="change the archive reason">edit reason</button>` : ""}
     <button id="arch" title="archived runs leave the review list and the default run list; nothing is deleted">${R.archived ? "Unarchive" : "Archive"}</button>
     ${R.has_index ? `<a class="btn" target="_blank" href="${runFile("index.html")}">HTML report ↗</a>` : ""}
     <span class="row"><input id="lhmin" type="number" step="0.5" value="${fmt((i.settings||{}).lh_min)}" title="minimum score">
@@ -378,7 +380,16 @@ pages.run = async (app, name, params) => {
     $("#ades").onclick = async () => { const j = await api("/api/jobs", {cmd:"ades", args:[name, "--ids", String(c.id)], label:`ADES ${name} #${c.id}`});
       location.hash = `#/job/${j.id}`; };
   };
-  $("#arch").onclick = async () => { await api(`/api/run/${encodeURIComponent(name)}/archive`, {archived: !R.archived}); route(); };
+  const archive = async (reason) => { await api(`/api/run/${encodeURIComponent(name)}/archive`, {archived: true, reason}); route(); };
+  $("#arch").onclick = async () => {
+    if (R.archived) { await api(`/api/run/${encodeURIComponent(name)}/archive`, {archived: false}); return route(); }
+    const why = prompt("Why archive this run? (e.g. superseded, narrow-band filter, bad data)", "");
+    if (why !== null) await archive(why);
+  };
+  if ($("#archedit")) $("#archedit").onclick = async () => {
+    const why = prompt("Archive reason:", R.archive_reason || "");
+    if (why !== null) await archive(why);
+  };
   $("#revet").onclick = async () => {
     const v = $("#lhmin").value; if (!v) return;
     const j = await api("/api/jobs", {cmd:"revet", args:[name, "--lh-min", String(v)], label:`re-check ${name} at score ${v}`});
@@ -536,6 +547,49 @@ pages.links = async (app) => {
     {t:"run",f:r=>`<a href="#/run/${encodeURIComponent(r.run)}">${esc(r.run)}</a>`},{t:"#",k:"id",num:1,d:0},{t:"status",k:"status"},
     {t:"night",k:"night"},{t:"RA",k:"ra",num:1,d:5},{t:"Dec",k:"dec",num:1,d:5},{t:"mag",k:"mag",num:1,d:2},{t:"score",k:"lh",num:1,d:1},
     {t:"ambiguous",f:r=>r.ambiguous?`<span class="warnc">yes</span>`:""}], {empty:"No links yet: needs runs of the same field on two or more nights, then a link job."});
+};
+// ---------------------------------------------------------------- MPC reports: ADES drafts + MPC status
+async function copyText(txt, btn) {
+  try { await navigator.clipboard.writeText(txt); }
+  catch (e) {                       // http://127.0.0.1 without clipboard permission: fall back to a selection copy
+    const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta);
+    ta.select(); document.execCommand("copy"); ta.remove(); }
+  const t = btn.textContent; btn.textContent = "copied ✓"; setTimeout(() => btn.textContent = t, 1500);
+}
+pages.reports = async (app) => {
+  const R = await api("/api/reports");
+  const stat = s => s.statuses.length ? s.statuses.map(x => badge(x)).join(" ") : "–";
+  const subs = R.submissions.map(s => `<div class="card" style="margin-bottom:12px">
+      <div class="row"><b>${esc(s.trksub)}</b><span class="mute small">submitted ${esc(s.added || "")}
+      ${s.submission_id ? "· " + esc(s.submission_id) : ""}</span><span style="flex:1"></span>${stat(s)}</div>
+      ${s.designations.length ? `<p><b>Designation: ${s.designations.map(esc).join(", ")}</b></p>` : ""}
+      <p class="small">${esc((s.observations[0] || {}).status_decoded || "")}</p>
+      ${s.note ? `<p class="mute small">${esc(s.note)}</p>` : ""}
+      <details><summary class="small">${s.observations.length} observation(s)</summary>${table(s.observations,
+        [{t:"obsID",k:"obsid"},{t:"status",k:"status"},{t:"since",k:"since"},{t:"designation",k:"iau_desig"}])}</details>
+    </div>`).join("") || `<p class="mute">Nothing registered yet.</p>`;
+  const drafts = R.drafts.map((d, i) => `<div class="card" style="margin-bottom:12px">
+      <div class="row"><b>${esc(d.trksub)}</b><span class="mute small">${esc(d.kind)} · ${esc(d.name)} · ${when(d.mtime)}</span>
+      <span style="flex:1"></span>${d.submitted ? badge("submitted") : ""}
+      <button data-copy="${i}">copy ADES</button></div>
+      ${d.members.length ? `<p class="mute small">nights: ${d.members.map(esc).join(", ")}</p>` : ""}
+      ${d.orbit ? `<details><summary class="small">orbit (Find_Orb)</summary><pre class="small">${esc(d.orbit)}</pre></details>` : ""}
+      <details${i === 0 ? " open" : ""}><summary class="small">ADES (PSV)</summary><pre class="small" style="overflow:auto">${esc(d.psv)}</pre></details>
+      ${!d.submitted && d.kind === "multi-night" ? `<details><summary class="small">I submitted this: paste the MPC acknowledgement</summary>
+        <textarea id="ack${i}" rows="5" style="width:100%" placeholder="Paste the MPC's reply (submission ID and observation IDs are picked out)"></textarea>
+        <button data-sub="${i}">register submission</button></details>` : ""}
+    </div>`).join("") || `<p class="mute">No drafts yet. They appear automatically for objects seen on two or more nights.</p>`;
+  app.innerHTML = `<h2>MPC reports</h2>
+    <p class="mute">Drafts are never sent anywhere by this program: copy one, check it, and submit it yourself
+    (archival DECam data: SARC approval first). The MPC status of registered submissions is looked up once a day
+    (WAMO, read-only); last lookup ${R.checked ? ago(R.checked) : "never"}. <button id="chk">look up now</button></p>
+    <h3>Submitted</h3>${subs}<h3>Drafts</h3>${drafts}`;
+  app.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copyText(R.drafts[+b.dataset.copy].psv, b));
+  app.querySelectorAll("[data-sub]").forEach(b => b.onclick = async () => {
+    const d = R.drafts[+b.dataset.sub];
+    try { await api("/api/reports/submitted", {trksub: d.trksub, draft: d.name, text: $(`#ack${b.dataset.sub}`).value});
+          route(); } catch (e) { alert(e.message); } });
+  $("#chk").onclick = async () => { try { await api("/api/reports/check", {}); route(); } catch (e) { alert(e.message); } };
 };
 pages.sky = async (app) => {
   const o = await api("/api/overview");

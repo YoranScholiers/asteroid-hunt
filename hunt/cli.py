@@ -454,6 +454,57 @@ def _ades_decam(a, run, log):
             f"{max(m['snr'] for m in meas):.0f} -> {outdir / name}")
 
 
+def combine_psv(texts):
+    """One PSV from several (the nights of one object): header of the first, data rows of all."""
+    lines = []
+    for k, txt in enumerate(texts):
+        txt = txt.splitlines()
+        hdr = next(i for i, ln in enumerate(txt) if "|" in ln and not ln.startswith(("#", "!")))
+        lines += txt if k == 0 else txt[hdr + 1:]
+    return "\n".join(lines) + "\n"
+
+
+def cmd_ades_link(a):
+    """ADES draft (measured astrometry, all nights, one trkSub) + Find_Orb orbit for one linked object.
+    members: run#id ... Writes $DATA/ades_drafts/<trksub>_<nights>.psv and .orbit.txt. Never submits."""
+    from . import ades as AD
+    from . import orbit
+    members = [(m.split("#")[0], int(m.split("#")[1])) for m in a.members]
+    tsub = a.trksub or AD.trksub(*members[0])
+    texts, nights, draft = [], [], False
+    for run, cid in members:
+        rdir = RUNS / run
+        o = argparse.Namespace(run=run, ids=[cid], header="/work/config/ades_header.yaml", min_snr=a.min_snr,
+                               segments=a.segments, rms_floor=a.rms_floor, trksub=tsub, horizons=None)
+        log = _log_to(rdir / "ades" / "log.txt")
+        _ades_decam(o, rdir, log)
+        out = sorted((rdir / "ades").glob(f"{cid:04d}_{tsub}*.psv"), key=lambda p: p.stat().st_mtime)
+        if not out:
+            print(f"!! {run} #{cid}: no positions reached S/N {a.min_snr}; left out", flush=True)
+            continue
+        draft |= "DRAFT" in out[-1].name
+        texts.append(out[-1].read_text())
+        nights.append(json.loads((rdir / "run.json").read_text()).get("night", ""))
+    if len(texts) < 2:
+        raise SystemExit("fewer than two nights with measurable positions: no combined draft")
+    dest = Path("/data/ades_drafts")
+    dest.mkdir(parents=True, exist_ok=True)
+    stem = f"{tsub}_{'+'.join(sorted(set(nights)))}" + ("_DRAFT_NOT_FOR_SUBMISSION" if draft else "")
+    psv = combine_psv(texts)
+    (dest / f"{stem}.psv").write_text(psv)
+    (dest / f"{stem}.members.json").write_text(json.dumps([f"{r}#{i}" for r, i in members]))
+    print(f"ADES draft -> {dest / stem}.psv ({len(nights)} nights). Nothing has been submitted.", flush=True)
+    if orbit.available():
+        o = orbit.fit([psv])
+        if o:
+            k = orbit.kind(o) + ("?" if (o.get("U") or 0) >= 9 else "")
+            (dest / f"{stem}.orbit.txt").write_text(o["text"] + f"\n-> {k}\n")
+            print(f"orbit (measured astrometry): a {o['a']} AU, e {o['e']}, i {o['i']} deg, H {o['H']}, "
+                  f"U {o['U']}, residual {o['residual']}\" -> {k}", flush=True)
+        else:
+            print("Find_Orb found no orbit from the measured positions", flush=True)
+
+
 def cmd_ades(a):
     """Nightly-stack astrometry for chosen candidates of a run -> ADES PSV (never submits)."""
     import re
@@ -958,6 +1009,14 @@ def main(argv=None):
     ex = sub.add_parser("export-site", help="read-only static copy of the results (for a public web server)")
     ex.add_argument("--out", default="/data/site")
     ex.set_defaults(func=lambda a: __import__("hunt.export", fromlist=["export"]).export(a.out))
+
+    al = sub.add_parser("ades-link", help="ADES draft + orbit for one linked object (all its nights; never submits)")
+    al.add_argument("members", nargs="+", help="run#id of each night")
+    al.add_argument("--trksub")
+    al.add_argument("--min-snr", type=float, default=5.0)
+    al.add_argument("--segments", type=int, default=3)
+    al.add_argument("--rms-floor", type=float, default=0.15)
+    al.set_defaults(func=cmd_ades_link)
 
     ob = sub.add_parser("orbit", help="orbit fit with Find_Orb for one object's ADES PSV file(s) (nights of one link)")
     ob.add_argument("files", nargs="+")

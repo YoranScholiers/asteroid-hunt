@@ -39,14 +39,8 @@ def fit(psv_texts, save=None, timeout=300):
     if not fo:
         raise RuntimeError("Find_Orb ('fo') not found: rebuild the image (docker compose build)")
     with tempfile.TemporaryDirectory() as d:
-        lines = []
-        for k, txt in enumerate(psv_texts):     # header of the first, data rows of all
-            txt = txt.splitlines()
-            if k == 0:
-                lines += txt
-            else:
-                hdr = next(i for i, ln in enumerate(txt) if "|" in ln and not ln.startswith(("#", "!")))
-                lines += txt[hdr + 1:]
+        from .cli import combine_psv
+        lines = combine_psv(psv_texts).splitlines()
         obs = Path(d) / "obs.psv"
         obs.write_text("\n".join(lines) + "\n")
         out = Path(d) / "out"

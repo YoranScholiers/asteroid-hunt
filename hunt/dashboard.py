@@ -11,6 +11,7 @@ subcommand; nothing goes through a shell.
 """
 import hmac
 import json
+import re
 import math
 import os
 import shutil
@@ -31,7 +32,7 @@ COVER_PNG = DATA / "coverage" / "coverage.png"
 PORT = int(os.environ.get("DASHBOARD_PORT", "8890"))
 TOKEN = os.environ.get("DASHBOARD_TOKEN") or os.environ.get("JUPYTER_TOKEN") or ""
 ALLOWED_CMDS = {"orbit", "run", "revet", "plan", "batch", "ades", "decam-pointings", "decam-run", "decam-plan",
-                "decam-batch", "link", "decam-recover", "mpc-check", "flags", "export-site"}
+                "decam-batch", "link", "decam-recover", "mpc-check", "flags", "export-site", "ades-link"}
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 IRSA_PROBE_URL = ("https://irsa.ipac.caltech.edu/ibe/search/ztf/products/sci?WHERE=field=626%20AND%20ccdid=2"
                   "%20AND%20qid=1%20AND%20obsjd%20BETWEEN%202459293.5%20AND%202459293.6&ct=csv&COLUMNS=obsjd")
@@ -198,7 +199,7 @@ def list_runs():
                         known_check_ok=info.get("known_check_ok"),
                         kind="calibration" if (s.get("inject") or s.get("scramble")) else "search",
                         total_s=(info.get("timing_s") or {}).get("total"), n_notes=len(notes),
-                        archived=(d / "ARCHIVED").exists(),
+                        archived=(d / "ARCHIVED").exists(), archive_reason=archive_reason(d),
                         revetable=(d / "search_results.npz").exists(),
                         flags=[dict(level=f.get("level"), code=f.get("code"), msg=f.get("msg")) for f in info.get("flags", [])]))
     return clean(out)
@@ -242,7 +243,7 @@ def run_detail(name):
                       recovery=recovery, links=links,
                       n_images=n_img, notes=_notes(d), ades=ades, has_index=(d / "index.html").exists(),
                       revetable=(d / "search_results.npz").exists(), archived=(d / "ARCHIVED").exists(),
-                      has_revet_log=(d / "revet_log.txt").exists()))
+                      archive_reason=archive_reason(d), has_revet_log=(d / "revet_log.txt").exists()))
 
 
 _notes_lock = threading.Lock()
@@ -264,17 +265,28 @@ def save_note(name, cid, label, text):
     return n
 
 
-def set_archived(name, archived):
+def archive_reason(d):
+    """Reason stored in a run's ARCHIVED marker ('archived <time> (<reason>)' or free text), None if not archived."""
+    f = d / "ARCHIVED"
+    if not f.exists():
+        return None
+    t = f.read_text(errors="replace").strip()
+    m = re.match(r"^archived \S+(?: \((.*)\))?$", t, re.S)
+    return (m.group(1) or "") if m else t
+
+
+def set_archived(name, archived, reason=""):
     """Archived runs stay on disk but leave the review queue and the default run lists."""
     d = safe_path(f"runs/{name}")
     if not d.is_dir():
         raise FileNotFoundError(name)
     f = d / "ARCHIVED"
+    reason = " ".join(str(reason or "").split())[:300]
     if archived:
-        f.write_text(f"archived {datetime.now().isoformat(timespec='seconds')}\n")
+        f.write_text(f"archived {datetime.now().isoformat(timespec='seconds')}" + (f" ({reason})" if reason else "") + "\n")
     elif f.exists():
         f.unlink()
-    return dict(name=name, archived=archived)
+    return dict(name=name, archived=archived, archive_reason=reason if archived else None)
 
 
 SUBMITTED = DATA / "submitted.json"     # candidates the user has reported to the MPC: {"run#id": "note"}
@@ -465,6 +477,28 @@ class Jobs:
 JOBQ = None
 
 
+def reports():
+    """ADES drafts (combined multi-night ones in ades_drafts/, single-night ones in runs/*/ades/), their orbits,
+    and the MPC status of what was submitted. Read-only."""
+    from . import submissions
+    subs = submissions.summary()
+    sent = {s["trksub"]: s for s in subs["submissions"]}
+    drafts = []
+    for p in sorted((DATA / "ades_drafts").glob("*.psv"), key=lambda p: -p.stat().st_mtime):
+        orbit = p.parent / f"{p.stem}.orbit.txt"
+        mem = p.parent / f"{p.stem}.members.json"
+        tsub = p.stem.split("_")[0]
+        drafts.append(dict(name=p.name, kind="multi-night", trksub=tsub, psv=p.read_text(), mtime=p.stat().st_mtime,
+                           orbit=orbit.read_text() if orbit.exists() else "",
+                           members=json.loads(mem.read_text()) if mem.exists() else [],
+                           submitted=tsub in sent))
+    for p in sorted(RUNS.glob("*/ades/*.psv"), key=lambda p: -p.stat().st_mtime):
+        tsub = p.stem.split("_")[1] if "_" in p.stem else p.stem
+        drafts.append(dict(name=f"{p.parent.parent.name}/{p.name}", kind="single night", trksub=tsub,
+                           psv=p.read_text(), mtime=p.stat().st_mtime, orbit="", members=[], submitted=tsub in sent))
+    return dict(drafts=drafts, **subs)
+
+
 # ------------------------------------------------------------------ HTTP
 class Handler(BaseHTTPRequestHandler):
     server_version = "asteroid-hunt-dashboard"
@@ -554,6 +588,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, clean(read_table(lf)[0]) if lf.exists() else [])
         if path == "/api/jobs":
             return self._send(200, list(reversed(JOBQ.all()))[:200])
+        if path == "/api/reports":
+            return self._send(200, reports())
         if path == "/api/plans":
             return self._send(200, list_plans())
         if path == "/api/log":
@@ -596,11 +632,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, JOBQ.submit(body.get("cmd"), body.get("args", []), body.get("label", "")))
             if path.startswith("/api/jobs/") and path.endswith("/cancel"):
                 return self._send(200, JOBQ.cancel(path.split("/")[3]))
+            if path == "/api/reports/submitted":
+                from . import submissions
+                members = []
+                mf = DATA / "ades_drafts" / f"{Path(body.get('draft', '')).stem}.members.json"
+                if body.get("draft") and mf.exists():
+                    members = json.loads(mf.read_text())
+                return self._send(200, submissions.add(body["trksub"], ack_text=body.get("text", ""), members=members,
+                                                       note=body.get("note", "")))
+            if path == "/api/reports/check":
+                from . import submissions      # the button can't hammer the MPC: at most once an hour
+                c, ch = submissions.check(force=time.time() - submissions._load(submissions.CACHE, {}).get(
+                    "checked", 0) > 3600)
+                return self._send(200, dict(changes=len(ch), checked=c.get("checked")))
             if path == "/api/irsa_probe":
                 return self._send(200, irsa_probe(force=True))
             if path.startswith("/api/run/") and path.endswith("/archive"):
                 name = urllib.parse.unquote(path[len("/api/run/"):-len("/archive")])
-                return self._send(200, set_archived(name, bool(body.get("archived", True))))
+                return self._send(200, set_archived(name, bool(body.get("archived", True)),
+                                                             body.get("reason", "")))
             if path.startswith("/api/run/") and path.endswith("/note"):
                 name = urllib.parse.unquote(path[len("/api/run/"):-len("/note")])
                 return self._send(200, save_note(name, int(body["id"]), body.get("label", ""), body.get("text", "")))

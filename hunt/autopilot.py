@@ -272,7 +272,8 @@ def notify_jobs(cfg, state, jobs, log=print):
         return
     seen = set(state.setdefault("manual_jobs_notified", []))
     for j in jobs:
-        if "[autopilot]" in (j.get("label") or "") or j["id"] in seen or j["status"] not in ("done", "failed"):
+        auto = "[autopilot]" in (j.get("label") or "") and j.get("cmd") not in ("ades-link", "decam-recover")
+        if auto or j["id"] in seen or j["status"] not in ("done", "failed"):
             continue
         if (j.get("ended") or 0) < since:
             continue
@@ -333,9 +334,27 @@ def _notify_tick(log):
     cfg = config()
     state = _load(STATE, {})
     for key, nn, mag, rate in _new_links(state):
+        queued = ""
+        try:     # measured astrometry (ADES draft, never submitted) + orbit, as a normal queued job
+            submit("ades-link", key.split("+"), f"ADES draft + orbit, object over {nn} nights")
+            queued = " An ADES draft + orbit job is queued (Reports page when done)."
+        except Exception as e:
+            log(f"could not queue ades-link: {e!r}")
         notify(cfg, "asteroid-hunt: object on several nights",
-               f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}. "
+               f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}.{queued} "
                "Check the dashboard / Links page.", log)
+    try:                                      # what the MPC did with our reports (one cached lookup per day)
+        from . import submissions
+        _, changes = submissions.check(log=log)
+        by = {}
+        for tsub, _obsid, old, new, desig in changes:
+            by.setdefault(tsub, set()).add((old, new, desig if desig and desig != "hidden" else ""))
+        for tsub, ch in by.items():
+            txt = "; ".join(f"{o or 'new'} -> {n}" + (f" (designation {d})" if d else "")
+                            for o, n, d in sorted(ch, key=str))
+            notify(cfg, f"asteroid-hunt: MPC status changed for {tsub}", txt + ". See the dashboard, Reports.", log)
+    except Exception as e:
+        log(f"MPC status lookup failed: {e!r}")
     try:
         jobs = _api("/jobs")
         notify_jobs(cfg, state, jobs, log)
