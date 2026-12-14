@@ -1,7 +1,7 @@
 # asteroid-hunt
 
 A GPU search for faint asteroids and trans-Neptunian objects (TNOs) in public archival survey images, mainly DECam
-(NOIRLab Astro Data Archive) and ZTF (IRSA).
+(NOIRLab Astro Data Archive), with CFHT MegaCam (CADC) and ZTF (IRSA) for validation.
 
 Objects too faint to see in any single image can still be found by **shift-and-stack**: add up dozens of exposures
 along every possible direction and speed of motion, so a moving object's light piles up while noise averages out.
@@ -14,8 +14,15 @@ The search is KBMOD-style and runs on one consumer GPU (RTX 3080).
 3. **Subtract** the static sky: each exposure minus the night's median, so only things that move or change remain.
 4. **Search** millions of straight-line tracks on the GPU, at asteroid speeds (6–60″/h) and TNO speeds (1–6″/h).
 5. **Vet** the candidates: PSF shape, consistent brightness, a split-half test, masks and duplicate tracks.
-6. **Identify** them against known objects (JPL, MPC, SkyBoT) and **link** candidates across nights.
-7. **Report:** draft ADES files for the Minor Planet Center. These are drafts only: a person checks and submits by hand.
+6. **Calibrate** the brightness against Pan-STARRS stars (the archive's zero points are not always right).
+7. **Identify** them against known objects (JPL, SkyBoT) and reports by other observers (MPC near-duplicate check).
+8. **Follow up** every unknown candidate on the other nights of the field, on whichever CCD it moved to, and in other
+   filters (colours), one small job at a time. A candidate seen again on another night is checked against the MPC
+   at that night's positions too.
+9. **Report:** draft ADES files for the Minor Planet Center. These are drafts only: a person checks and submits by hand.
+
+An autopilot picks fields, queues the work and sends phone notifications: quiet ones for routine results, loud ones
+only for an object seen on two nights that passed every identity check.
 
 ## Results so far
 
@@ -30,7 +37,11 @@ Validated on the DEEP survey field (DECam, 2022-08-23, 115 × 120 s exposures):
 
 Across 16 ordinary runs, 40 of the 41 known objects expected in the searched images and speed range were found.
 The one miss was at the night's detection limit. On ZTF, the pilot recovered Makemake blind, and the depth was
-~21.8 mag with no false detections.
+~21.8 mag with no false detections. On CFHT MegaCam, a known TNO (V 23.3) was found blind at the right speed.
+
+First reports: one main-belt asteroid seen on two nights (2019-08-31 and 09-01, about 200 m across) was submitted to
+the MPC by hand and awaits the review that archival DECam data needs. Several more two-night objects from the same
+field are unmatched so far; others turned out to be already reported by other observers, which the checks catch.
 
 ## Quick start
 
@@ -51,7 +62,10 @@ mpc-check <run>                                 # identify candidates against JP
 ades <run> --ids 4 7                            # draft ADES report for chosen candidates (never submits)
 orbit <draft.psv> [<draft2.psv>]                # orbit fit with Find_Orb on measured astrometry (built into the image)
 decam-recover <run> --filters r i --nights <night>  # look for candidates in other filters / on other nights
-autopilot status                                # what the unattended TNO search will do next
+followup-queue [--add <run>]                    # the follow-up list (every candidate, other nights + filters)
+photcal <run>                                   # check / fix the brightness zero point against Pan-STARRS
+colour-image <run> <id>                         # colour picture of a candidate seen in g, r and i
+autopilot status                                # what the unattended search will do next
 ```
 
 ## Being polite to the archives
@@ -70,11 +84,31 @@ Please ask the archive before running anything large.
 - [docs/autopilot.md](docs/autopilot.md): the unattended search
 - [docs/mpc.md](docs/mpc.md): ADES drafts and the rules before submitting to the MPC
 
-## Ideas for later
+## Roadmap
 
-- Precovery in other archives for linked objects.
+**Now**
+- Validate the follow-up queue on real data, then split it into download and compute jobs so the GPU works while
+  the (tape-backed) archive is slow.
+- A public status page: what is running, progress, queue length, archive health.
+
+**Next**
+- A track record: every submission, the MPC's verdict and how far our positions are from the MPC's orbits. The goal
+  is "N accepted, 0 false" before asking experienced observers to review the method.
+- Multi-night stacking for TNOs: correct each image for Earth's motion at a few trial distances, then search all
+  nights of a field together (inspired by heliostack, arXiv 2604.16731). Validated with known TNOs, injected fakes
+  and scrambled controls before use.
+- Cache-aware job kinds, and a list of local validation tasks that fill idle GPU time.
+- Health checks (heartbeats to an uptime monitor).
+
+**Later**
+- A more dynamic public site (data files + pages that render them), still without positions of unconfirmed objects.
+- Longer arcs: find two-night objects again weeks later via images covering the predicted path (CADC SSOIS).
 - Faster-motion searches (60–150″/h) and a streak search for near-Earth objects.
 - More CCDs per field once the archive agrees to more traffic.
+
+**Dream**
+- A central work server with volunteer clients, BOINC-style: the server downloads each campaign once, clients run
+  the searches, every work unit is run twice and contains hidden test objects, and results count only when they agree.
 
 ## How this was made
 
