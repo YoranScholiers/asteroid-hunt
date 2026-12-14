@@ -68,7 +68,10 @@ p{margin:0 0 14px}.mute{color:#777}.small{font-size:14px}.red{color:#c8102e}
 img.px{image-rendering:pixelated;display:block;background:#111}
 .find img.px{width:120px;height:120px}
 .checks{display:flex;gap:14px;flex-wrap:wrap;margin:4px 0 10px}.checks figure{margin:0;width:84px}
-.checks img.px{width:84px;height:84px}.checks figcaption{font-size:12px;color:#777;line-height:1.3;margin-top:4px}
+.checks img.px{width:84px;height:84px}.ok{color:#1a7f37}
+.pairs{display:flex;flex-wrap:wrap;gap:18px 34px}.pair{display:flex;gap:10px;align-items:flex-start}
+.pair>a{font-size:14px;width:44px;padding-top:4px;text-decoration:none}.pair figure{margin:0;width:96px}
+.pair img.px{width:96px;height:96px}.pair figcaption{font-size:12px;color:#777;line-height:1.3;margin-top:4px}.checks figcaption{font-size:12px;color:#777;line-height:1.3;margin-top:4px}
 .nums{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
 .nums div{font-size:14px;color:#777}.nums b{display:block;font-size:34px;font-weight:500;color:#111;letter-spacing:-.02em;
  font-variant-numeric:tabular-nums}
@@ -249,9 +252,17 @@ def _search_block(i, outdir):
               if s.get("vmin_arcsec_h") is not None else "")
     known = i.get("known_recovered") or []
     missed = i.get("known_missed") or []
+    dm = float((i.get("photcal") or {}).get("dm") or 0.0)      # PS1 correction of the pipeline zero point
+
+    def mag(v):
+        try:
+            return float(v) + dm
+        except (TypeError, ValueError):
+            return v
     dl = [("Looking for", _kind(i) + (f", {speeds}" if speeds else "")),
           ("Images", f"{i.get('epochs')} in filter {i.get('filter')}" if i.get("filter") else i.get("epochs")),
-          ("Depth", f"magnitude {_f(i.get('maglim_median'), 1)} in a single image"),
+          ("Depth", f"magnitude {_f(mag(i.get('maglim_median')), 1)} in a single image"
+                    + (" (corrected against catalogue stars)" if abs(dm) > 0.3 else "")),
           ("Known objects", f"{len(known)} found again" + (f", {len(missed)} expected but missed" if missed else "")),
           ("Leads", i.get("n_pass", 0))]
     warn = [f for f in i.get("flags") or [] if f["level"] == "warn"]
@@ -274,7 +285,7 @@ def _search_block(i, outdir):
             if name and name in seen:
                 continue
             seen.add(name)
-            rows.append([_e(name or "reported earlier"), _f(g(r, "mag"), 1), _f(g(r, "rate_arcsec_h"), 1),
+            rows.append([_e(name or "reported earlier"), _f(mag(g(r, "mag")), 1), _f(g(r, "rate_arcsec_h"), 1),
                          _f(g(r, "ra_mid"), 4), _f(g(r, "dec_mid"), 4), _f(g(r, "mjd_mid"), 4)])
         parts.append('<p class="small mute" style="margin-top:22px">Known objects found again</p>'
                      + _table(["Object", "Mag", "″/hour", "RA°", "Dec°", "MJD"], rows,
@@ -286,17 +297,31 @@ def _search_block(i, outdir):
         import re as _re
         from .sanity import WEAK_LH
         bad = {int(x) for x in _re.findall(r"#(\d+)", codes.get("impossible_motion", "").split(")")[0])}
-        th = []
+        fol = _followups(d)
+        th, pairs = [], []
         for r in sorted(leads, key=lambda r: -float(g(r, "lh") or 0)):
             cid = int(r["id"])
             png = d / "cands" / f"{cid:04d}.png"
-            cap = f"#{cid} · mag {_f(g(r, 'mag'), 1)}<br>{_f(g(r, 'rate_arcsec_h'), 1)}″/h · score {_f(g(r, 'lh'), 0)}"
+            cap = f"#{cid} · mag {_f(mag(g(r, 'mag')), 1)}<br>{_f(g(r, 'rate_arcsec_h'), 1)}″/h · score {_f(g(r, 'lh'), 0)}"
             if cid in bad:        # sanity flags: say plainly what the checks think of it
                 cap += "<br><span class=mute>impossible motion: artefact</span>"
             elif "weak_candidates" in codes and float(g(r, "lh") or 0) < WEAK_LH:
                 cap += "<br><span class=mute>weak: as likely noise as real</span>"
             elif cid in ident:
                 cap += f"<br><span class={'red' if ident[cid] == ID_NEW else 'mute'}>{_e(ident[cid])}</span>"
+            for fu in fol.get(cid, []):        # looked for on other nights (decam-recover / decam-followup)
+                w = FOLLOW_WORDS.get(fu["verdict"])
+                if not w:
+                    continue
+                where = f" (CCD {fu['ccd']})" if fu["ccd"] and fu["ccd"] != i.get("ccdnum") else ""
+                cap += (f"<br><span class={'ok' if fu['verdict'] == 'recovered' else 'mute'}>{w} "
+                        f"{_day(fu['night'])}{where}</span>")
+                if fu["same_as"]:
+                    cap += f"<br><span class=mute>{_e(fu['same_as'])}</span>"
+                    if "unknown there too" not in fu["same_as"]:      # identified on the other night
+                        cap = cap.replace(f"<span class=red>{ID_NEW}</span>", f"<span class=mute>{ID_NEW} that night</span>")
+                if fu["verdict"] in ("recovered", "inconclusive") and fu["png"] is not None:
+                    pairs.append((cid, fu))
             if png.exists():
                 full = outdir / "img" / f"{d.name}_{cid:04d}.png"
                 small = outdir / "img" / f"{d.name}_{cid:04d}_s.png"
@@ -309,10 +334,95 @@ def _search_block(i, outdir):
         parts.append('<p class="small mute" style="margin-top:22px">Leads: unconfirmed, positions withheld. Each image '
                      'is all exposures added up along the detected motion; click one to see every exposure.</p>'
                      f'<div class=thumbs>{"".join(th)}</div>')
+        if pairs:          # grouped: each lead's discovery image next to its image on the other night
+            rows = []
+            for cid, fu in sorted(pairs, key=lambda p: (p[1]["verdict"] != "recovered", p[0])):
+                a = outdir / "img" / f"{d.name}_{cid:04d}_s.png"
+                b = outdir / "img" / f"fu_{d.name}_{fu['png'].stem}.png"
+                if not a.exists() or not _recovery_stamp(fu["png"], b):
+                    continue
+                where = f" · CCD {fu['ccd']}" if fu["ccd"] else ""
+                rows.append(f'<div class=pair><a href="#{_e(d.name)}-{cid}"><b>#{cid}</b></a>'
+                            f'<figure><img class=px alt="" src="img/{a.name}"><figcaption>{_e(_day(i["night"]))} · '
+                            f'found</figcaption></figure><figure><img class=px alt="" src="img/{b.name}">'
+                            f'<figcaption>{_e(_day(fu["night"]))}{_e(where)} · {_e(FOLLOW_WORDS[fu["verdict"]])}'
+                            + (f'<br>{_e(fu["same_as"])}' if fu["same_as"] else "") +
+                            f'</figcaption></figure></div>')
+            if rows:
+                parts.append('<p class="small mute" style="margin-top:22px">Looked for on another night: where each '
+                             'lead should be, given its motion (it may have moved onto a neighbouring detector). Found '
+                             'again on a second night is the strongest sign that a lead is real.</p>'
+                             f'<div class=pairs>{"".join(rows)}</div>')
     return "".join(parts) + "</div>"
 
 
 ID_NEW = "unknown to JPL and MPC"
+FOLLOW_WORDS = {"recovered": "found again", "inconclusive": "maybe seen", "unclear": "not clear",
+                "not seen": "not found"}
+
+
+def _followups(d):
+    """Lead id -> [dict(night, ccd, verdict, png)] from the run's other-night looks: recovery.ecsv (same CCD) and
+    recovery_followup.ecsv (decam-followup: whichever CCD the lead moved to). Images: recovery/<id>_<night>[_f].png."""
+    out = {}
+    for name in ("recovery.ecsv", "recovery_followup.ecsv"):
+        f = d / name
+        if not f.exists():
+            continue
+        try:
+            t = Table.read(f)
+        except Exception:
+            continue
+        for r in t:
+            if "kind" in t.colnames and str(r["kind"]) != "lead":
+                continue
+            cid, night = int(r["id"]), str(r["night"])
+            filt = str(r["filter"]) if "filter" in t.colnames else ""
+            pngs = ([d / "recovery" / f"{cid:04d}_{night}_{filt}.png"] if filt else []) + \
+                [d / "recovery" / f"{cid:04d}_{night}.png"]
+            v = str(r["verdict"])
+            snr = float(r["snr"]) if "snr" in t.colnames and np.isfinite(r["snr"]) else 0.0
+            if v == "inconclusive" and snr < 5:      # a 3-4 sigma bump in a big box is usually nothing
+                v = "unclear"
+            fu = dict(night=night, filter=filt, verdict=v, snr=snr,
+                      ccd=int(r["ccd"]) if "ccd" in t.colnames else None,
+                      png=next((p for p in pngs if p.exists()), None), same_as="")
+            if v == "recovered" and "ra_rec" in t.colnames and np.isfinite(r["ra_rec"]):
+                fu["same_as"] = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]),
+                                         float(r["mjd_rec"]))
+            out.setdefault(cid, []).append(fu)
+    return out
+
+
+def _same_as(night, ccd, ra, dec, mjd, tol_arcsec=5.0):
+    """The other night's own search may have found the object too: '#N of <day>' plus its identity there."""
+    for d in sorted(RUNS.glob(f"decam_{night}_*_c{ccd:02d}*")) if ccd else []:
+        if (d / "ARCHIVED").exists() or "inj" in d.name or "scram" in d.name or not (d / "candidates.ecsv").exists():
+            continue
+        try:
+            c = Table.read(d / "candidates.ecsv")
+        except Exception:
+            continue
+        if not {"mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate"} <= set(c.colnames):
+            continue
+        dth = (mjd - np.asarray(c["mjd_mid"], float)) * 24
+        cd = np.asarray(c["dec_mid"], float) + np.asarray(c["dec_rate"], float) * dth / 3600
+        cr = np.asarray(c["ra_mid"], float) + np.asarray(c["ra_rate"], float) * dth / 3600 / np.cos(np.radians(cd))
+        sep = np.hypot((cr - ra) * np.cos(np.radians(dec)), cd - dec) * 3600
+        k = int(np.nanargmin(sep)) if len(sep) else -1
+        if k >= 0 and sep[k] < tol_arcsec:
+            st = str(c["status"][k])
+            ident = _identity(d).get(int(c["id"][k]), "")
+            who = ("already reported by others" if st == "REPORTED" else ident if ident and ident != ID_NEW
+                   else "unknown there too" if st in ("PASS", "UNCHECKED") else ident)
+            return f"= #{int(c['id'][k])} of {_day(night)}" + (f", {who}" if who else "")
+    return ""
+
+
+def _day(night):
+    from datetime import date
+    y, m, dd = map(int, night.split("-"))
+    return f"{dd} {date(y, m, dd).strftime('%b')}"
 
 
 def _identity(d):
