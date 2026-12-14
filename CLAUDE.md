@@ -112,6 +112,15 @@ to operate the project and the rules that are not in the README. Private/infra n
   FP 1/7, unknown leads 24/77 possible. Since 2026-12-14 a warning flag (`impossible_motion`, hunt/motion.py), not a cut. JPL fallback for SkyBoT (vet.known_from_jpl, returns
   a QTable) fixed the 2025-10 runs: their 23 "leads" were mostly tracks of 10 known asteroids.
 
+- Automatic follow-up (2026-12-14, `hunt/followup.py`, `decam-autofollow`): the autopilot queues it for finished
+  searches with unknown, unflagged leads (step 3b, before new fields, max `followups_per_day`=6 runs/day, newest
+  first; run.json `followup_auto` marks done/error). Stage A: other nights +-3 d, discovery filter, cross-CCD, <= 4
+  CCD groups x 20 exposures; slow leads: plain recover on the same CCD. Stage B (found again + unknown): +-7 d, all
+  broad-band filters incl. the discovery night, colour picture (g, r, i), MPC CND at the other-night positions
+  (`mpc_dup_other`); ntfy for each "2 nights · new?". The site reads recovery.ecsv + recovery_followup.ecsv: one-line
+  lead status, side-by-side pairs, a static page per followed-up lead (site/objects/). A follow-up peak that
+  coincides (< 5") with the other night's own detection counts as found again (#118 = ah9j2ke5 case).
+  Validated by hand on 2019-08-31 -> 09-01: controls 2/2, #19 position 0.4-0.7" from another observer's report.
 - Photometry (2026-12-14, `hunt/photcal.py`): the DECam CP zero point (MAGZERO) is NOT always right: on 2019-08-31/09-01
   g it read 1.30-1.42 mag too bright vs PS1 DR1 stars (confirmed by known asteroids vs JPL V: -0.75 instead of ~+0.35);
   other nights agree with JPL. Every `decam-run` now ends with a PS1 check (run.json `photcal`, flag `zero_point_off`
