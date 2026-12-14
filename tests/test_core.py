@@ -222,6 +222,24 @@ class TestRecoverFilters(unittest.TestCase):
         self.assertEqual(R._spread(ex[:5], 30), ex[:5])
         self.assertEqual(R._spread(ex, None), ex)
 
+    def test_box_stack_survives_one_masked_epoch(self):
+        """A masked pixel in one epoch must not wipe out the position (it did, losing bright asteroids)."""
+        from hunt import recover as R
+        rng = np.random.default_rng(0)
+        E, H, W, half = 10, 40, 40, 3
+        psis, phis = [], []
+        for k in range(E):
+            psi, phi = rng.normal(0, 1, (H, W)), np.ones((H, W))
+            psi[20, 20] += 10.0                       # S/N 10 per epoch at the predicted spot
+            if k == 4:
+                psi[20, 20], phi[20, 20] = 0.0, 0.0   # masked star in one epoch
+            psis.append(psi)
+            phis.append(phi)
+        snr, flux, F, n, _ = R._box_stack(psis, phis, np.full((E, 2), 20.0), half)
+        self.assertTrue(np.isfinite(snr[half, half]))
+        self.assertGreater(snr[half, half], 20)
+        self.assertAlmostEqual(flux[half, half], 10.0, delta=1.5)
+
 
 FO_SAMPLE = """Orbital elements:  ah9j2ke5
    Perihelion 2020 Jan 30.02864 +/- 225 TT =  0:41:14 (JD 2458878.52864)

@@ -66,7 +66,8 @@ def _box_stack(psis, phis, xy, half):
     in a (2 half + 1)^2 box. Returns (snr, flux, phi_sum, n_epochs) maps; NaN where poorly covered.
     snr is robust: the weakest of the leave-one-epoch-out stacks (with >= 3 epochs), or of the single
     epochs (with 2), so one exposure with an artefact (satellite trail, residual) cannot make a detection.
-    It is scaled to full-stack units (x sqrt(n/(n-1)) resp. x sqrt(2)) so it compares with snr_exp."""
+    It is scaled to full-stack units (x sqrt(n/(n-1)) resp. x sqrt(2)) so it compares with snr_exp.
+    Epochs masked at a position are left out there; the position needs MIN_COVER of the epochs."""
     n = 2 * half + 1
     H, W = psis[0].shape
     Ps, Fs = [], []
@@ -81,22 +82,28 @@ def _box_stack(psis, phis, xy, half):
         nan = np.full((n, n), np.nan)
         return nan, nan, np.zeros((n, n)), 0, nan
     Ps, Fs = np.array(Ps), np.array(Fs)
-    P, F = Ps.sum(0), Fs.sum(0)
     E = len(Ps)
+    # an epoch whose pixel is masked (a star, a bad column) is left out at that position, not the whole position:
+    # over a long track some epoch almost always crosses a masked star (requiring all epochs lost bright asteroids)
+    pos = Fs[Fs > 0]
+    cov = Fs > 0.25 * np.median(pos) if pos.size else Fs > 0
+    Ps, Fs = np.where(cov, Ps, 0.0), np.where(cov, Fs, 0.0)
+    P, F = Ps.sum(0), Fs.sum(0)
+    m = cov.sum(0)                                                     # covering epochs per position
     with np.errstate(invalid="ignore", divide="ignore"):
         if E >= 3:
-            loo = (P[None] - Ps) / np.sqrt(F[None] - Fs)                 # (E, n, n)
-            snr = np.nanmin(loo, 0) * np.sqrt(E / (E - 1))
+            loo = np.where(cov, (P[None] - Ps) / np.sqrt(F[None] - Fs), np.inf)   # (E, n, n)
+            snr = np.min(loo, 0) * np.sqrt(m / np.maximum(m - 1, 1))
+            snr = np.where(m >= 3, snr, np.nan)
         elif E == 2:
-            snr = np.nanmin(Ps / np.sqrt(Fs), 0) * np.sqrt(2)
+            snr = np.where(cov.all(0), np.min(Ps / np.sqrt(Fs), 0) * np.sqrt(2), np.nan)
         else:
             snr = P / np.sqrt(F)
         flux = P / F
         plain = P / np.sqrt(F)
-    # positions with little coverage (masked in most epochs) give meaningless ratios: drop them
     good = F >= 0.5 * np.median(F[F > 0]) if (F > 0).any() else F > 0
-    if E >= 2:   # every epoch must cover the position for the robust statistic
-        good &= (Fs > 0.25 * np.median(Fs[Fs > 0])).all(0)
+    if E >= 3:
+        good &= m >= max(3, int(np.ceil(MIN_COVER * E)))
     snr = np.where(good, snr, np.nan)
     flux = np.where(good, flux, np.nan)
     plain = np.where(good, plain, np.nan)
@@ -129,12 +136,13 @@ def _groups(night0, filt0, nights, filters):
     return out
 
 
+MIN_COVER = 0.7               # a position must be covered (unmasked) in this fraction of the epochs
 MIN_SELF_TEMPLATE = 5          # exposures needed for a same-filter, same-night median template
 MIN_MOVE_FWHM = 4.0            # the object must move this many FWHM over those exposures
 
 
 def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_control=200, log=print, seed=1,
-            filters=None, max_exp=None):
+            filters=None, max_exp=None, self_test=False):
     run = Path(run if str(run).startswith("/") else RUNS / run)
     info = json.loads((run / "run.json").read_text())
     if info.get("survey") != "decam":
@@ -154,6 +162,8 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
         return None
     nights = nights if nights is not None else _nights_around(info["night"], days)
     groups = _groups(info["night"], filt, nights, filters)
+    if self_test:      # check of the same-night method: the discovery filter itself, with its own template
+        groups = [(info["night"], filt)]
     log(f"== recovery for {run.name}: {len(cands)} candidates, CCD {ccdnum}, looking at "
         + ", ".join(f"{n} {f}" for n, f in groups))
 
@@ -166,7 +176,7 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
         if not ex:
             log(f"{night}: no {f} exposures of this field")
             continue
-        own = f != filt                  # other filter: template from this filter's own exposures
+        own = f != filt or self_test     # other filter: template from this filter's own exposures
         if own and len(ex) < MIN_SELF_TEMPLATE:
             log(f"{night} {f}: only {len(ex)} exposures, too few for a same-night template")
             continue
@@ -303,7 +313,8 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
     if rows:
         (run / "recovery").mkdir(exist_ok=True)
         # other-filter results go to their own file, so the night-to-night table keeps its meaning
-        name = "recovery_filters.ecsv" if filters and not any(r["filter"] == filt for r in rows) else "recovery.ecsv"
+        name = ("recovery_selftest.ecsv" if self_test else
+                "recovery_filters.ecsv" if filters and not any(r["filter"] == filt for r in rows) else "recovery.ecsv")
         t.write(run / name, overwrite=True)
         t.pprint(max_lines=80, max_width=200)
     log(f"recovery done; archive usage {D.usage()}")
