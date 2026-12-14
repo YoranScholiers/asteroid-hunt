@@ -299,33 +299,43 @@ def _search_block(i, outdir):
         bad = {int(x) for x in _re.findall(r"#(\d+)", codes.get("impossible_motion", "").split(")")[0])}
         fol = _followups(d)
         th, pairs = [], []
-        for r in sorted(leads, key=lambda r: -float(g(r, "lh") or 0)):
+        def status(cid, lh):
+            """(rank, text, css class): the one thing that matters most about a lead."""
+            fl = fol.get(cid, [])
+            rec = [fu for fu in fl if fu["verdict"] == "recovered"]
+            idt = ident.get(cid, "")
+            if cid in bad:
+                return 5, "artefact (impossible motion)", "mute"
+            if rec:
+                sa = rec[0]["same_as"]
+                who = sa.split(", ", 1)[1] if sa.startswith("= #") and ", " in sa else (sa.split(" (")[0] if sa else "")
+                if who and who != "unknown there too":
+                    return 1, f"2 nights · {_short_id(who)}", "mute"
+                if idt and idt != ID_NEW:
+                    return 1, f"2 nights · {_short_id(idt)}", "mute"
+                return 0, "2 nights · new?", "red"
+            if idt and idt != ID_NEW:
+                return 2, _short_id(idt), "mute"
+            if "weak_candidates" in codes and lh < WEAK_LH:
+                return 4, "weak: likely noise", "mute"
+            for v in ("inconclusive", "unclear", "not seen"):
+                fu = next((fu for fu in fl if fu["verdict"] == v), None)
+                if fu:
+                    return 3, f"{FOLLOW_WORDS[v]} {_day(fu['night'])}", "mute"
+            return 3, "not in JPL/MPC" if idt == ID_NEW else (idt or "not checked"), "mute"
+
+        lh_of = lambda r: float(g(r, "lh") or 0)
+        for r in sorted(leads, key=lambda r: (status(int(r["id"]), lh_of(r))[0], -lh_of(r))):
             cid = int(r["id"])
             png = d / "cands" / f"{cid:04d}.png"
-            cap = f"#{cid} · mag {_f(mag(g(r, 'mag')), 1)}<br>{_f(g(r, 'rate_arcsec_h'), 1)}″/h · score {_f(g(r, 'lh'), 0)}"
-            if cid in bad:        # sanity flags: say plainly what the checks think of it
-                cap += "<br><span class=mute>impossible motion: artefact</span>"
-            elif "weak_candidates" in codes and float(g(r, "lh") or 0) < WEAK_LH:
-                cap += "<br><span class=mute>weak: as likely noise as real</span>"
-            elif cid in ident:
-                cap += f"<br><span class={'red' if ident[cid] == ID_NEW else 'mute'}>{_e(ident[cid])}</span>"
-            for fu in fol.get(cid, []):        # looked for on other nights (decam-recover / decam-followup)
-                w = FOLLOW_WORDS.get(fu["verdict"])
-                if not w:
-                    continue
-                where = f" (CCD {fu['ccd']})" if fu["ccd"] and fu["ccd"] != i.get("ccdnum") else ""
-                cap += (f"<br><span class={'ok' if fu['verdict'] == 'recovered' else 'mute'}>{w} "
-                        f"{_day(fu['night'])}{where}</span>")
-                if fu["same_as"]:
-                    cap += f"<br><span class=mute>{_e(fu['same_as'])}</span>"
-                    if "unknown there too" not in fu["same_as"]:      # identified on the other night
-                        cap = cap.replace(f"<span class=red>{ID_NEW}</span>", f"<span class=mute>{ID_NEW} that night</span>")
+            _, txt, cls = status(cid, lh_of(r))
+            cap = (f"#{cid} · mag {_f(mag(g(r, 'mag')), 1)}<br>{_f(g(r, 'rate_arcsec_h'), 1)}″/h · score "
+                   f"{_f(g(r, 'lh'), 0)}<br><span class={cls}>{_e(txt)}</span>")
+            for fu in fol.get(cid, []):
                 if fu["verdict"] in ("recovered", "inconclusive") and fu["png"] is not None:
                     pairs.append((cid, fu))
             page = (_object_page(i, r, cid, fol.get(cid, []), outdir, mag)
                     if (fol.get(cid) or OBJ_BACK.get((d.name, cid))) and png.exists() else None)
-            if page:
-                cap += '<br><span class=ok>every sighting →</span>'
             if png.exists():
                 full = outdir / "img" / f"{d.name}_{cid:04d}.png"
                 small = outdir / "img" / f"{d.name}_{cid:04d}_s.png"
@@ -337,7 +347,8 @@ def _search_block(i, outdir):
             else:
                 th.append(f'<a id="{_e(d.name)}-{cid}">{cap}</a>')
         parts.append('<p class="small mute" style="margin-top:22px">Leads: unconfirmed, positions withheld. Each image '
-                     'is all exposures added up along the detected motion; click one to see every exposure.</p>'
+                     'is all exposures added up along the detected motion; click one for details (and every sighting, if it '
+                     'was looked for on other nights). Red: seen on two nights and in no catalogue.</p>'
                      f'<div class=thumbs>{"".join(th)}</div>')
         if pairs:          # grouped: each lead's discovery image next to its image on the other night
             rows = []
@@ -394,8 +405,11 @@ def _followups(d):
                       png=next((p for p in pngs if p.exists()), None), same_as="", other=None)
             if v in ("recovered", "inconclusive") and "ra_rec" in t.colnames and np.isfinite(r["ra_rec"]):
                 hit = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]))
+                dup = str(r["mpc_dup_other"]) if "mpc_dup_other" in t.colnames else "?"
+                if not hit and dup not in ("", "?", "--"):      # MPC duplicate check at the other-night position
+                    hit = (f"already reported by others ({dup.split(',')[0]})", None, None)
                 if hit:
-                    fu["same_as"], fu["other"] = hit[0], (hit[1], hit[2])
+                    fu["same_as"], fu["other"] = hit[0], ((hit[1], hit[2]) if hit[1] else None)
                     # the other night's own blind search detected something at the very spot the follow-up
                     # points to: two independent methods agree, so it counts as found again
                     fu["verdict"] = "recovered"
@@ -403,29 +417,17 @@ def _followups(d):
     return out
 
 
-def _same_as(night, ccd, ra, dec, mjd, tol_arcsec=5.0):
-    """The other night's own search may have found the object too: '#N of <day>' plus its identity there."""
-    for d in sorted(RUNS.glob(f"decam_{night}_*_c{ccd:02d}*")) if ccd else []:
-        if (d / "ARCHIVED").exists() or "inj" in d.name or "scram" in d.name or not (d / "candidates.ecsv").exists():
-            continue
-        try:
-            c = Table.read(d / "candidates.ecsv")
-        except Exception:
-            continue
-        if not {"mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate"} <= set(c.colnames):
-            continue
-        dth = (mjd - np.asarray(c["mjd_mid"], float)) * 24
-        cd = np.asarray(c["dec_mid"], float) + np.asarray(c["dec_rate"], float) * dth / 3600
-        cr = np.asarray(c["ra_mid"], float) + np.asarray(c["ra_rate"], float) * dth / 3600 / np.cos(np.radians(cd))
-        sep = np.hypot((cr - ra) * np.cos(np.radians(dec)), cd - dec) * 3600
-        k = int(np.nanargmin(sep)) if len(sep) else -1
-        if k >= 0 and sep[k] < tol_arcsec:
-            st = str(c["status"][k])
-            ident = _identity(d).get(int(c["id"][k]), "")
-            who = ("already reported by others" if st == "REPORTED" else ident if ident and ident != ID_NEW
-                   else "unknown there too" if st in ("PASS", "UNCHECKED") else ident)
-            return (f"= #{int(c['id'][k])} of {_day(night)}" + (f", {who}" if who else ""), d.name, int(c["id"][k]))
-    return None
+def _same_as(night, ccd, ra, dec, mjd):
+    """The other night's own search may have found the object too: ('= #N of <day>, <identity>', run, N) or None."""
+    from .followup import other_night_match
+    m = other_night_match(night, ccd, ra, dec, mjd)
+    if not m:
+        return None
+    run, oid, st = m
+    ident = _identity(RUNS / run).get(oid, "")
+    who = ("already reported by others" if st == "REPORTED" else ident if ident and ident != ID_NEW
+           else "unknown there too" if st in ("PASS", "UNCHECKED") else ident)
+    return f"= #{oid} of {_day(night)}" + (f", {who}" if who else ""), run, oid
 
 
 OBJ_BACK = {}      # (run, id) found on another night -> [(run, id, night)] of the leads that led there
@@ -465,6 +467,18 @@ def _object_page(i, r, cid, fol, outdir, mag):
                     f'{_e(FOLLOW_WORDS.get(fu["verdict"], fu["verdict"]))}{_e(snr)}'
                     f'{" · detector " + str(fu["ccd"]) if fu.get("ccd") else ""} · filter {_e(fu["filter"])}'
                     f'{other}</figcaption></figure></div>')
+    for cp in sorted((d / "recovery").glob(f"colour_{cid:04d}_*_rgb.png")):
+        night = cp.stem.split("_")[2]
+        dst = outdir / "img" / f"{d.name}_{cp.name}"
+        if not dst.exists() or dst.stat().st_mtime < cp.stat().st_mtime:
+            shutil.copy2(cp, dst)
+        full = cp.with_name(cp.name.replace("_rgb.png", ".png"))
+        fdst = outdir / "img" / f"{d.name}_{full.name}"
+        if full.exists() and (not fdst.exists() or fdst.stat().st_mtime < full.stat().st_mtime):
+            shutil.copy2(full, fdst)
+        rows.append(f'<div class=pair><b>{_e(_day(night))}</b><figure><a href="../nights/img/{fdst.name}">'
+                    f'<img class=px alt="" src="../nights/img/{dst.name}"></a><figcaption>colour (i, r, g = red, '
+                    f'green, blue; the Sun\'s colour = white)</figcaption></figure></div>')
     for brun, bid, bnight in OBJ_BACK.get((d.name, cid), []):
         rows.insert(0, f'<div class=pair><b>{_e(_day(bnight))}</b><figure><a href="{_obj_name(brun, bid)}">'
                        f'<img class=px alt="" src="../nights/img/{brun}_{bid:04d}_s.png"></a><figcaption>'
@@ -485,6 +499,12 @@ def _object_page(i, r, cid, fol, outdir, mag):
             + f'<div class=pairs style="flex-direction:column">{"".join(rows)}</div>')
     (objdir / _obj_name(d.name, cid)).write_text(_page(f"Lead #{cid}, {_date(i['night'])}", body, depth=1))
     return _obj_name(d.name, cid)
+
+
+def _short_id(t):
+    """Identity text for a three-line caption."""
+    return {"reported by us to the MPC": "reported by us", "already reported by others": "reported by others",
+            "seen before by others": "reported by others"}.get(t, t)
 
 
 def _day(night):
