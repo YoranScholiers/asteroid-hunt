@@ -96,7 +96,7 @@ to operate the project and the rules that are not in the README. Private/infra n
 - Ordinary-night validation (2026-12-14, docs/decam.md "Ordinary nights"): 50% depth = maglim_median +1.12
   (asteroid) / +1.15 (TNO) mag over 10 nights each; astrometry vs Horizons median 0.10", p90 0.23" (107 positions,
   38 objects; high-S/N formal errors too small -> keep --rms-floor 0.15); TNO direction test: known 21/21, scrambled
-  FP 1/7, unknown leads 24/77 possible (not a pipeline cut yet). JPL fallback for SkyBoT (vet.known_from_jpl, returns
+  FP 1/7, unknown leads 24/77 possible. Since 2026-12-14 a warning flag (`impossible_motion`, hunt/motion.py), not a cut. JPL fallback for SkyBoT (vet.known_from_jpl, returns
   a QTable) fixed the 2025-10 runs: their 23 "leads" were mostly tracks of 10 known asteroids.
 
 - DEEP comparison (2026-12-13): the 2022-08-23 field is DEEP's own (2019A-0337), a 2022 follow-up pointing (not in
