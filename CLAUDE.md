@@ -33,6 +33,8 @@ to operate the project and the rules that are not in the README. Private/infra n
   run ~6 GB. Never load two stacks at once: scripts that call `decam.load_sequence` (validation scripts, ades) must
   wait until the job queue is idle, not run beside a job. Check `free -g` before starting heavy work.
 - GPU lock: fcntl flock on `/data/.gpu.lock` (JSON holder info). Searches, revets and recover take it.
+- Orbit fit: `python -m hunt orbit <ades.psv> [...]` runs Find_Orb (built into the image, offline, DE440). Manual step
+  for linked objects; it is not part of the automatic pipeline.
 - `revet <run>` re-applies the cuts from `search_results.npz` (no search, no download). Use it after changing
   vetting code. Re-run injection/scramble runs too, to check that the change doesn't hurt completeness or false positives.
 
