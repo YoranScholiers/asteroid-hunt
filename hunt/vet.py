@@ -408,9 +408,12 @@ def write_outputs(outdir, stack, cands, meta_info, log=print, max_plots=60):
                                                                    overwrite=True)
     tab = Table(rows=rows) if rows else Table()
     tab.write(outdir / "candidates.ecsv", overwrite=True)
-    # plots for passing / known candidates first
-    order = sorted(range(len(cands)), key=lambda i: (not cands[i]["pass"] and not cands[i].get("known"), -cands[i]["lh"]))
-    for i in order[:max_plots]:
+    # plots: every passing (unknown) candidate - the public site shows each lead's image -, then known ones
+    # (bright known asteroids also leave many partial duplicate tracks), then the rest, up to max_plots
+    order = sorted(range(len(cands)), key=lambda i: (0 if cands[i]["pass"] and not cands[i].get("known")
+                                                     else 1 if cands[i].get("known") else 2, -cands[i]["lh"]))
+    n_lead = sum(1 for c in cands if c["pass"] and not c.get("known"))
+    for i in order[:max(max_plots, min(n_lead, 150))]:   # cap: injection runs have hundreds of fakes
         c = cands[i]
         if "_st" not in c:      # stamps are only kept for top-ranked/passing tracks; recompute
             _, c["_st"], c["_mean"], c["_med"] = metrics(stack, c)
