@@ -322,13 +322,18 @@ def _search_block(i, outdir):
                         cap = cap.replace(f"<span class=red>{ID_NEW}</span>", f"<span class=mute>{ID_NEW} that night</span>")
                 if fu["verdict"] in ("recovered", "inconclusive") and fu["png"] is not None:
                     pairs.append((cid, fu))
+            page = (_object_page(i, r, cid, fol.get(cid, []), outdir, mag)
+                    if (fol.get(cid) or OBJ_BACK.get((d.name, cid))) and png.exists() else None)
+            if page:
+                cap += '<br><span class=ok>every sighting →</span>'
             if png.exists():
                 full = outdir / "img" / f"{d.name}_{cid:04d}.png"
                 small = outdir / "img" / f"{d.name}_{cid:04d}_s.png"
                 if not full.exists() or full.stat().st_mtime < png.stat().st_mtime:
                     shutil.copy2(png, full)
                 img = f'<img class=px loading=lazy alt="" src="img/{small.name}">' if _stamp(png, small) else ""
-                th.append(f'<a id="{_e(d.name)}-{cid}" href="img/{full.name}">{img}{cap}</a>')
+                href = f"../objects/{page}" if page else f"img/{full.name}"
+                th.append(f'<a id="{_e(d.name)}-{cid}" href="{_e(href)}">{img}{cap}</a>')
             else:
                 th.append(f'<a id="{_e(d.name)}-{cid}">{cap}</a>')
         parts.append('<p class="small mute" style="margin-top:22px">Leads: unconfirmed, positions withheld. Each image '
@@ -386,10 +391,11 @@ def _followups(d):
                 v = "unclear"
             fu = dict(night=night, filter=filt, verdict=v, snr=snr,
                       ccd=int(r["ccd"]) if "ccd" in t.colnames else None,
-                      png=next((p for p in pngs if p.exists()), None), same_as="")
+                      png=next((p for p in pngs if p.exists()), None), same_as="", other=None)
             if v == "recovered" and "ra_rec" in t.colnames and np.isfinite(r["ra_rec"]):
-                fu["same_as"] = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]),
-                                         float(r["mjd_rec"]))
+                hit = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]))
+                if hit:
+                    fu["same_as"], fu["other"] = hit[0], (hit[1], hit[2])
             out.setdefault(cid, []).append(fu)
     return out
 
@@ -415,8 +421,67 @@ def _same_as(night, ccd, ra, dec, mjd, tol_arcsec=5.0):
             ident = _identity(d).get(int(c["id"][k]), "")
             who = ("already reported by others" if st == "REPORTED" else ident if ident and ident != ID_NEW
                    else "unknown there too" if st in ("PASS", "UNCHECKED") else ident)
-            return f"= #{int(c['id'][k])} of {_day(night)}" + (f", {who}" if who else "")
-    return ""
+            return (f"= #{int(c['id'][k])} of {_day(night)}" + (f", {who}" if who else ""), d.name, int(c["id"][k]))
+    return None
+
+
+OBJ_BACK = {}      # (run, id) found on another night -> [(run, id, night)] of the leads that led there
+
+
+def _obj_name(run, cid):
+    return f"{run}-{cid}.html"
+
+
+def _object_page(i, r, cid, fol, outdir, mag):
+    """Static page with every sighting of one lead (no positions): discovery, other-night looks, same object
+    found by the other night's own search, and leads from other nights that led here."""
+    d = i["_dir"]
+    g = lambda k: r[k] if k in r.colnames else None
+    objdir = outdir.parent / "objects"
+    objdir.mkdir(exist_ok=True)
+    full = f"{d.name}_{cid:04d}.png"
+    rows = [f'<div class=pair><b>{_e(_day(i["night"]))}</b><figure><a href="../nights/img/{full}">'
+            f'<img class=px alt="" src="../nights/img/{d.name}_{cid:04d}_s.png"></a><figcaption>found by the search '
+            f'(detector {_e(i.get("ccdnum"))}, filter {_e(i.get("filter"))})<br>{len(i.get("_exp") or []) or i.get("epochs")} '
+            f'images added up</figcaption></figure></div>']
+    for fu in fol:
+        img = ""
+        if fu["png"] is not None:
+            small = outdir / "img" / f"fu_{d.name}_{fu['png'].stem}.png"
+            big = outdir / "img" / f"fu_full_{d.name}_{fu['png'].name}"
+            if not big.exists() or big.stat().st_mtime < fu["png"].stat().st_mtime:
+                shutil.copy2(fu["png"], big)
+            if _recovery_stamp(fu["png"], small):
+                img = f'<a href="../nights/img/{big.name}"><img class=px alt="" src="../nights/img/{small.name}"></a>'
+        other = ""
+        if fu.get("other"):
+            orun, oid = fu["other"]
+            other = (f'<br><a href="../nights/{_e(fu["night"])}.html#{_e(orun)}-{oid}">{_e(fu["same_as"])}</a>')
+        snr = f", S/N {fu['snr']:.1f}" if fu.get("snr") else ""
+        rows.append(f'<div class=pair><b>{_e(_day(fu["night"]))}</b><figure>{img}<figcaption>'
+                    f'{_e(FOLLOW_WORDS.get(fu["verdict"], fu["verdict"]))}{_e(snr)}'
+                    f'{" · detector " + str(fu["ccd"]) if fu.get("ccd") else ""} · filter {_e(fu["filter"])}'
+                    f'{other}</figcaption></figure></div>')
+    for brun, bid, bnight in OBJ_BACK.get((d.name, cid), []):
+        rows.insert(0, f'<div class=pair><b>{_e(_day(bnight))}</b><figure><a href="{_obj_name(brun, bid)}">'
+                       f'<img class=px alt="" src="../nights/img/{brun}_{bid:04d}_s.png"></a><figcaption>'
+                       f'seen before: lead #{bid} of {_e(_day(bnight))}, found here again by its follow-up'
+                       f'</figcaption></figure></div>')
+    ident = _identity(d).get(cid, "")
+    later = [f"{fu['same_as']}" for fu in fol if fu.get("same_as") and "unknown there too" not in fu["same_as"]]
+    if ident and later:
+        ident = f"{ident} on {_day(i['night'])}; " + "; ".join(later)
+    dl = [("Brightness", f"magnitude {_f(mag(g('mag')), 1)}"), ("Speed", f"{_f(g('rate_arcsec_h'), 1)}″ per hour"),
+          ("Score", _f(g("lh"), 0)), ("Identity check", ident or "not checked")]
+    body = (f"<h1>Lead #{cid}</h1><p class=mute><a href=\"../nights/{_e(i['night'])}.html#{_e(d.name)}-{cid}\">"
+            f"{_e(_date(i['night']))}</a> · {_e(_kind(i))} search · position withheld until confirmed</p>"
+            + "<dl>" + "".join(f"<dt>{_e(a)}</dt><dd>{_e(b)}</dd>" for a, b in dl) + "</dl>"
+            + '<h2>Every sighting</h2><p class="small mute">Each image is many exposures added up along the motion. '
+              'Other nights: the place where the lead should be, given its motion, searched the same way (click for '
+              'the details: left the stacked image, right how strongly each nearby position responds).</p>'
+            + f'<div class=pairs style="flex-direction:column">{"".join(rows)}</div>')
+    (objdir / _obj_name(d.name, cid)).write_text(_page(f"Lead #{cid}, {_date(i['night'])}", body, depth=1))
+    return _obj_name(d.name, cid)
 
 
 def _day(night):
@@ -742,6 +807,14 @@ def export(out="/data/site", log=print):
     for i in real:
         by.setdefault(_night(i), []).append(i)
     (out / "nights").mkdir(exist_ok=True)
+    OBJ_BACK.clear()            # leads found again by another night's own search: link back from there
+    for i in real:
+        for cid, fl in _followups(i["_dir"]).items():
+            for fu in fl:
+                if fu.get("other"):
+                    OBJ_BACK.setdefault(fu["other"], []).append((i["_dir"].name, cid, str(i.get("night"))))
+    if (out / "objects").exists():
+        shutil.rmtree(out / "objects")          # rebuilt below from the current results
     nrows, written = [], set()
     for n in sorted(by, reverse=True):
         rs = sorted(by[n], key=lambda i: (str(i.get("ccdnum") or i.get("field")), _kind(i)))
@@ -780,7 +853,7 @@ def export(out="/data/site", log=print):
     (out / "testing.html").write_text(_page("Testing", _testing(calib, real), on="testing"))
 
     # remove what earlier exports (incl. the old layout) wrote but this one did not; only inside our marked folder
-    keep = {"style.css", MARKER, "index.html", "method.html", "testing.html", "img", "nights"}
+    keep = {"style.css", MARKER, "index.html", "method.html", "testing.html", "img", "nights", "objects"}
     for p in list(out.iterdir()):
         if p.name not in keep:
             shutil.rmtree(p) if p.is_dir() else p.unlink()
