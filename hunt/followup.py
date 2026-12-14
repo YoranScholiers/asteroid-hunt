@@ -286,6 +286,8 @@ def mpc_other_night(run, t, log=print):
     c = Table.read(RUNS / run / "candidates.ecsv")
     if "mpc_dup_other" not in t.colnames:
         t["mpc_dup_other"] = np.array([NOT_CHECKED] * len(t), dtype="U60")
+    elif t["mpc_dup_other"].dtype != np.dtype("U60"):       # read back from ECSV as narrow as its longest value
+        t["mpc_dup_other"] = t["mpc_dup_other"].astype("U60")
     rates = lead_rates(run)
     rows = [k for k, r in enumerate(t) if r["kind"] == "lead" and np.isfinite(r["ra_rec"])
             and dup_of(r) == NOT_CHECKED

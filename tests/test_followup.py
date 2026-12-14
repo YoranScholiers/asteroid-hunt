@@ -101,6 +101,19 @@ class TestFollowup(unittest.TestCase):
         self.assertEqual(F.dup_of(Table.read(p)[0]), F.NOT_CHECKED)         # checked again, never 'reported'
         self.assertEqual(F.dup_of(Table(dict(id=[1]))[0]), F.NOT_CHECKED)
 
+    def test_mpc_other_night_widens_a_narrow_column(self):
+        """A table read back with only '?' has a 1-character column: 'none' must not become 'n'."""
+        import numpy as np
+        from astropy.table import Table
+        from hunt import followup as F
+        t = Table(dict(id=[1], kind=["lead"], ra_rec=[np.nan], mpc_dup_other=np.array(["?"])))
+        (self.runs / "r").mkdir(parents=True, exist_ok=True)
+        (self.runs / "r" / "run.json").write_text(json.dumps({"night": "2019-08-31", "ccdnum": 28}))
+        Table(dict(id=[1])).write(self.runs / "r" / "candidates.ecsv", overwrite=True)
+        with mock.patch.object(F, "lead_rates", return_value={}), mock.patch.object(F, "RUNS", self.runs):
+            t = F.mpc_other_night("r", t, log=lambda *a: None)
+        self.assertEqual(t["mpc_dup_other"].dtype, np.dtype("U60"))
+
 
 if __name__ == "__main__":
     unittest.main()
