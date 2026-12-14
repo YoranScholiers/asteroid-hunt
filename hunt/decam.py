@@ -17,6 +17,7 @@ Being polite to the archive (its server is slow; we don't know what it runs on):
 """
 import contextlib
 import json
+import math
 import threading
 import time
 import warnings
@@ -118,9 +119,11 @@ def _request1(method, url, tries=4, timeout=300, **kw):
             else:
                 _relax()
             return r
-        _state["fails"] += 1
         if r is not None and r.status_code == 404:
             raise FileNotFoundError(url)
+        if r is not None and r.status_code in (400, 401, 403):     # our request is wrong/not allowed: no retry
+            raise ValueError(f"NOIRLab HTTP {r.status_code}: {r.text[:300]}")
+        _state["fails"] += 1
         _strain(f"HTTP {r.status_code}" if r is not None else type(err).__name__)
         time.sleep(min(300, 20 * 2 ** attempt))          # 20, 40, 80, 160 s
     raise ArchiveDown(f"giving up on {url} ({r.status_code if r is not None else err})")
@@ -168,6 +171,37 @@ def find_exposures(night, proposal=None, ra=None, dec=None, radius=0.15, min_exp
                         ra=r["ra_center"], dec=r["dec_center"], proposal=r["proposal"]))
     out.sort(key=lambda x: x["date"])
     return out
+
+
+def ccd_boxes(e):
+    """Sky boxes of every CCD of one exposure: {ccdnum: (ra_min, ra_max, dec_min, dec_max, hdu_idx)}.
+    Documented HDU search (adv_search/find?rectype=hdu, fields hdu:ra_min.. hdu:CCDNUM); one small query, cached."""
+    key = CACHE / "hdus" / f"{e['image']}.json"
+    if key.exists():
+        rows = json.loads(key.read_text())
+    else:
+        body = {"outfields": ["md5sum", "hdu:hdu_idx", "hdu:ra_min", "hdu:ra_max", "hdu:dec_min", "hdu:dec_max",
+                              "hdu:CCDNUM"],
+                "search": [["instrument", "decam"], ["proc_type", "instcal"], ["md5sum", e["image"]]]}
+        rows = _request("POST", f"{API}/adv_search/find/?rectype=hdu&limit=100&format=json", json=body,
+                        timeout=300).json()[1:]
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_text(json.dumps(rows))
+    return {int(r["hdu:CCDNUM"]): (float(r["hdu:ra_min"]), float(r["hdu:ra_max"]), float(r["hdu:dec_min"]),
+                                   float(r["hdu:dec_max"]), int(r["hdu:hdu_idx"])) for r in rows}
+
+
+def ccd_at(boxes, ra, dec, margin_arcsec=0.0):
+    """CCD whose box contains (ra, dec) at least `margin` inside its edges, or None (gap / off the camera)."""
+    m = margin_arcsec / 3600
+    for ccd, (r0, r1, d0, d1, _) in boxes.items():
+        if r1 - r0 > 180:                       # box across RA 0/360
+            r0, r1 = r1 - 360, r0
+            ra = ra - 360 if ra > 180 else ra
+        c = math.cos(math.radians(dec))
+        if r0 + m / c <= ra <= r1 - m / c and d0 + m <= dec <= d1 - m:
+            return ccd
+    return None
 
 
 # Broad-band filters only. Narrow-band ones (N419, N540, N964, ... shown as N4/N5/N9/N1) pass a thin slice of light:

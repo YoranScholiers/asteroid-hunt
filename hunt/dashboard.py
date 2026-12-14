@@ -33,7 +33,7 @@ PORT = int(os.environ.get("DASHBOARD_PORT", "8890"))
 TOKEN = os.environ.get("DASHBOARD_TOKEN") or os.environ.get("JUPYTER_TOKEN") or ""
 ALLOWED_CMDS = {"orbit", "run", "revet", "plan", "batch", "ades", "decam-pointings", "decam-run", "decam-plan",
                 "decam-batch", "link", "decam-recover", "mpc-check", "flags", "export-site", "ades-link",
-                "cfht-index", "cfht-sequences"}
+                "cfht-index", "cfht-sequences", "decam-followup"}
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 IRSA_PROBE_URL = ("https://irsa.ipac.caltech.edu/ibe/search/ztf/products/sci?WHERE=field=626%20AND%20ccdid=2"
                   "%20AND%20qid=1%20AND%20obsjd%20BETWEEN%202459293.5%20AND%202459293.6&ct=csv&COLUMNS=obsjd")

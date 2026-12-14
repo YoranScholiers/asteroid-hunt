@@ -824,6 +824,13 @@ def cmd_decam_recover(a):
         R.recover(run, **kw)
 
 
+def cmd_decam_followup(a):
+    from . import followup as F
+    log = _log_to(RUNS / a.run / "followup_log.txt")
+    F.run_followup(a.run, nights=a.nights or None, days=a.days, max_groups=a.max_groups, max_exp=a.max_exp,
+                   include_known=not a.no_known, min_lh=a.min_lh, log=log)
+
+
 def cmd_cfht_index(a):
     from . import cfht as C
     C.fetch_index(years=[int(y) for y in a.years] or None, refresh=a.refresh)
@@ -917,6 +924,17 @@ def main(argv=None):
     cv = sub.add_parser("coverage", help="sky map + summary of everything searched so far")
     cv.add_argument("--out", default="/data/coverage/coverage.png")
     cv.set_defaults(func=cmd_coverage)
+
+    fu = sub.add_parser("decam-followup", help="look for a run's asteroid leads on the other nights, on whichever CCD "
+                                               "they moved to (known asteroids as controls)")
+    fu.add_argument("run")
+    fu.add_argument("--nights", nargs="*")
+    fu.add_argument("--days", type=int, default=2)
+    fu.add_argument("--max-groups", type=int, default=6, help="at most this many (night, CCD) downloads")
+    fu.add_argument("--max-exp", type=int, default=20, help="exposures per night and CCD (spread over the night)")
+    fu.add_argument("--min-lh", type=float, default=0.0)
+    fu.add_argument("--no-known", action="store_true", help="skip the known-asteroid controls")
+    fu.set_defaults(func=cmd_decam_followup)
 
     ci = sub.add_parser("cfht-index", help="CFHT MegaCam: cache the CADC image metadata (one query per year)")
     ci.add_argument("years", nargs="*")

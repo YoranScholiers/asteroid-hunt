@@ -142,7 +142,7 @@ MIN_MOVE_FWHM = 4.0            # the object must move this many FWHM over those 
 
 
 def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_control=200, log=print, seed=1,
-            filters=None, max_exp=None, self_test=False, fetch_only=False):
+            filters=None, max_exp=None, self_test=False, fetch_only=False, own_template=False, out_name=None):
     """fetch_only: only download what the recovery needs (no GPU/memory-heavy work), so the caller can
     take the GPU lock afterwards for the computation alone."""
     run = Path(run if str(run).startswith("/") else RUNS / run)
@@ -178,7 +178,7 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
         if not ex:
             log(f"{night}: no {f} exposures of this field")
             continue
-        own = f != filt or self_test     # other filter: template from this filter's own exposures
+        own = f != filt or self_test or own_template   # template from this night's own exposures
         if own and len(ex) < MIN_SELF_TEMPLATE:
             log(f"{night} {f}: only {len(ex)} exposures, too few for a same-night template")
             continue
@@ -320,7 +320,7 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
     if rows:
         (run / "recovery").mkdir(exist_ok=True)
         # other-filter results go to their own file, so the night-to-night table keeps its meaning
-        name = ("recovery_selftest.ecsv" if self_test else
+        name = out_name or ("recovery_selftest.ecsv" if self_test else
                 "recovery_filters.ecsv" if filters and not any(r["filter"] == filt for r in rows) else "recovery.ecsv")
         t.write(run / name, overwrite=True)
         t.pprint(max_lines=80, max_width=200)
