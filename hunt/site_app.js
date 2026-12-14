@@ -206,6 +206,8 @@ async function object() {
     `${E(o.date)}</a> · ${E(o.kind)} search · position withheld until confirmed</p>` +
     (o.same ? `<p>The same object as <a href="${E(o.same.href)}">lead #${o.same.id} of ${E(o.same.day)}</a>, ` +
       `found here again by that lead's follow-up.</p>` : "") +
+    (o.also && o.also.length ? `<p>Also found by the search of another night: ` + o.also.map(x =>
+      `<a href="${E(x.href)}">lead #${x.id} of ${E(x.day)}</a>`).join(", ") + ` (the same object).</p>` : "") +
     `<dl>${o.dl.map(([a, b]) => `<dt>${E(a)}</dt><dd>${E(b)}</dd>`).join("")}</dl>` +
     `<h2>Every sighting</h2><p class="small mute">Each image is many exposures added up along the motion. Other ` +
     `nights: the place where the lead should be, given its motion, searched the same way (click for the details: ` +

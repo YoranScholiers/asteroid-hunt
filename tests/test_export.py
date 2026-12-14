@@ -103,6 +103,13 @@ class TestExport(unittest.TestCase):
             X.OBJ_BACK.clear()
         self.assertEqual((b["ev"], b["grp"], b["same"]), ("strong", "new", f"{ka}-20"))
         self.assertNotIn("same", a)
+        objs[f"{ka}-20"] = dict(dl=[], rows=[])
+        X.OBJ_BACK[("runB", 11)] = [("runA", 20, "2019-08-31")]
+        try:
+            X._merge_same([a, b], objs)
+        finally:
+            X.OBJ_BACK.clear()
+        self.assertEqual(objs[f"{ka}-20"]["also"], [dict(id=11, day="1 Sep", href=f"object.html?k={kb}&id=11")])
         self.assertIn("lead #20 of 31 Aug: the same object", objs[f"{kb}-11"]["rows"][0]["cap"][0])
         rows, also, counts = X._auto_finds([], [a, b], objs)
         self.assertEqual(len(rows), 1)

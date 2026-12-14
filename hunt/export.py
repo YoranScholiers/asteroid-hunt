@@ -809,6 +809,17 @@ def _merge_same(leads, objs):
         me["same_as"] = f"= #{b['id']} of {b['day']}"
         if o:
             o["same"] = dict(id=b["id"], day=b["day"], href=f"object.html?k={b['k']}&id={b['id']}")
+        ob = objs.get(f"{b['k']}-{b['id']}")
+        if ob is not None:                          # and the other way round: the main lead names its later sightings
+            ob.setdefault("also", []).append(dict(id=me["id"], day=me["day"], href=f"object.html?k={me['k']}&id={me['id']}"))
+    for o in objs.values():                         # links to another night's lead: its own page, when it has one
+        for row in o.get("rows", []):
+            ln = row.get("link")
+            if ln and ln["href"].startswith("night.html?") and "#" in ln["href"]:
+                k = ln["href"].split("#", 1)[1]
+                if k in objs:
+                    kk, cid = k.split("-")
+                    ln["href"] = f"object.html?k={kk}&id={cid}"
 
 
 def _checks_from(o, limit=6):
