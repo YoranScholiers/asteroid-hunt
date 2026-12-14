@@ -12,8 +12,8 @@ to operate the project and the rules that are not in the README. Private/infra n
 - No passwordless sudo: explain anything that needs sudo and let the user run it.
 - `pip install iau-ades` was refused by the permission classifier: don't work around it.
 - Jupyter (8888) and the dashboard (8890) stay bound to 127.0.0.1.
-- Git: PUBLIC repo github.com/YoranScholiers/asteroid-hunt (MIT). Commit when a piece of work is done; push only
-  if asked, except cleanups (removing private/machine-specific info): push those automatically, and squash/force-push
+- Git: PUBLIC repo github.com/YoranScholiers/asteroid-hunt (MIT). Commit when a piece of work is done and push it
+  (user, 2026-12-14: "always"); cleanups (removing private/machine-specific info): push those automatically, and squash/force-push
   history so no private info stays in it (user's OK, 2026-12-13). Never commit secrets, hostnames, IPs or home-network details in tracked files. Those go in `CLAUDE.local.md` / `deploy/local/` (gitignored).
 - The user wants work carried through to the end without stopping to ask.
 
