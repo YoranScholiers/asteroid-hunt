@@ -12,7 +12,7 @@ everything that is private or could be misused:
     Known (catalogued) and already-reported objects are shown in full.
   * review notes, logs, settings, file paths, job queue, archived runs.
 
-The "Finds" section comes from $DATA_DIR/finds.json, written by hand: a list of {title, text, status
+The "Finds" section comes from $DATA_DIR/finds.json, edited by hand (not by the pipeline): a list of {title, text, status
 (reported|confirmed|candidate|dropped), status_text, image: {run, id}, optional checks_text and
 checks: [{run, file (a runs/<run>/recovery/*.png), caption}]}. Never put positions in it.
 Without the file the section is left out.
