@@ -1,0 +1,236 @@
+"""Follow-up FIFO (user's idea, 2026-12-14): every candidate gets verified, slowly, one small piece at a time.
+
+Instead of one capped decam-autofollow job per run, the follow-up of a run is split into items in a persistent
+first-in-first-out list (/data/followup/queue.json):
+
+  plan   (stage A)  work out which other nights / CCDs to look at -> appends one `group` item per
+                    (night, filter, CCD), plus one `slow` item for TNO-speed leads;
+  group             download that CCD for <= AUTO_EXP exposures of that night, then recover (GPU lock) and merge
+                    into runs/<run>/recovery_followup.ecsv;
+  slow              plain recover on the same CCD (TNO-speed leads, +-AUTO_DAYS);
+  plan   (stage B)  for leads found again and still unknown: +-WIDE_DAYS, every broad-band filter.
+
+When the last item of a stage is done the stage is finished: MPC duplicate check at the other-night positions,
+stage B (if any lead was found again and is unknown), colour pictures, then the notifications (followup._notify:
+urgent only for a fully checked new two-night object, quiet for routine results/validation).
+
+Nothing is dropped: no per-run cap, the pace is set by the worker instead. The worker (`kick`, called by the
+5-minute notify timer) queues ONE `followup-next` job at a time on the dashboard queue, at least `followup_gap_min`
+minutes after the previous one, at most `followup_items_per_day` per day, and not while the autopilot is paused
+(archive outage). So the archives see one small follow-up download at a time.
+"""
+import fcntl
+import json
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import followup as F
+
+DIR = Path("/data/followup")
+QUEUE = DIR / "queue.json"
+MAX_ATTEMPTS = 2
+
+
+@contextmanager
+def _locked():
+    DIR.mkdir(parents=True, exist_ok=True)
+    with open(DIR / ".lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            q = json.loads(QUEUE.read_text()) if QUEUE.exists() else {}
+            q.setdefault("items", [])
+            q.setdefault("runs", {})
+            q.setdefault("seq", 0)
+            yield q
+            tmp = QUEUE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(q, indent=1, default=str))
+            tmp.replace(QUEUE)
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _add(q, **item):
+    q["seq"] += 1
+    item.update(key=f"{q['seq']:06d}", status="queued", added=_now(), attempts=0)
+    q["items"].append(item)
+    return item
+
+
+def _mark_run(run, **fields):
+    p = F.RUNS / run / "run.json"
+    info = json.loads(p.read_text())
+    info["followup_auto"] = {**(info.get("followup_auto") or {}), **fields}
+    p.write_text(json.dumps(info, indent=1, default=str))
+
+
+def enqueue_run(run, log=print):
+    """Put a run's follow-up at the end of the list (cheap, no network). Marks run.json so it is not added twice."""
+    with _locked() as q:
+        if run in q["runs"] and q["runs"][run].get("state") != "done":
+            return False
+        q["runs"][run] = dict(state="A", added=_now())
+        _add(q, type="plan", run=run, stage="A")
+    _mark_run(run, mode="fifo", queued=_now())
+    log(f"follow-up queue: added {run}")
+    return True
+
+
+def pending(q=None):
+    q = q or (json.loads(QUEUE.read_text()) if QUEUE.exists() else {"items": []})
+    return [i for i in q["items"] if i["status"] in ("queued", "running")]
+
+
+def status(log=print):
+    q = json.loads(QUEUE.read_text()) if QUEUE.exists() else {"items": [], "runs": {}}
+    by = {}
+    for i in q["items"]:
+        by.setdefault(i["status"], 0)
+        by[i["status"]] += 1
+    log(f"follow-up queue: {by or 'empty'}")
+    for i in pending(q)[:15]:
+        what = i["type"] + (f" {i['night']} {i['filter']} CCD {i['ccd']} ids {i['ids']}" if i["type"] == "group" else
+                            f" stage {i.get('stage')}" + (f" ids {i['ids']}" if i.get("ids") else ""))
+        log(f"  {i['key']} {i['status']:8s} {i['run']}: {what}")
+    for run, r in q["runs"].items():
+        if r.get("state") != "done":
+            log(f"  run {run}: stage {r.get('state')}")
+    return q
+
+
+# ------------------------------------------------------------------ the worker job (one item)
+def run_next(log=print):
+    """Do the oldest queued item. Returns the item or None. ArchiveDown propagates (item back to queued)."""
+    with _locked() as q:
+        item = next((i for i in q["items"] if i["status"] == "queued"), None)
+        if item is None:
+            log("follow-up queue: nothing to do")
+            return None
+        item.update(status="running", started=_now(), attempts=item["attempts"] + 1)
+    log(f"follow-up item {item['key']}: {item['type']} {item['run']}")
+    try:
+        new_items = _do(item, log)
+    except F.D.ArchiveDown:
+        with _locked() as q:
+            for i in q["items"]:
+                if i["key"] == item["key"]:
+                    i.update(status="queued", attempts=i["attempts"] - 1)
+        raise
+    except Exception as e:
+        with _locked() as q:
+            for i in q["items"]:
+                if i["key"] == item["key"]:
+                    i.update(status="queued" if i["attempts"] < MAX_ATTEMPTS else "failed", error=repr(e)[:300])
+        raise
+    with _locked() as q:
+        for i in q["items"]:
+            if i["key"] == item["key"]:
+                i.update(status="done", ended=_now())
+        for n in new_items:
+            _add(q, **n)
+        left = [i for i in q["items"] if i["run"] == item["run"] and i["status"] in ("queued", "running")]
+        stage = q["runs"].get(item["run"], {}).get("state")
+    if not left:
+        _finish_stage(item["run"], stage, log)
+    return item
+
+
+def _do(item, log):
+    run = item["run"]
+    if item["type"] == "plan":
+        out = []
+        if item["stage"] == "A":
+            slow = [int(r["id"]) for r, k in F._leads(run, include_known=False, fast=False, auto=True) if k == "lead"]
+            if slow:
+                out.append(dict(type="slow", run=run, stage="A", ids=slow))
+            groups = F.plan(run, days=F.AUTO_DAYS, auto=True, log=log)
+        else:
+            groups = F.plan(run, days=F.WIDE_DAYS, filters="all", ids=item["ids"], include_known=False,
+                            auto=True, log=log)
+        for n, f, c, ids_, kinds in groups:
+            out.append(dict(type="group", run=run, stage=item["stage"], night=n, filter=f, ccd=int(c),
+                            ids=[int(i) for i in ids_], kinds=list(kinds)))
+        log(f"   planned {len(out)} item(s)")
+        return out
+    if item["type"] == "slow":
+        from . import recover as R
+        from .gpulock import gpu_lock
+        info = json.loads((F.RUNS / run / "run.json").read_text())
+        kw = dict(ids=item["ids"], nights=R._nights_around(info["night"], F.AUTO_DAYS), log=log, max_exp=F.AUTO_EXP)
+        R.recover(run, fetch_only=True, **kw)
+        with gpu_lock(f"recover {run}", log):
+            R.recover(run, **kw)
+        return []
+    if item["type"] == "group":
+        F.do_group(run, item["night"], item["filter"], item["ccd"], item["ids"], item["kinds"], F.AUTO_EXP, log)
+        return []
+    raise ValueError(f"unknown item type {item['type']}")
+
+
+def _finish_stage(run, stage, log):
+    """All items of the current stage are done: MPC check, maybe stage B, else wrap up + notify."""
+    from astropy.table import Table
+    p = F.RUNS / run / F.OUT
+    t = Table.read(p) if p.exists() else None
+    if t is not None:
+        t = F.mpc_other_night(run, t, log)
+        t.write(p, overwrite=True)
+    night0 = json.loads((F.RUNS / run / "run.json").read_text())["night"]
+    new = F.new_two_night(t, F.lead_rates(run), night0) if t is not None else {}
+    if stage == "A" and new:
+        ids = sorted(new)
+        with _locked() as q:
+            q["runs"][run]["state"] = "B"
+            _add(q, type="plan", run=run, stage="B", ids=ids)
+        _mark_run(run, stage_a=dict(found_again_unknown=ids))
+        log(f"stage A of {run} done; stage B queued for {ids}")
+        return
+    rec = dict(time=_now(), mode="fifo", new_two_night={str(k): sorted(set(v)) for k, v in new.items()})
+    if stage == "B" and t is not None:
+        rec["colour_images"] = F._colour_images(run, t, sorted(new), log)
+    rec.update(F.summary(run, t, new))
+    _mark_run(run, **rec)
+    with _locked() as q:
+        q["runs"][run]["state"] = "done"
+    log(f"follow-up of {run} finished: new {rec['new_checked']}, unchecked {rec['new_unchecked']}, "
+        f"identified again {rec['identified_again']}")
+    F._notify(run, rec, log)
+
+
+# ------------------------------------------------------------------ the pacing (called every few minutes)
+def kick(cfg, state, jobs, submit, log=print):
+    """Queue one `followup-next` job if none is queued/running, the gap since the last one has passed and today's
+    budget is not used up. Items left 'running' by a crashed job go back to the queue (or fail after MAX_ATTEMPTS)."""
+    if not QUEUE.exists() or not cfg.get("enabled"):
+        return
+    active = [j for j in jobs if j.get("cmd") == "followup-next" and j["status"] in ("queued", "running")]
+    if active:
+        return
+    with _locked() as q:
+        for i in q["items"]:
+            if i["status"] == "running":       # its job is gone
+                i["status"] = "queued" if i["attempts"] < MAX_ATTEMPTS else "failed"
+        todo = [i for i in q["items"] if i["status"] == "queued"]
+    if not todo:
+        return
+    now = time.time()
+    pause = state.get("pause_until")
+    if pause:
+        from datetime import datetime, timezone
+        if datetime.now(timezone.utc) < datetime.fromisoformat(pause):
+            return
+    if now - state.get("followup_last_kick", 0) < 60 * cfg.get("followup_gap_min", 10):
+        return
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    used = state.setdefault("followup_items", {}).get(today, 0)
+    if used >= cfg.get("followup_items_per_day", 48):
+        return
+    submit("followup-next", [], f"follow-up item ({len(todo)} waiting)")
+    state["followup_last_kick"] = now
+    state["followup_items"][today] = used + 1
+    state["followup_items"] = dict(sorted(state["followup_items"].items())[-30:])
+    log(f"follow-up queue: queued one item ({len(todo)} waiting)")

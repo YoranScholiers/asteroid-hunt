@@ -53,13 +53,20 @@ def _flagged(info):
     return set()
 
 
+def low_priority(run):
+    """Lead ids that are flagged (impossible motion) or weak (lh < WEAK_LH on a weak_candidates run): still followed
+    up, but their CCD groups come after the others under the politeness cap. #247 of 2019-08-31 (lh 11.3) was real."""
+    from .sanity import WEAK_LH
+    info = json.loads((RUNS / run / "run.json").read_text())
+    c = Table.read(RUNS / run / "candidates.ecsv")
+    weak = any(f.get("code") == "weak_candidates" for f in info.get("flags") or [])
+    return _flagged(info) | ({int(r["id"]) for r in c if float(r["lh"]) < WEAK_LH} if weak else set())
+
+
 def _leads(run, include_known=True, min_lh=0.0, ids=None, fast=True, auto=False):
     info = json.loads((RUNS / run / "run.json").read_text())
     c = Table.read(RUNS / run / "candidates.ecsv")
     s = lambda r, k: str(r[k]).strip() if k in c.colnames and str(r[k]) not in ("--", "None", "nan") else ""
-    bad = _flagged(info) if auto else set()
-    weak = auto and any(f.get("code") == "weak_candidates" for f in info.get("flags") or [])
-    from .sanity import WEAK_LH
     out = []
     for r in c:
         st, cid, lh = str(r["status"]), int(r["id"]), float(r["lh"])
@@ -68,9 +75,8 @@ def _leads(run, include_known=True, min_lh=0.0, ids=None, fast=True, auto=False)
             continue
         known = s(r, "known") or s(r, "jpl_match")
         if st in ("PASS", "UNCHECKED") and not known and not (s(r, "mpc_dup") not in ("", "0", "-1")):
-            if cid in bad or (weak and lh < WEAK_LH):
-                continue
-            out.append((r, "lead"))
+            out.append((r, "lead"))     # every unknown lead is followed up (user, 2026-12-14): flagged/weak
+                                        # ones only come later in the queue (low_priority)
         elif include_known and st == "KNOWN" and known:
             out.append((r, "known"))
     return out
@@ -135,6 +141,25 @@ def _merge(run, t):
     return t
 
 
+def _kw(n, f, c, ids_, max_exp, log):
+    return dict(ids=ids_, only=[(n, f)], ccd=c, log=log, max_exp=max_exp, own_template=True,
+                out_name=f"recovery_followup_{n}_{f}_c{c:02d}.ecsv")
+
+
+def do_group(run, n, f, c, ids_, kinds, max_exp=AUTO_EXP, log=print):
+    """One (night, filter, CCD) group: download, then recover under the GPU lock, merged into OUT (FIFO worker)."""
+    from .gpulock import gpu_lock
+    R.recover(run, fetch_only=True, **_kw(n, f, c, ids_, max_exp, log))
+    with gpu_lock(f"followup {run}", log):
+        t = R.recover(run, **_kw(n, f, c, ids_, max_exp, log))
+    if t is None or not len(t):
+        log(f"   {n} {f} CCD {c}: nothing measured")
+        return None
+    t["ccd"] = c
+    t["kind"] = [dict(zip(ids_, kinds)).get(int(i), "") for i in t["id"]]
+    return _merge(run, t)
+
+
 def run_followup(run, nights=None, days=2, max_groups=6, max_exp=20, include_known=True, min_lh=0.0, log=print,
                  filters=None, ids=None, auto=False):
     """Plan, download, then recover each (night, filter, CCD) group; merged into recovery_followup.ecsv."""
@@ -147,12 +172,16 @@ def run_followup(run, nights=None, days=2, max_groups=6, max_exp=20, include_kno
     filt = json.loads((RUNS / run / "exposures.json").read_text())[0]["filter"]
     # most leads first; then the discovery filter (confirmation) before other filters (colour), nearest night first
     gap = lambda n: abs(Time(n).mjd - Time(info["night"]).mjd)
-    groups.sort(key=lambda g: (-sum(k == "lead" for k in g[4]), g[1] != filt, gap(g[0])))
+    low = low_priority(run)
+    groups.sort(key=lambda g: (-sum(k == "lead" and i not in low for i, k in zip(g[3], g[4])),
+                               -sum(k == "lead" for k in g[4]), g[1] != filt, gap(g[0])))
     if len(groups) > max_groups:
-        log(f"   {len(groups)} CCD groups; doing the {max_groups} with the most leads (archive politeness)")
+        left = sorted({i for g in groups[max_groups:] for i, k in zip(g[3], g[4]) if k == "lead"}
+                      - {i for g in groups[:max_groups] for i, k in zip(g[3], g[4]) if k == "lead"})
+        log(f"   {len(groups)} CCD groups; doing the {max_groups} with the most leads (archive politeness)"
+            + (f"; leads with no group left: {left}" if left else ""))
         groups = groups[:max_groups]
-    kw = lambda n, f, c, ids_: dict(ids=ids_, only=[(n, f)], ccd=c, log=log, max_exp=max_exp, own_template=True,
-                                    out_name=f"recovery_followup_{n}_{f}_c{c:02d}.ecsv")
+    kw = lambda n, f, c, ids_: _kw(n, f, c, ids_, max_exp, log)
     for n, f, c, ids_, _ in groups:                 # downloads first, without the GPU lock
         R.recover(run, fetch_only=True, **kw(n, f, c, ids_))
     tabs = []
@@ -217,8 +246,12 @@ def mpc_other_night(run, t, log=print):
     c = Table.read(RUNS / run / "candidates.ecsv")
     if "mpc_dup_other" not in t.colnames:
         t["mpc_dup_other"] = np.array([NOT_CHECKED] * len(t), dtype="U60")
-    rows = [k for k, r in enumerate(t) if r["kind"] == "lead" and r["verdict"] == "recovered"
-            and np.isfinite(r["ra_rec"]) and str(r["mpc_dup_other"]) == NOT_CHECKED]
+    rates = lead_rates(run)
+    rows = [k for k, r in enumerate(t) if r["kind"] == "lead" and np.isfinite(r["ra_rec"])
+            and str(r["mpc_dup_other"]) == NOT_CHECKED
+            and (r["verdict"] == "recovered" or (r["verdict"] == "inconclusive" and other_night_match(
+                str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]),
+                rate=rates.get(int(r["id"])))))]
     if not rows:
         return t
     lines, who = [], []
@@ -250,12 +283,13 @@ def mpc_other_night(run, t, log=print):
 
 
 # ------------------------------------------------------------------ automatic two-stage follow-up
-def new_two_night(t, rates=None):
-    """Lead id -> nights where it was found again and not identified (own search there, MPC duplicate check)."""
+def new_two_night(t, rates=None, night0=None):
+    """Lead id -> OTHER nights (not night0, the discovery night: stage B also looks at it in other filters) where it
+    was found again and not identified (own search there, MPC duplicate check)."""
     out = {}
     rates = rates or {}
     for r in t:
-        if r["kind"] != "lead" or r["verdict"] not in ("recovered", "inconclusive"):
+        if r["kind"] != "lead" or r["verdict"] not in ("recovered", "inconclusive") or str(r["night"]) == night0:
             continue
         m = other_night_match(str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]),
                               float(r["mjd_rec"]), rate=rates.get(int(r["id"]))) if np.isfinite(r["ra_rec"]) else None
@@ -291,7 +325,7 @@ def auto(run, log=print, notify=True):
     if t is not None:
         t = mpc_other_night(run, t, log)
         t.write(rd / OUT, overwrite=True)
-        found = sorted(new_two_night(t, lead_rates(run)))
+        found = sorted(new_two_night(t, lead_rates(run), info["night"]))
         rec["stage_a"] = dict(found_again_unknown=found)
     # stage B: those leads only, more nights and every filter
     if found:
@@ -303,20 +337,97 @@ def auto(run, log=print, notify=True):
             t.write(rd / OUT, overwrite=True)
         rec["stage_b"] = dict(ids=found)
         rec["colour_images"] = _colour_images(run, t, found, log)
-    new = new_two_night(t, lead_rates(run)) if t is not None else {}
+    new = new_two_night(t, lead_rates(run), info["night"]) if t is not None else {}
     rec["new_two_night"] = {str(k): sorted(set(v)) for k, v in new.items()}
     info = json.loads((rd / "run.json").read_text())        # re-read: recover/sanity may have written it
-    info["followup_auto"] = rec
-    (rd / "run.json").write_text(json.dumps(info, indent=1, default=str))
     log(f"auto follow-up of {run}: " + (f"seen on two nights and unknown: {sorted(new)}" if new else
                                         "no new two-night objects"))
-    if notify and new:
-        from . import autopilot as A
-        A.notify(A.config(), "asteroid-hunt: new object on two nights?",
-                 f"{run}: lead(s) {', '.join('#%d' % k for k in sorted(new))} found again on "
-                 f"{', '.join(sorted({n for v in new.values() for n in v}))}, in no catalogue (JPL/MPC). "
-                 f"See the night page on the site ('2 nights · new?').", log)
+    rec.update(summary(run, t, new))
+    info["followup_auto"] = rec
+    (rd / "run.json").write_text(json.dumps(info, indent=1, default=str))
+    if notify:
+        _notify(run, rec, log)
     return rec
+
+
+def fully_checked(t, cid, nights):
+    """True when every identity check of lead cid on those nights answered: the MPC duplicate check at the
+    other-night positions ran ('' = none) for at least one sighting per night."""
+    for n in nights:
+        rows = [r for r in t if int(r["id"]) == cid and str(r["night"]) == n and r["kind"] == "lead"]
+        if not any(str(r["mpc_dup_other"]) == "" for r in rows) if "mpc_dup_other" in t.colnames else True:
+            return False
+    return True
+
+
+def own_reports(run):
+    """Lead id -> trkSub of our own MPC submissions (submissions.json members 'run#id')."""
+    from .submissions import SUBS
+    out = {}
+    try:
+        for sub in json.loads(SUBS.read_text()) if SUBS.exists() else []:
+            for m in sub.get("members", []):
+                r, _, cid = m.partition("#")
+                if r == run and cid.isdigit():
+                    out[int(cid)] = sub.get("trksub", "")
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def summary(run, t, new):
+    """What the follow-up showed, for the notifications: new pairs (fully checked or not), leads found again that
+    turned out to be identified (validation), controls, and leads that got no follow-up image."""
+    out = dict(new_checked=[], new_unchecked=[], identified_again=[], controls=None, not_followed=[])
+    leads = {int(r["id"]) for r, k in _leads(run, include_known=False, auto=True) if k == "lead"}
+    if t is None:
+        out["not_followed"] = sorted(leads)
+        return out
+    ours = own_reports(run)
+    for cid, nights in new.items():
+        if int(cid) in ours:            # our own MPC report (still unpublished there): validation, not a discovery
+            out["identified_again"].append(f"#{int(cid)} our report {ours[int(cid)]}")
+            continue
+        out["new_checked" if fully_checked(t, cid, nights) else "new_unchecked"].append(int(cid))
+    rates = lead_rates(run)
+    for r in t:
+        if r["kind"] != "lead" or int(r["id"]) in new or not np.isfinite(r["ra_rec"]):
+            continue
+        m = other_night_match(str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]),
+                              float(r["mjd_rec"]), rate=rates.get(int(r["id"])))
+        dup = str(r["mpc_dup_other"]) if "mpc_dup_other" in t.colnames else NOT_CHECKED
+        who = (m[2].lower() if m and m[2] not in ("PASS", "UNCHECKED") else
+               f"reported ({dup.split(',')[0]})" if dup not in ("", NOT_CHECKED, "--") else "")
+        if who and (r["verdict"] == "recovered" or m):
+            out["identified_again"].append(f"#{int(r['id'])} {who}")
+    out["identified_again"] = sorted(set(out["identified_again"]))
+    k = t[t["kind"] == "known"]
+    if len(k):
+        out["controls"] = [int(len(set(k["id"][k["verdict"] == "recovered"]))), int(len(set(k["id"])))]
+    out["not_followed"] = sorted(leads - {int(i) for i in t["id"][t["kind"] == "lead"]})
+    return out
+
+
+def _notify(run, rec, log):
+    """Discoveries loudly (urgent only when every check answered), routine results quietly."""
+    from . import autopilot as A
+    cfg = A.config()
+    nn = lambda ids: ", ".join(f"#{i}" for i in sorted(ids))
+    if rec["new_checked"]:
+        A.notify(cfg, "asteroid-hunt: NEW object on two nights",
+                 f"{run}: {nn(rec['new_checked'])} found again on another night and in no catalogue or report "
+                 "(JPL, SkyBoT, MPC duplicate check on both nights). Needs your visual check: night page on the "
+                 "site ('2 nights · new?').", log, A.URGENT)
+    if rec["new_unchecked"]:
+        A.notify(cfg, "asteroid-hunt: object on two nights, checks incomplete",
+                 f"{run}: {nn(rec['new_unchecked'])} found again, but the MPC duplicate check at the other-night "
+                 "position did not answer: not yet a discovery. Rerun decam-autofollow on this run later.", log, A.HIGH)
+    c = rec.get("controls")
+    parts = [f"known controls found {c[0]}/{c[1]}" if c else "no known controls",
+             f"identified on the other night (pipeline works): {'; '.join(rec['identified_again'])}"
+             if rec["identified_again"] else "",
+             f"no follow-up image for {nn(rec['not_followed'])}" if rec["not_followed"] else ""]
+    A.notify(cfg, f"asteroid-hunt: follow-up done: {run}"[:120], ". ".join(p for p in parts if p) + ".", log, A.QUIET)
 
 
 def _colour_images(run, t, ids, log):

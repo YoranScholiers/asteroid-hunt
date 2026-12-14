@@ -947,6 +947,24 @@ def cmd_decam_autofollow(a):
         raise SystemExit(f"auto follow-up failed for {failed}")
 
 
+def cmd_followup_next(a):
+    """FIFO follow-up worker: do the oldest item of /data/followup/queue.json (hunt/fuqueue.py)."""
+    from . import fuqueue as Q
+    from .decam import ArchiveDown
+    try:
+        Q.run_next(log=print)
+    except ArchiveDown as e:
+        print(f"!! NOIRLab unavailable ({e}); item stays queued", flush=True)
+        sys.exit(3)
+
+
+def cmd_followup_queue(a):
+    from . import fuqueue as Q
+    for run in a.add:
+        Q.enqueue_run(run)
+    Q.status()
+
+
 def cmd_cfht_index(a):
     from . import cfht as C
     C.fetch_index(years=[int(y) for y in a.years] or None, refresh=a.refresh)
@@ -1056,6 +1074,11 @@ def main(argv=None):
     af.add_argument("runs", nargs="+")
     af.add_argument("--no-notify", action="store_true")
     af.set_defaults(func=cmd_decam_autofollow)
+    fn = sub.add_parser("followup-next", help="FIFO follow-up worker: do the oldest item of the follow-up queue")
+    fn.set_defaults(func=cmd_followup_next)
+    fq = sub.add_parser("followup-queue", help="show the follow-up queue; --add RUN puts a run's follow-up at the end")
+    fq.add_argument("--add", nargs="*", default=[])
+    fq.set_defaults(func=cmd_followup_queue)
 
     ci = sub.add_parser("cfht-index", help="CFHT MegaCam: cache the CADC image metadata (one query per year)")
     ci.add_argument("years", nargs="*")

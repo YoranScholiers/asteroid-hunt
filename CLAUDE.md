@@ -121,6 +121,16 @@ to operate the project and the rules that are not in the README. Private/infra n
   lead status, side-by-side pairs, a static page per followed-up lead (site/objects/). A follow-up peak that
   coincides (< 5") with the other night's own detection counts as found again (#118 = ah9j2ke5 case).
   Validated by hand on 2019-08-31 -> 09-01: controls 2/2, #19 position 0.4-0.7" from another observer's report.
+- Follow-up FIFO (user, 2026-12-14, `hunt/fuqueue.py`): autopilot step 3b now only ADDS runs to /data/followup/queue.json
+  (`followup-queue [--add RUN]` shows it); every unknown lead is followed up (weak/impossible-motion ones only get
+  lower priority, #247 of 2019-08-31 at lh 11.3 was real), no per-run cap. Items: plan A -> one `group` per
+  (night, filter, CCD) + `slow`; stage end -> MPC CND at other-night positions, plan B for found-again unknowns,
+  colour pictures, notify. Worker: notify_tick -> `kick` queues ONE `followup-next` job at a time, >= followup_gap_min
+  (10) apart, <= followup_items_per_day (48), not while paused. Failed item: retried once, then 'failed'.
+  `decam-autofollow` stays for manual use. Notifications have ntfy priorities: URGENT only for a two-night object with
+  every check answered (not our own submission), HIGH for incomplete checks / links / MPC status, QUIET for routine
+  results (controls, leads identified on the other night = validation). Discovery-night rows in other filters never
+  count as a second night (new_two_night night0).
 - Photometry (2026-12-14, `hunt/photcal.py`): the DECam CP zero point (MAGZERO) is NOT always right: on 2019-08-31/09-01
   g it read 1.30-1.42 mag too bright vs PS1 DR1 stars (confirmed by known asteroids vs JPL V: -0.75 instead of ~+0.35);
   other nights agree with JPL. Every `decam-run` now ends with a PS1 check (run.json `photcal`, flag `zero_point_off`

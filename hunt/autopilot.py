@@ -6,8 +6,8 @@ Each tick:
   2. does nothing else while a job is queued or a DECam download/search job is running (the queue runs two
      jobs side by side, so e.g. a manual recovery or a ZTF job doesn't hold the autopilot up);
   3. re-runs mpc-check once for runs whose JPL/MPC check failed (>= 6 h later);
-  3b. queues decam-autofollow for finished searches with unknown leads (other nights, filters, colours), at most
-     `followups_per_day` runs per day (archive politeness), before any new field;
+  3b. puts finished searches with unknown leads into the follow-up FIFO (hunt/fuqueue.py: every lead, one small
+     item at a time, paced by notify_tick: followup_gap_min, followup_items_per_day);
   4. queues the next field(s) of the ranked plan as a decam-batch job, up to `nights_per_day` nights per day.
 Never submits anything to the MPC. Archive politeness: only queues work; the download limits in decam.py apply,
 and an archive outage (batch exit code 3) pauses the autopilot for a day.
@@ -35,7 +35,8 @@ SEQUENCES = DATA / "decam" / "sequences.json"
 API = "http://127.0.0.1:8890/api"
 
 DEFAULTS = dict(enabled=False, nights_per_day=3, max_nights_per_field=3, ccds="28", ntfy_url="", ntfy_token="",
-                min_n=30, max_beta=15.0, min_gal_b=15.0, max_gap_days=4, min_free_gb=50, followups_per_day=6)
+                min_n=30, max_beta=15.0, min_gal_b=15.0, max_gap_days=4, min_free_gb=50, followups_per_day=6,
+                followup_gap_min=10, followup_items_per_day=48)
 # max_gap_days 4: with one CCD (9x18 arcmin) a TNO at ~3"/h drifts ~5 arcmin in 4 days and stays on the chip;
 # main-belt asteroids (~30"/h) leave it within a day, so only consecutive nights can link those.
 # depth/usefulness bonus per filter for TNOs (mag-like): VR widest, TNOs are red (r/i better than g)
@@ -189,12 +190,16 @@ def submit(cmd, args, label):
     return _api("/jobs", dict(cmd=cmd, args=args, label=f"[autopilot] {label}"))
 
 
-def notify(cfg, title, msg, log=print):
-    log(f"notify: {title}: {msg}")
+# ntfy priorities (user, 2026-12-14): routine work quietly, possible discoveries loudly
+QUIET, NORMAL, HIGH, URGENT = 2, 3, 4, 5      # 2 = no sound/vibration; 5 = urgent (sound, stays on screen)
+
+
+def notify(cfg, title, msg, log=print, priority=NORMAL):
+    log(f"notify (p{priority}): {title}: {msg}")
     if not cfg.get("ntfy_url"):
         return
     try:
-        h = {"Title": title, "Tags": "telescope"}
+        h = {"Title": title, "Tags": "telescope", "Priority": str(int(priority))}
         if cfg.get("ntfy_token"):          # a post-only ntfy account is enough
             h["Authorization"] = f"Bearer {cfg['ntfy_token']}"
         req = urllib.request.Request(cfg["ntfy_url"], data=msg.encode(), headers=h)
@@ -300,7 +305,7 @@ def push_escalation_reports(cfg, state, log=print):
         head = next((ln.strip("# ").strip() for ln in txt.splitlines() if ln.strip()), "report")
         notify(cfg, f"asteroid-hunt: Claude looked into: {head}"[:120],
                txt[:900] + ("\n... (full report: autopilot/escalations/reports/" + f.name + ")" if len(txt) > 900 else ""),
-               log)
+               log, NORMAL)
         done.add(f.name)
     state["escalations_pushed"] = sorted(done)[-500:]
 
@@ -322,7 +327,8 @@ def notify_jobs(cfg, state, jobs, log=print):
         seen.add(j["id"])
         dur = ((j.get("ended") or now) - (j.get("started") or now)) / 60
         title = f"asteroid-hunt: {'done' if j['status'] == 'done' else 'FAILED'}: {j.get('label') or j['cmd']}"
-        notify(cfg, title[:120], f"{dur:.0f} min. " + (_job_summary(j) or "(no summary)"), log)
+        notify(cfg, title[:120], f"{dur:.0f} min. " + (_job_summary(j) or "(no summary)"), log,
+               QUIET if j["status"] == "done" else NORMAL)
         if j["status"] == "failed" and j.get("rc") != 3 and not j.get("cancel_requested"):
             request_escalation(j, "job failed", log)
     state["manual_jobs_notified"] = sorted(seen)[-500:]
@@ -390,7 +396,7 @@ def _notify_tick(log):
             log(f"could not queue ades-link: {e!r}")
         notify(cfg, "asteroid-hunt: object on several nights",
                f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}.{queued} "
-               "Check the dashboard / Links page.", log)
+               "Check the dashboard / Links page.", log, HIGH)
     try:                                      # what the MPC did with our reports (one cached lookup per day)
         from . import submissions
         _, changes = submissions.check(log=log)
@@ -400,13 +406,18 @@ def _notify_tick(log):
         for tsub, ch in by.items():
             txt = "; ".join(f"{o or 'new'} -> {n}" + (f" (designation {d})" if d else "")
                             for o, n, d in sorted(ch, key=str))
-            notify(cfg, f"asteroid-hunt: MPC status changed for {tsub}", txt + ". See the dashboard, Reports.", log)
+            notify(cfg, f"asteroid-hunt: MPC status changed for {tsub}", txt + ". See the dashboard, Reports.", log, HIGH)
     except Exception as e:
         log(f"MPC status lookup failed: {e!r}")
     try:
         jobs = _api("/jobs")
         notify_jobs(cfg, state, jobs, log)
         refresh_site(jobs, log)
+        try:
+            from . import fuqueue
+            fuqueue.kick(cfg, state, jobs, submit, log)
+        except Exception as e:
+            log(f"follow-up queue: {e!r}")
     except Exception as e:
         log(f"dashboard not reachable: {e!r}")
     _save(STATE, state)
@@ -427,7 +438,7 @@ def _tick(log, dry):
     for key, nn, mag, rate in _new_links(state):
         notify(cfg, "asteroid-hunt: object on several nights",
                f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}. "
-               "Check the dashboard / Links page.", log)
+               "Check the dashboard / Links page.", log, HIGH)
     try:
         jobs = _api("/jobs")
     except Exception as e:
@@ -443,7 +454,7 @@ def _tick(log, dry):
                 if j.get("rc") == 3:
                     state["pause_until"] = (now + timedelta(days=1)).isoformat()
                     notify(cfg, "asteroid-hunt: archive unavailable",
-                           "NOIRLab archive reported a problem; autopilot pauses for 24 h.", log)
+                           "NOIRLab archive reported a problem; autopilot pauses for 24 h.", log, QUIET)
                 else:
                     notify(cfg, "asteroid-hunt: job failed", f"{j.get('label')} (rc {j.get('rc')}), see {j.get('log')}", log)
                     request_escalation(j, "autopilot job failed", log)
@@ -463,7 +474,7 @@ def _tick(log, dry):
         return
     st = os.statvfs(str(DATA))
     if st.f_bavail * st.f_frsize / 1e9 < cfg["min_free_gb"]:
-        notify(cfg, "asteroid-hunt: disk almost full", "Autopilot stopped queueing new fields.", log)
+        notify(cfg, "asteroid-hunt: disk almost full", "Autopilot stopped queueing new fields.", log, HIGH)
         _save(STATE, state)
         return
 
@@ -484,22 +495,17 @@ def _tick(log, dry):
         _save(STATE, state)
         return
 
-    # 3b. follow up the unknown leads of finished searches before starting new fields (confirmation first)
+    # 3b. every finished search with unknown leads goes into the follow-up FIFO (hunt/fuqueue.py); the worker
+    #     (kick, every 5 min from notify_tick) does one small item at a time beside the searches
     from . import followup as F
-    fu_used = state.setdefault("followups_queued", {}).get(today, 0)
-    fu_left = min(4, cfg.get("followups_per_day", 6) - fu_used)
-    # newest runs first: a fresh lead is worth more than the backlog
-    todo = [d.name for d in sorted((DATA / "runs").glob("decam_*"), key=lambda d: -d.stat().st_mtime)
-            if F.needs_auto(d)] if fu_left > 0 else []
-    if todo:
-        take = todo[:fu_left]
+    from . import fuqueue as Q
+    todo = [d.name for d in sorted((DATA / "runs").glob("decam_*"), key=lambda d: d.stat().st_mtime)
+            if F.needs_auto(d)]
+    for run in todo:
         if not dry:
-            submit("decam-autofollow", take, f"follow-up of the leads of {len(take)} run(s)")
-        state["followups_queued"][today] = fu_used + len(take)
-        state["followups_queued"] = dict(sorted(state["followups_queued"].items())[-30:])
-        log(f"queued decam-autofollow: {take}" + (f" (+{len(todo) - len(take)} later)" if len(todo) > len(take) else ""))
-        _save(STATE, state)
-        return
+            Q.enqueue_run(run, log)
+    if todo:
+        log(f"follow-up queue: added {todo}")
 
     # 4. next field(s) within today's budget
     used = state.setdefault("nights_queued", {}).get(today, 0)

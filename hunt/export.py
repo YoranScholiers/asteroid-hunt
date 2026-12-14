@@ -302,7 +302,7 @@ def _search_block(i, outdir):
         def status(cid, lh):
             """(rank, text, css class): the one thing that matters most about a lead."""
             fl = fol.get(cid, [])
-            rec = [fu for fu in fl if fu["verdict"] == "recovered"]
+            rec = [fu for fu in fl if fu["verdict"] == "recovered" and fu["night"] != i["night"]]   # other nights
             idt = ident.get(cid, "")
             if cid in bad:
                 return 5, "artefact (impossible motion)", "mute"
@@ -386,7 +386,13 @@ def _followups(d):
         rates = lead_rates(d.name) if (d / "candidates.ecsv").exists() else {}
     except Exception:
         rates = {}
-    for name in ("recovery.ecsv", "recovery_followup.ecsv"):
+    try:
+        _i0 = json.loads((d / "run.json").read_text())
+        night0, filt0 = _i0.get("night"), _i0.get("filter")
+    except (OSError, ValueError):
+        night0 = filt0 = None
+    seen = {}                    # (id, night, filter) -> index: later tables (follow-up) replace earlier ones
+    for name in ("recovery_filters.ecsv", "recovery_colours.ecsv", "recovery.ecsv", "recovery_followup.ecsv"):
         f = d / name
         if not f.exists():
             continue
@@ -399,6 +405,8 @@ def _followups(d):
                 continue
             cid, night = int(r["id"]), str(r["night"])
             filt = str(r["filter"]) if "filter" in t.colnames else ""
+            if night == night0 and filt == filt0:       # the discovery itself, re-measured: nothing new
+                continue
             pngs = ([d / "recovery" / f"{cid:04d}_{night}_{filt}.png"] if filt else []) + \
                 [d / "recovery" / f"{cid:04d}_{night}.png"]
             v = str(r["verdict"])
@@ -408,7 +416,8 @@ def _followups(d):
             fu = dict(night=night, filter=filt, verdict=v, snr=snr,
                       ccd=int(r["ccd"]) if "ccd" in t.colnames else None,
                       png=next((p for p in pngs if p.exists()), None), same_as="", other=None)
-            if v in ("recovered", "inconclusive") and "ra_rec" in t.colnames and np.isfinite(r["ra_rec"]):
+            if v in ("recovered", "inconclusive") and night != night0 and "ra_rec" in t.colnames \
+                    and np.isfinite(r["ra_rec"]):
                 hit = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]),
                                rate=rates.get(cid))
                 dup = str(r["mpc_dup_other"]) if "mpc_dup_other" in t.colnames else "?"
@@ -419,7 +428,13 @@ def _followups(d):
                     # the other night's own blind search detected something at the very spot the follow-up
                     # points to: two independent methods agree, so it counts as found again
                     fu["verdict"] = "recovered"
-            out.setdefault(cid, []).append(fu)
+            k = (cid, night, filt)
+            lst = out.setdefault(cid, [])
+            if k in seen:
+                lst[seen[k]] = fu
+            else:
+                seen[k] = len(lst)
+                lst.append(fu)
     return out
 
 
@@ -470,16 +485,20 @@ def _object_page(i, r, cid, fol, outdir, mag):
             other = (f'<br><a href="../nights/{_e(fu["night"])}.html#{_e(orun)}-{oid}">{_e(fu["same_as"])}</a>')
         snr = f", S/N {fu['snr']:.1f}" if fu.get("snr") else ""
         rows.append(f'<div class=pair><b>{_e(_day(fu["night"]))}</b><figure>{img}<figcaption>'
-                    f'{_e(FOLLOW_WORDS.get(fu["verdict"], fu["verdict"]))}{_e(snr)}'
+                    f'{_e(("same night, other filter: " if fu["night"] == i["night"] else "") + FOLLOW_WORDS.get(fu["verdict"], fu["verdict"]).replace("found again", "seen" if fu["night"] == i["night"] else "found again"))}{_e(snr)}'
                     f'{" · detector " + str(fu["ccd"]) if fu.get("ccd") else ""} · filter {_e(fu["filter"])}'
                     f'{other}</figcaption></figure></div>')
-    for cp in sorted((d / "recovery").glob(f"colour_{cid:04d}_*_rgb.png")):
+    # colour pictures: this lead's, and those made from the same object's detection on another night
+    srcs = [(d, cid)] + list(dict.fromkeys((RUNS / fu["other"][0], int(fu["other"][1])) for fu in fol
+                                           if fu.get("other")))
+    pics = [(sd, cp) for sd, sid in srcs for cp in sorted((sd / "recovery").glob(f"colour_{sid:04d}_*_rgb.png"))]
+    for sd, cp in pics:
         night = cp.stem.split("_")[2]
-        dst = outdir / "img" / f"{d.name}_{cp.name}"
+        dst = outdir / "img" / f"{sd.name}_{cp.name}"
         if not dst.exists() or dst.stat().st_mtime < cp.stat().st_mtime:
             shutil.copy2(cp, dst)
         full = cp.with_name(cp.name.replace("_rgb.png", ".png"))
-        fdst = outdir / "img" / f"{d.name}_{full.name}"
+        fdst = outdir / "img" / f"{sd.name}_{full.name}"
         if full.exists() and (not fdst.exists() or fdst.stat().st_mtime < full.stat().st_mtime):
             shutil.copy2(full, fdst)
         rows.append(f'<div class=pair><b>{_e(_day(night))}</b><figure><a href="../nights/img/{fdst.name}">'
