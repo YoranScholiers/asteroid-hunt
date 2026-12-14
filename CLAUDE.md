@@ -41,6 +41,10 @@ to operate the project and the rules that are not in the README. Private/infra n
   `decam-batch`) gives each object seen on >= 2 nights a PRELIMINARY orbit from its track fits (hunt/orbit.py;
   links.ecsv orbit_* columns, /data/links/orbits/). Class ends in "?" when Find_Orb's U >= 9 (barely constrained).
   Measured astrometry: `python -m hunt orbit <ades.psv> [...]`. Orbits of unconfirmed objects are never published.
+- **Escalation v1** (2026-12-14): failed jobs (not archive outages/cancels) write a request to
+  /data/autopilot/escalations/queue/; host timer `asteroid-escalate.timer` (10 min) runs `scripts/escalate.sh`:
+  `claude -p` with READ-ONLY tools (no Edit/Write/web), 15 min cap, max 2 reports/day, one per job; the report
+  (escalations/reports/<job>.md) is pushed to ntfy by `autopilot notify`. Report-only: fixes are done in a normal session.
 - Dashboard **Reports** page (`#/reports`): ADES drafts (multi-night from `ades-link` in /data/ades_drafts, single-night
   in runs/*/ades) with copy buttons and orbit; registered submissions (`hunt/submissions.py`, /data/submissions.json)
   with MPC WAMO status, looked up read-only at most once per 20 h (cache /data/mpc_cache/wamo.json; the button forces

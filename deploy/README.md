@@ -8,3 +8,9 @@
 
 Secrets are never stored in the repository: `.env` (Jupyter/dashboard token) and `/data/autopilot/config.json`
 (optional ntfy URL/token). Machine-specific copies of these files belong in `deploy/local/`, which is gitignored.
+
+## Escalation (optional)
+`asteroid-escalate.{service,timer}`: every 10 min, `scripts/escalate.sh` lets Claude Code (the `claude` CLI on the
+host, the user's own login) look into failed jobs and write a short report-only analysis, pushed via ntfy. Read-only
+tools, 15 min per report, at most 2 per day (`MAX_PER_DAY`). Install like the other user units:
+`systemctl --user enable --now asteroid-escalate.timer`.

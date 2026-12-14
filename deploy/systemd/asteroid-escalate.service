@@ -1,0 +1,9 @@
+[Unit]
+Description=asteroid-hunt escalation: Claude Code looks into failed jobs (report only, capped per day)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/asteroid-hunt
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/asteroid-hunt/scripts/escalate.sh
+TimeoutStartSec=2h

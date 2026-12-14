@@ -265,6 +265,44 @@ def _job_summary(j, limit=350):
     return msg[:limit] + ("..." if len(msg) > limit else "")
 
 
+ESC = DATA / "autopilot" / "escalations"     # queue/ (requests, written here), reports/ (written by the host)
+
+
+def request_escalation(j, why, log=print):
+    """Ask the host-side escalation script (scripts/escalate.sh, run by the notify timer) to let Claude Code look into
+    a failed job and write a plain-language report. Report-only; capped per day on the host side. One per job."""
+    q = ESC / "queue"
+    q.mkdir(parents=True, exist_ok=True)
+    f = q / f"{j['id']}.json"
+    if f.exists() or (ESC / "reports" / f"{j['id']}.md").exists():
+        return
+    logp = DATA / (j.get("log") or f"jobs/{j['id']}.log")
+    tail = ""
+    try:
+        tail = "\n".join(logp.read_text(errors="replace").splitlines()[-60:])
+    except OSError:
+        pass
+    f.write_text(json.dumps(dict(id=j["id"], cmd=j.get("cmd"), args=j.get("args"), label=j.get("label"), rc=j.get("rc"),
+                                 why=why, log=str(logp).replace(str(DATA), "$DATA_DIR"), tail=tail[-6000:],
+                                 requested=time.time()), indent=1))
+    log(f"escalation requested for job {j['id']} ({why})")
+
+
+def push_escalation_reports(cfg, state, log=print):
+    """Send each new report (from the host script) once, shortened; the full text stays in the reports folder."""
+    done = set(state.setdefault("escalations_pushed", []))
+    for f in sorted((ESC / "reports").glob("*.md")) if (ESC / "reports").exists() else []:
+        if f.name in done:
+            continue
+        txt = f.read_text(errors="replace").strip()
+        head = next((ln.strip("# ").strip() for ln in txt.splitlines() if ln.strip()), "report")
+        notify(cfg, f"asteroid-hunt: Claude looked into: {head}"[:120],
+               txt[:900] + ("\n... (full report: autopilot/escalations/reports/" + f.name + ")" if len(txt) > 900 else ""),
+               log)
+        done.add(f.name)
+    state["escalations_pushed"] = sorted(done)[-500:]
+
+
 def notify_jobs(cfg, state, jobs, log=print):
     """Push a short note when a job that was NOT started by the autopilot finishes (autopilot jobs: see tick)."""
     now = time.time()
@@ -283,6 +321,8 @@ def notify_jobs(cfg, state, jobs, log=print):
         dur = ((j.get("ended") or now) - (j.get("started") or now)) / 60
         title = f"asteroid-hunt: {'done' if j['status'] == 'done' else 'FAILED'}: {j.get('label') or j['cmd']}"
         notify(cfg, title[:120], f"{dur:.0f} min. " + (_job_summary(j) or "(no summary)"), log)
+        if j["status"] == "failed" and j.get("rc") != 3 and not j.get("cancel_requested"):
+            request_escalation(j, "job failed", log)
     state["manual_jobs_notified"] = sorted(seen)[-500:]
 
 
@@ -335,6 +375,10 @@ def refresh_site(jobs, log=print):
 def _notify_tick(log):
     cfg = config()
     state = _load(STATE, {})
+    try:
+        push_escalation_reports(cfg, state, log)
+    except Exception as e:
+        log(f"escalation reports: {e!r}")
     for key, nn, mag, rate in _new_links(state):
         queued = ""
         try:     # measured astrometry (ADES draft, never submitted) + orbit, as a normal queued job
@@ -400,6 +444,7 @@ def _tick(log, dry):
                            "NOIRLab archive reported a problem; autopilot pauses for 24 h.", log)
                 else:
                     notify(cfg, "asteroid-hunt: job failed", f"{j.get('label')} (rc {j.get('rc')}), see {j.get('log')}", log)
+                    request_escalation(j, "autopilot job failed", log)
     state["jobs_seen"] = sorted(seen_jobs)[-500:]
 
     if not cfg["enabled"]:
