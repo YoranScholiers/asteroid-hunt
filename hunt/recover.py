@@ -381,12 +381,19 @@ def _plot(path, psis, phis, xy, half, dx, dy, snr_n, title, r=20):
     with np.errstate(invalid="ignore", divide="ignore"):
         S = P / np.sqrt(F)
     fig, ax = plt.subplots(1, 2, figsize=(8, 4.3))
-    ax[0].imshow(S, origin="lower", cmap="gray", vmin=-3, vmax=6)
-    ax[0].set_title("stack at best offset (S/N)", fontsize=9)
-    ax[1].imshow(snr_n, origin="lower", cmap="viridis", vmin=-3, vmax=max(6, np.nanmax(snr_n)),
+    c = S[r - 3:r + 4, r - 3:r + 4]
+    top = float(np.nanmax(c)) if np.isfinite(c).any() else 6.0
+    ax[0].imshow(S, origin="lower", cmap="gray", vmin=-0.4 * max(top, 6), vmax=max(top, 6))
+    ax[0].set_title("stack at the best spot (S/N)", fontsize=9)
+    peak = float(np.nanmax(snr_n)) if np.isfinite(snr_n).any() else 6.0
+    cmap = plt.get_cmap("magma").copy()
+    cmap.set_bad("white")          # masked: static sources (stars, galaxies) are blanked out
+    ax[1].imshow(snr_n, origin="lower", cmap=cmap, vmin=2.5, vmax=max(6, peak),
                  extent=[-half - .5, half + .5, -half - .5, half + .5])
-    ax[1].plot([0], [0], "w+", ms=12)
-    ax[1].set_title("S/N over the search box (+ = prediction)", fontsize=9)
+    ax[1].plot([0], [0], "+", color="cyan", ms=12)
+    ax[1].add_patch(plt.Circle((dx, dy), max(3, half / 12), fill=False, color="red", lw=1.5))
+    ax[1].set_title("S/N over the search box (+ prediction, o strongest spot,\nwhite = blanked: star or galaxy)",
+                    fontsize=8)
     fig.suptitle(title, fontsize=9)
     fig.savefig(path, dpi=90)
     plt.close(fig)
