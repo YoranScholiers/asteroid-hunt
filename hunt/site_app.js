@@ -40,7 +40,8 @@ function thumb(l, withDay) {
   return `<a id="${E(l.k)}-${l.id}" href="object.html?k=${E(l.k)}&amp;id=${l.id}">${img}#${l.id} · mag ${F(l.mag)}` +
     `<br>${F(l.rate)}″/h · score ${F(l.score, 0)}<br>${withDay ? E(l.day) + " · " : ""}` +
     `<span class=${l.cls === "red" ? "red" : "mute"}>${E(l.st)}</span>` +
-    (l.ev && l.ev !== "one night" ? `<br>${E(l.ev)} evidence · seen ${l.sightings}×` : "") + `</a>`;
+    (l.ev && l.ev !== "one night" ? `<br>${E(l.ev)} evidence · seen ${l.sightings}×` : "") +
+    (l.same_as ? `<br>${E(l.same_as)}` : "") + `</a>`;
 }
 
 function find(f) {
@@ -203,6 +204,8 @@ async function object() {
   };
   app.innerHTML = `<h1>Lead #${o.id}</h1><p class=mute><a href="night.html?d=${E(o.night)}#${E(o.k)}-${o.id}">` +
     `${E(o.date)}</a> · ${E(o.kind)} search · position withheld until confirmed</p>` +
+    (o.same ? `<p>The same object as <a href="${E(o.same.href)}">lead #${o.same.id} of ${E(o.same.day)}</a>, ` +
+      `found here again by that lead's follow-up.</p>` : "") +
     `<dl>${o.dl.map(([a, b]) => `<dt>${E(a)}</dt><dd>${E(b)}</dd>`).join("")}</dl>` +
     `<h2>Every sighting</h2><p class="small mute">Each image is many exposures added up along the motion. Other ` +
     `nights: the place where the lead should be, given its motion, searched the same way (click for the details: ` +

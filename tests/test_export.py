@@ -81,6 +81,32 @@ class TestExport(unittest.TestCase):
         self.X.export(self.out, log=logs.append)
         self.assertIn("(0 files changed, 0 removed)", logs[-1])
 
+    def test_same_object_merged(self):
+        """A lead found again by another lead's follow-up takes that lead's evidence, is shown once in Finds,
+        and its page lists the earlier lead once (not once per filter)."""
+        X = self.X
+        a = dict(k="aaaaaaaaaa", id=20, night="2019-08-31", day="31 Aug", ev="strong", sightings=6, nights=2,
+                 filters=["g", "r", "i"], on=["31 Aug", "1 Sep"], why=["seen 6 times"], rank=0, st="2 nights · new?",
+                 cls="red", grp="new", img=None, kind="asteroids", where="Aquarius", mag=24.3, rate=38.7, score=33)
+        b = dict(a, k="bbbbbbbbbb", id=11, night="2019-09-01", day="1 Sep", ev="one night", sightings=1, nights=1,
+                 filters=["g"], why=["seen 1 time"], rank=3, st="not in JPL/MPC", cls="mute", grp="single")
+        X._salt = "s"
+        ka, kb = X._key("runA"), X._key("runB")
+        a["k"], b["k"] = ka, kb
+        objs = {f"{kb}-11": dict(dl=[["Status", "x"], ["Evidence", "x"]],
+                                 rows=[dict(href=f"object.html?k={ka}&id=20", cap=["old"])])}
+        X.OBJ_BACK.clear()
+        X.OBJ_BACK[("runB", 11)] = [("runA", 20, "2019-08-31")]
+        try:
+            X._merge_same([a, b], objs)
+        finally:
+            X.OBJ_BACK.clear()
+        self.assertEqual((b["ev"], b["grp"], b["same"]), ("strong", "new", f"{ka}-20"))
+        self.assertNotIn("same", a)
+        self.assertIn("lead #20 of 31 Aug: the same object", objs[f"{kb}-11"]["rows"][0]["cap"][0])
+        rows, also, counts = X._auto_finds([], [a, b], objs)
+        self.assertEqual(len(rows), 1)
+
     def test_stale_files_removed_status_kept(self):
         self.X.export(self.out, log=lambda *a: None)
         (self.out / "nights" / "old.html").write_text("x")

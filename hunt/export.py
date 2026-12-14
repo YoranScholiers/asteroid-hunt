@@ -774,6 +774,43 @@ def _intro(n):
 EV_RANK = {e: j for j, e in enumerate(LEVELS)}
 
 
+def _merge_same(leads, objs):
+    """A lead that another night's follow-up found again (OBJ_BACK) is the same object as that earlier lead: it
+    takes the earlier lead's evidence and status when those are stronger (its own search saw it once, the
+    follow-up of the other lead saw it on both nights), and is marked same = that lead, so Finds shows the object
+    once. Its object page says which lead it is and what was seen there."""
+    by = {f"{l['k']}-{l['id']}": l for l in leads}
+    for (orun, oid), backs in OBJ_BACK.items():
+        key = f"{_key(orun)}-{int(oid)}"
+        me = by.get(key)
+        bl = [by[f"{_key(r)}-{b}"] for r, b, n in backs if f"{_key(r)}-{b}" in by]
+        if me is None or not bl:
+            continue
+        b = min(bl, key=lambda l: (EV_RANK[l["ev"]], l["rank"]))
+        o = objs.get(key)
+        for row in (o or {}).get("rows", []):
+            for x in bl:
+                if row.get("href") == f"object.html?k={x['k']}&id={x['id']}":
+                    fl = ", ".join(x["filters"])
+                    row["cap"] = [f"lead #{x['id']} of {x['day']}: the same object, seen there {x['sightings']} "
+                                  f"time{'s' if x['sightings'] > 1 else ''}" + (f" (filters {fl})" if fl else "")
+                                  + "; its follow-up found it here", f"{x['ev']} evidence"]
+        if EV_RANK[b["ev"]] < EV_RANK[me["ev"]]:
+            me.update(ev=b["ev"], sightings=b["sightings"], nights=b["nights"], filters=b["filters"], on=b["on"],
+                      why=[f"same object as lead #{b['id']} of {b['day']}"] + b["why"])
+        if b["rank"] < me["rank"]:
+            me.update(st=b["st"], cls=b["cls"], grp=b["grp"], rank=b["rank"])
+        if o:
+            o["dl"] = [[a, (me["st"] if a == "Status" else f"{me['ev']}: " + "; ".join(me["why"]) if a == "Evidence"
+                            else v)] for a, v in o["dl"]]
+        if (b["night"], b["k"], b["id"]) > (me["night"], me["k"], me["id"]):
+            continue          # both followed each other up: the earlier night's lead is the main one
+        me["same"] = f"{b['k']}-{b['id']}"
+        me["same_as"] = f"= #{b['id']} of {b['day']}"
+        if o:
+            o["same"] = dict(id=b["id"], day=b["day"], href=f"object.html?k={b['k']}&id={b['id']}")
+
+
 def _checks_from(o, limit=6):
     """Sighting pictures of one lead (its object page rows) as find check images."""
     return [dict(img=r["img"], caption=r["short"]) for r in (o or {}).get("rows", [])
@@ -792,6 +829,7 @@ def _auto_finds(over, leads, objs):
     used |= {r["key"] for r in rows}
     ok = lambda l: l["ev"] in ("strong", "good")
     order = lambda l: (EV_RANK[l["ev"]], -l["sightings"], -(l["score"] or 0))
+    leads = [l for l in leads if not l.get("same")]        # one find per object
     new = sorted([l for l in leads if l["grp"] == "new" and ok(l)], key=order)
     for l in new:
         key = f"{l['k']}-{l['id']}"
@@ -1117,7 +1155,9 @@ def export(out="/data/site", log=print):
         for cid, fl in _followups(i["_dir"]).items():
             for fu in fl:
                 if fu.get("other"):
-                    OBJ_BACK.setdefault(fu["other"], []).append((i["_dir"].name, cid, str(i.get("night"))))
+                    lst = OBJ_BACK.setdefault(fu["other"], [])
+                    if (i["_dir"].name, cid, str(i.get("night"))) not in lst:     # once per lead, not per filter
+                        lst.append((i["_dir"].name, cid, str(i.get("night"))))
     nights, all_leads, objs, stubs = [], [], {}, {}
     for n in sorted(by, reverse=True):
         rs = sorted(by[n], key=lambda i: (str(i.get("ccdnum") or i.get("field")), _kind(i)))
@@ -1140,6 +1180,7 @@ def export(out="/data/site", log=print):
                            depth=_num(max(float(i.get("maglim_median") or 0) for i in rs), 1),
                            known=len({k for i in rs for k in (i.get("known_recovered") or [])}),
                            leads=sum(i.get("n_pass") or 0 for i in rs), notes=notes))
+    _merge_same(all_leads, objs)
     for key, o in objs.items():
         files[f"data/objects/{key}.json"] = _json(o)
     for p, (k, cid) in stubs.items():      # only for leads that still are leads
