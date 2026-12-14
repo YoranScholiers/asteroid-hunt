@@ -420,8 +420,9 @@ def _followups(d):
                     and np.isfinite(r["ra_rec"]):
                 hit = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]),
                                rate=rates.get(cid))
-                dup = str(r["mpc_dup_other"]) if "mpc_dup_other" in t.colnames else "?"
-                if not hit and dup not in ("", "?", "--"):      # MPC duplicate check at the other-night position
+                from .followup import dup_of, NO_DUP, NOT_CHECKED
+                dup = dup_of(r)
+                if not hit and dup not in (NO_DUP, NOT_CHECKED):    # MPC duplicate check at the other-night position
                     hit = (f"already reported by others ({dup.split(',')[0]})", None, None)
                 if hit:
                     fu["same_as"], fu["other"] = hit[0], ((hit[1], hit[2]) if hit[1] else None)

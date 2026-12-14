@@ -82,6 +82,25 @@ class TestFollowup(unittest.TestCase):
         self.assertEqual(F.control_score(t), [1, 1])
         self.assertIsNone(F.control_score(t[t["known"] == "x"]))
 
+    def test_dup_value_survives_ecsv_round_trip(self):
+        """'checked, nothing found' must not turn into 'reported by others' after write + read (masked '--')."""
+        import numpy as np
+        from astropy.table import Table, vstack
+        from hunt import followup as F
+        t = Table(dict(id=[1, 2], mpc_dup_other=np.array([F.NO_DUP, "K19R00A"], dtype="U60")))
+        p = Path(self.tmp.name) / "t.ecsv"
+        t.write(p, overwrite=True)
+        t = Table.read(p)
+        self.assertEqual([F.dup_of(r) for r in t], [F.NO_DUP, "K19R00A"])
+        t = vstack([t, Table(dict(id=[3]))], join_type="outer")          # a row merged in after the check
+        self.assertEqual(F.dup_of(t[2]), F.NOT_CHECKED)
+        t.write(p, overwrite=True)
+        self.assertEqual([F.dup_of(r) for r in Table.read(p)], [F.NO_DUP, "K19R00A", F.NOT_CHECKED])
+        old = Table(dict(id=[1], mpc_dup_other=[""]))                        # tables written before NO_DUP
+        old.write(p, overwrite=True)
+        self.assertEqual(F.dup_of(Table.read(p)[0]), F.NOT_CHECKED)         # checked again, never 'reported'
+        self.assertEqual(F.dup_of(Table(dict(id=[1]))[0]), F.NOT_CHECKED)
+
 
 if __name__ == "__main__":
     unittest.main()

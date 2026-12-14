@@ -42,6 +42,19 @@ WIDE_GROUPS = 8                        # stage B cap per run (only for leads fou
 MATCH_ARCSEC = 5.0
 MATCH_RATE = 3.0           # "/h: a real match also moves alike (chance neighbours on a busy CCD do not)
 NOT_CHECKED = "?"
+NO_DUP = "none"      # MPC duplicate check ran and found nothing ("" was used before: it comes back from ECSV masked)
+
+
+def dup_of(r):
+    """mpc_dup_other of a row: NOT_CHECKED, NO_DUP, or the designations. Masked/empty/'--' = not checked (rows merged in
+    after the check are masked; old tables wrote "" for 'none', which reads back masked too: checked again, cheap)."""
+    if "mpc_dup_other" not in r.colnames:
+        return NOT_CHECKED
+    v = r["mpc_dup_other"]
+    if np.ma.is_masked(v):
+        return NOT_CHECKED
+    v = str(v).strip()
+    return NOT_CHECKED if v in ("", "--", NOT_CHECKED) else v
 
 
 def _flagged(info):
@@ -267,7 +280,7 @@ def lead_rates(run):
 def mpc_other_night(run, t, log=print):
     """MPC duplicate check (CND) of leads found again, at their other-night positions: one position per exposure of
     that night in that filter (reporters use start or middle times; the CND window is at most 60 s). Column `mpc_dup_other`:
-    designations, '' = none found, '?' = not checked."""
+    designations, NO_DUP ('none') = none found, '?' (or masked) = not checked."""
     from . import mpc as M
     info = json.loads((RUNS / run / "run.json").read_text())
     c = Table.read(RUNS / run / "candidates.ecsv")
@@ -275,7 +288,7 @@ def mpc_other_night(run, t, log=print):
         t["mpc_dup_other"] = np.array([NOT_CHECKED] * len(t), dtype="U60")
     rates = lead_rates(run)
     rows = [k for k, r in enumerate(t) if r["kind"] == "lead" and np.isfinite(r["ra_rec"])
-            and str(r["mpc_dup_other"]) == NOT_CHECKED
+            and dup_of(r) == NOT_CHECKED
             and (r["verdict"] == "recovered" or (r["verdict"] == "inconclusive" and other_night_match(
                 str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]),
                 rate=rates.get(int(r["id"])))))]
@@ -301,10 +314,10 @@ def mpc_other_night(run, t, log=print):
         log(f"MPC check at the other-night positions failed: {e!r}")
         return t
     for k in rows:
-        t["mpc_dup_other"][k] = ""
+        t["mpc_dup_other"][k] = NO_DUP
     for i, desig in dups.items():
         k = who[i]
-        cur = set(filter(None, str(t["mpc_dup_other"][k]).split(",")))
+        cur = set(filter(None, dup_of(t[k]).split(","))) - {NO_DUP, NOT_CHECKED}
         t["mpc_dup_other"][k] = ",".join(sorted(cur | set(desig)))[:60]
     return t
 
@@ -324,8 +337,8 @@ def new_two_night(t, rates=None, night0=None):
             continue        # a weak bump counts only if that night's own search found the object there (as the site)
         if m and m[2] not in ("PASS", "UNCHECKED"):
             continue        # that night's search identified it (known / reported by others)
-        if "mpc_dup_other" in t.colnames and str(r["mpc_dup_other"]) not in ("", NOT_CHECKED):
-            continue
+        if dup_of(r) not in (NO_DUP, NOT_CHECKED):
+            continue        # the MPC already has observations there (reported by others)
         out.setdefault(int(r["id"]), []).append(str(r["night"]))
     return out
 
@@ -379,10 +392,10 @@ def auto(run, log=print, notify=True):
 
 def fully_checked(t, cid, nights):
     """True when every identity check of lead cid on those nights answered: the MPC duplicate check at the
-    other-night positions ran ('' = none) for at least one sighting per night."""
+    other-night positions ran (NO_DUP = none) for at least one sighting per night."""
     for n in nights:
         rows = [r for r in t if int(r["id"]) == cid and str(r["night"]) == n and r["kind"] == "lead"]
-        if not any(str(r["mpc_dup_other"]) == "" for r in rows) if "mpc_dup_other" in t.colnames else True:
+        if not any(dup_of(r) == NO_DUP for r in rows):
             return False
     return True
 
@@ -422,9 +435,9 @@ def summary(run, t, new):
             continue
         m = other_night_match(str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]),
                               float(r["mjd_rec"]), rate=rates.get(int(r["id"])))
-        dup = str(r["mpc_dup_other"]) if "mpc_dup_other" in t.colnames else NOT_CHECKED
+        dup = dup_of(r)
         who = (m[2].lower() if m and m[2] not in ("PASS", "UNCHECKED") else
-               f"reported ({dup.split(',')[0]})" if dup not in ("", NOT_CHECKED, "--") else "")
+               f"reported ({dup.split(',')[0]})" if dup not in (NO_DUP, NOT_CHECKED) else "")
         if who and (r["verdict"] == "recovered" or m):
             out["identified_again"].append(f"#{int(r['id'])} {who}")
     out["identified_again"] = sorted(set(out["identified_again"]))
