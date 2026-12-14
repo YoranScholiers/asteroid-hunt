@@ -79,7 +79,30 @@ def _leads(run, include_known=True, min_lh=0.0, ids=None, fast=True, auto=False)
                                         # ones only come later in the queue (low_priority)
         elif include_known and st == "KNOWN" and known:
             out.append((r, "known"))
-    return out
+    return _one_control_each(out)
+
+
+def _name(r, col):
+    v = str(r[col]).strip() if col in r.colnames else ""
+    return "" if v in ("--", "None", "nan") else v
+
+
+def _object_key(name):
+    """'(2019 RE65)', '2019 RE65 ' -> '2019 re65': one key per known object."""
+    return " ".join(str(name).replace("(", " ").replace(")", " ").split()).lower()
+
+
+def _one_control_each(leads):
+    """A bright known asteroid is often also found a few more times, much fainter, at nearby trial speeds (2019-08-31:
+    14 KNOWN rows, 4 objects). Those copies are not separate controls: keep the brightest row of each object."""
+    best = {}
+    for r, kind in leads:
+        if kind == "known":
+            k = _object_key(_name(r, "known") or _name(r, "jpl_match") or f"#{int(r['id'])}")
+            if k not in best or float(r["mag"]) < float(best[k]["mag"]):
+                best[k] = r
+    keep = {int(r["id"]) for r in best.values()}
+    return [(r, kind) for r, kind in leads if kind != "known" or int(r["id"]) in keep]
 
 
 def plan(run, nights=None, days=2, include_known=True, min_lh=0.0, filters=None, ids=None, auto=False, log=print):
@@ -95,7 +118,7 @@ def plan(run, nights=None, days=2, include_known=True, min_lh=0.0, filters=None,
     if not any(k == "lead" for _, k in leads):
         return []
     allnights = list(dict.fromkeys([info["night"]] + nights)) if filters == "all" else nights
-    groups = {}
+    groups, nowhere = {}, {}
     for night in allnights:
         exn = D.find_exposures(night, info.get("proposal"), info["ra"], info["dec"])
         fs = [f for f in BROAD if f != filt or night != info["night"]] if filters == "all" else [filt]
@@ -115,10 +138,14 @@ def plan(run, nights=None, days=2, include_known=True, min_lh=0.0, filters=None,
                 tol = R._tol_arcsec(float(r["rate_arcsec_h"]), dth / 24)
                 ccd = D.ccd_at(boxes, ra % 360, dec, margin_arcsec=min(tol, 60))
                 if ccd is None:
+                    nowhere.setdefault((night, f), []).append(
+                        f"#{int(r['id'])}{'(known)' if kind == 'known' else ''}")
                     continue
                 g = groups.setdefault((night, f, ccd), ([], []))
                 g[0].append(int(r["id"]))
                 g[1].append(kind)
+    for (n, f), ids_ in sorted(nowhere.items()):
+        log(f"   {n} {f}: on no CCD (gap or outside the pointing): {', '.join(ids_)}")
     out = [(n, f, c, ids_, kinds) for (n, f, c), (ids_, kinds) in sorted(groups.items())]
     for n, f, c, ids_, kinds in out:
         log(f"   {n} {f} CCD {c}: " + ", ".join(f"#{i}{'(known)' if k == 'known' else ''}"
@@ -401,11 +428,28 @@ def summary(run, t, new):
         if who and (r["verdict"] == "recovered" or m):
             out["identified_again"].append(f"#{int(r['id'])} {who}")
     out["identified_again"] = sorted(set(out["identified_again"]))
-    k = t[t["kind"] == "known"]
-    if len(k):
-        out["controls"] = [int(len(set(k["id"][k["verdict"] == "recovered"]))), int(len(set(k["id"])))]
+    out["controls"] = control_score(t)
     out["not_followed"] = sorted(leads - {int(i) for i in t["id"][t["kind"] == "lead"]})
     return out
+
+
+def control_score(t):
+    """[recovered, measured] known objects, one per object (its brightest row; tables written before
+    _one_control_each still hold the faint copies). 'off CCD' rows were not looked at and do not count."""
+    k = t[(t["kind"] == "known") & (t["verdict"] != "off CCD")] if "kind" in t.colnames else t[:0]
+    if not len(k):
+        return None
+    mag = np.asarray(k["mag_disc"], float) if "mag_disc" in k.colnames else np.zeros(len(k))
+    best = {}
+    for r, m in zip(k, mag):
+        key = _object_key(_name(r, "known") or f"#{int(r['id'])}")
+        if key not in best or m < best[key][0]:
+            best[key] = (m, int(r["id"]))
+    found = set()
+    for key, (m, cid) in best.items():
+        if any(r["verdict"] == "recovered" for r in k if int(r["id"]) == cid):
+            found.add(key)
+    return [len(found), len(best)]
 
 
 def _notify(run, rec, log):

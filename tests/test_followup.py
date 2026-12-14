@@ -54,6 +54,34 @@ class TestFollowup(unittest.TestCase):
         with mock.patch.object(F, "other_night_match", return_value=("run", 11, "REPORTED")):
             self.assertEqual(F.new_two_night(t), {})
 
+    def test_one_control_per_known_object(self):
+        """2019-08-31: 14 KNOWN rows were 4 objects (faint copies at nearby trial speeds); keep the brightest."""
+        from astropy.table import Table
+        from hunt import followup as F
+        c = Table(dict(id=[1, 24, 11, 4, 107, 5, 9], mag=[19.64, 22.98, 22.2, 20.76, 23.74, 20.93, 22.0],
+                       status=["KNOWN"] * 6 + ["PASS"],
+                       known=["2005 YE24", "2005 YE24", "2005 YE24 ", "2015 TL436", "2015 TL436", "(2019 RE65)", ""],
+                       jpl_match=["224599", "", "", "", "", "", ""]))
+        got = F._one_control_each([(r, "known" if r["status"] == "KNOWN" else "lead") for r in c])
+        self.assertEqual(sorted(int(r["id"]) for r, _ in got), [1, 4, 5, 9])
+
+    def test_control_score_counts_objects_not_copies(self):
+        """The 31 Aug follow-up table: 11 known rows, 2 objects, both recovered via their brightest row."""
+        from astropy.table import Table
+        from hunt import followup as F
+        ids = [4, 40, 107, 396, 397, 1, 24, 34, 398, 399, 400]
+        names = ["2015 TL436"] * 5 + ["2005 YE24"] * 6
+        mags = [20.76, 23.46, 23.74, 24.11, 24.24, 19.64, 22.98, 23.30, 24.15, 24.32, 24.39]
+        v = ["recovered", "not seen", "recovered", "inconclusive", "inconclusive", "recovered", "not seen",
+             "inconclusive", "inconclusive", "inconclusive", "inconclusive"]
+        t = Table(dict(id=ids, kind=["known"] * 11, known=names, mag_disc=mags, verdict=v))
+        self.assertEqual(F.control_score(t), [2, 2])
+        t["verdict"][0] = "not seen"            # TL436's own row missed: #107 picking up its light must not count
+        self.assertEqual(F.control_score(t), [1, 2])
+        t["verdict"][:5] = "off CCD"            # not looked at: not a measured control
+        self.assertEqual(F.control_score(t), [1, 1])
+        self.assertIsNone(F.control_score(t[t["known"] == "x"]))
+
 
 if __name__ == "__main__":
     unittest.main()
