@@ -40,6 +40,7 @@ AUTO_DAYS, WIDE_DAYS = 3, 7
 AUTO_GROUPS, AUTO_EXP = 4, 20          # stage A cap per run: <= 80 CCD downloads
 WIDE_GROUPS = 8                        # stage B cap per run (only for leads found again)
 MATCH_ARCSEC = 5.0
+MATCH_RATE = 3.0           # "/h: a real match also moves alike (chance neighbours on a busy CCD do not)
 NOT_CHECKED = "?"
 
 
@@ -175,8 +176,10 @@ def run_followup(run, nights=None, days=2, max_groups=6, max_exp=20, include_kno
 
 
 # ------------------------------------------------------------------ identity on the other night
-def other_night_match(night, ccd, ra, dec, mjd, tol_arcsec=MATCH_ARCSEC):
-    """The other night's own blind search may have found the object too: (run, id, status) or None."""
+def other_night_match(night, ccd, ra, dec, mjd, rate=None, tol_arcsec=MATCH_ARCSEC, tol_rate=MATCH_RATE):
+    """The other night's own blind search may have found the object too: (run, id, status) or None. rate =
+    (ra_rate, dec_rate) in "/h of the lead: the match must move alike (2019-08-31 -> 09-01 CCD 35: true matches agree
+    to 0.5"/h, chance neighbours within 10" differed by 20-68"/h)."""
     for d in sorted(RUNS.glob(f"decam_{night}_*_c{int(ccd):02d}*")) if ccd else []:
         if (d / "ARCHIVED").exists() or "inj" in d.name or "scram" in d.name or not (d / "candidates.ecsv").exists():
             continue
@@ -190,10 +193,19 @@ def other_night_match(night, ccd, ra, dec, mjd, tol_arcsec=MATCH_ARCSEC):
         cd = np.asarray(c["dec_mid"], float) + np.asarray(c["dec_rate"], float) * dth / 3600
         cr = np.asarray(c["ra_mid"], float) + np.asarray(c["ra_rate"], float) * dth / 3600 / np.cos(np.radians(cd))
         sep = np.hypot((cr - ra) * np.cos(np.radians(dec)), cd - dec) * 3600
-        k = int(np.nanargmin(sep))
+        if rate is not None:
+            dv = np.hypot(np.asarray(c["ra_rate"], float) - rate[0], np.asarray(c["dec_rate"], float) - rate[1])
+            sep = np.where(dv < tol_rate, sep, np.inf)
+        k = int(np.argmin(sep))
         if sep[k] < tol_arcsec:
             return d.name, int(c["id"][k]), str(c["status"][k])
     return None
+
+
+def lead_rates(run):
+    """id -> (ra_rate, dec_rate) "/h of a run's candidates."""
+    c = Table.read(RUNS / run / "candidates.ecsv")
+    return {int(r["id"]): (float(r["ra_rate"]), float(r["dec_rate"])) for r in c}
 
 
 def mpc_other_night(run, t, log=print):
@@ -238,14 +250,15 @@ def mpc_other_night(run, t, log=print):
 
 
 # ------------------------------------------------------------------ automatic two-stage follow-up
-def new_two_night(t):
+def new_two_night(t, rates=None):
     """Lead id -> nights where it was found again and not identified (own search there, MPC duplicate check)."""
     out = {}
+    rates = rates or {}
     for r in t:
         if r["kind"] != "lead" or r["verdict"] != "recovered":
             continue
         m = other_night_match(str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]),
-                              float(r["mjd_rec"])) if np.isfinite(r["ra_rec"]) else None
+                              float(r["mjd_rec"]), rate=rates.get(int(r["id"]))) if np.isfinite(r["ra_rec"]) else None
         if m and m[2] not in ("PASS", "UNCHECKED"):
             continue
         if "mpc_dup_other" in t.colnames and str(r["mpc_dup_other"]) not in ("", NOT_CHECKED):
@@ -276,7 +289,7 @@ def auto(run, log=print, notify=True):
     if t is not None:
         t = mpc_other_night(run, t, log)
         t.write(rd / OUT, overwrite=True)
-        found = sorted(new_two_night(t))
+        found = sorted(new_two_night(t, lead_rates(run)))
         rec["stage_a"] = dict(found_again_unknown=found)
     # stage B: those leads only, more nights and every filter
     if found:
@@ -288,7 +301,7 @@ def auto(run, log=print, notify=True):
             t.write(rd / OUT, overwrite=True)
         rec["stage_b"] = dict(ids=found)
         rec["colour_images"] = _colour_images(run, t, found, log)
-    new = new_two_night(t) if t is not None else {}
+    new = new_two_night(t, lead_rates(run)) if t is not None else {}
     rec["new_two_night"] = {str(k): sorted(set(v)) for k, v in new.items()}
     info = json.loads((rd / "run.json").read_text())        # re-read: recover/sanity may have written it
     info["followup_auto"] = rec

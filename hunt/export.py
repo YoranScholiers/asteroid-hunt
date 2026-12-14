@@ -381,6 +381,11 @@ def _followups(d):
     """Lead id -> [dict(night, ccd, verdict, png)] from the run's other-night looks: recovery.ecsv (same CCD) and
     recovery_followup.ecsv (decam-followup: whichever CCD the lead moved to). Images: recovery/<id>_<night>[_f].png."""
     out = {}
+    try:
+        from .followup import lead_rates
+        rates = lead_rates(d.name) if (d / "candidates.ecsv").exists() else {}
+    except Exception:
+        rates = {}
     for name in ("recovery.ecsv", "recovery_followup.ecsv"):
         f = d / name
         if not f.exists():
@@ -404,7 +409,8 @@ def _followups(d):
                       ccd=int(r["ccd"]) if "ccd" in t.colnames else None,
                       png=next((p for p in pngs if p.exists()), None), same_as="", other=None)
             if v in ("recovered", "inconclusive") and "ra_rec" in t.colnames and np.isfinite(r["ra_rec"]):
-                hit = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]))
+                hit = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]),
+                               rate=rates.get(cid))
                 dup = str(r["mpc_dup_other"]) if "mpc_dup_other" in t.colnames else "?"
                 if not hit and dup not in ("", "?", "--"):      # MPC duplicate check at the other-night position
                     hit = (f"already reported by others ({dup.split(',')[0]})", None, None)
@@ -417,10 +423,10 @@ def _followups(d):
     return out
 
 
-def _same_as(night, ccd, ra, dec, mjd):
+def _same_as(night, ccd, ra, dec, mjd, rate=None):
     """The other night's own search may have found the object too: ('= #N of <day>, <identity>', run, N) or None."""
     from .followup import other_night_match
-    m = other_night_match(night, ccd, ra, dec, mjd)
+    m = other_night_match(night, ccd, ra, dec, mjd, rate=rate)
     if not m:
         return None
     run, oid, st = m
