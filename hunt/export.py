@@ -280,12 +280,20 @@ def _search_block(i, outdir):
     if leads:
         (outdir / "img").mkdir(parents=True, exist_ok=True)
         ident = _identity(d)
+        codes = {f.get("code"): f.get("msg", "") for f in i.get("flags") or []}
+        import re as _re
+        from .sanity import WEAK_LH
+        bad = {int(x) for x in _re.findall(r"#(\d+)", codes.get("impossible_motion", "").split(")")[0])}
         th = []
         for r in sorted(leads, key=lambda r: -float(g(r, "lh") or 0)):
             cid = int(r["id"])
             png = d / "cands" / f"{cid:04d}.png"
             cap = f"#{cid} · mag {_f(g(r, 'mag'), 1)}<br>{_f(g(r, 'rate_arcsec_h'), 1)}″/h · score {_f(g(r, 'lh'), 0)}"
-            if cid in ident:
+            if cid in bad:        # sanity flags: say plainly what the checks think of it
+                cap += "<br><span class=mute>impossible motion: artefact</span>"
+            elif "weak_candidates" in codes and float(g(r, "lh") or 0) < WEAK_LH:
+                cap += "<br><span class=mute>weak: as likely noise as real</span>"
+            elif cid in ident:
                 cap += f"<br><span class={'red' if ident[cid] == ID_NEW else 'mute'}>{_e(ident[cid])}</span>"
             if png.exists():
                 full = outdir / "img" / f"{d.name}_{cid:04d}.png"
