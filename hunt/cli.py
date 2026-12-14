@@ -824,6 +824,17 @@ def cmd_decam_recover(a):
         R.recover(run, **kw)
 
 
+def cmd_cfht_index(a):
+    from . import cfht as C
+    C.fetch_index(years=[int(y) for y in a.years] or None, refresh=a.refresh)
+
+
+def cmd_cfht_sequences(a):
+    from . import cfht as C
+    seqs = C.build_sequences(min_n=a.min_n)
+    C.summary(seqs, top=a.top)
+
+
 def cmd_flags(a):
     from . import sanity
     runs = a.runs or sorted(d.name for d in RUNS.iterdir() if (d / "run.json").exists())
@@ -906,6 +917,15 @@ def main(argv=None):
     cv = sub.add_parser("coverage", help="sky map + summary of everything searched so far")
     cv.add_argument("--out", default="/data/coverage/coverage.png")
     cv.set_defaults(func=cmd_coverage)
+
+    ci = sub.add_parser("cfht-index", help="CFHT MegaCam: cache the CADC image metadata (one query per year)")
+    ci.add_argument("years", nargs="*")
+    ci.add_argument("--refresh", action="store_true", help="re-fetch the current and last year")
+    ci.set_defaults(func=cmd_cfht_index)
+    cs = sub.add_parser("cfht-sequences", help="CFHT MegaCam: single-night sequences from the cached index (offline)")
+    cs.add_argument("--min-n", type=int, default=8)
+    cs.add_argument("--top", type=int, default=25)
+    cs.set_defaults(func=cmd_cfht_sequences)
 
     r = sub.add_parser("run")
     r.add_argument("--mode", choices=["tno", "mba"], default="tno")
