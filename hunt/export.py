@@ -111,7 +111,7 @@ def _date(s):
 def _page(title, body, depth=0, on=""):
     up = "../" * depth
     nav = "".join(f'<a class="{"on" if k == on else ""}" href="{up}{k}.html">{v}</a>'
-                  for k, v in (("index", "Results"), ("method", "Method"), ("testing", "Testing")))
+                  for k, v in (("index", "Results"), ("method", "Method"), ("testing", "Testing"), ("status", "Status")))
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>{_e(title)}</title><link rel="stylesheet" href="{up}style.css"></head>
 <body><div class=w><header><b><a href="{up}index.html">Asteroid Hunt</a></b><nav>{nav}</nav></header>
@@ -901,7 +901,8 @@ def export(out="/data/site", log=print):
     (out / "testing.html").write_text(_page("Testing", _testing(calib, real), on="testing"))
 
     # remove what earlier exports (incl. the old layout) wrote but this one did not; only inside our marked folder
-    keep = {"style.css", MARKER, "index.html", "method.html", "testing.html", "img", "nights", "objects"}
+    keep = {"style.css", MARKER, "index.html", "method.html", "testing.html", "img", "nights", "objects",
+            "status.html", "status.json"}      # the status files are written by the notify tick (hunt/status.py)
     for p in list(out.iterdir()):
         if p.name not in keep:
             shutil.rmtree(p) if p.is_dir() else p.unlink()

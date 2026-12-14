@@ -89,7 +89,10 @@ Please ask the archive before running anything large.
 **Now**
 - Validate the follow-up queue on real data, then split it into download and compute jobs so the GPU works while
   the (tape-backed) archive is slow.
-- A public status page: what is running, progress, queue length, archive health.
+
+**Done recently**
+- A public status page (`status.html` on the site): what is running, its step and progress, the queue, the
+  follow-up list and the autopilot, built only from an allow-list of safe fields.
 
 **Next**
 - A track record: every submission, the MPC's verdict and how far our positions are from the MPC's orbits. The goal

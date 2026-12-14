@@ -419,6 +419,11 @@ def _notify_tick(log):
             fuqueue.kick(cfg, state, jobs, submit, log)
         except Exception as e:
             log(f"follow-up queue: {e!r}")
+        try:                                  # public status page (allow-listed fields only, see hunt/status.py)
+            from . import status
+            status.write(jobs, cfg, state)
+        except Exception as e:
+            log(f"status page: {e!r}")
     except Exception as e:
         log(f"dashboard not reachable: {e!r}")
     _save(STATE, state)

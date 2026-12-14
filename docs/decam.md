@@ -112,7 +112,7 @@ missing or failed. Flags never change candidates; they say where to look before 
 ## Public read-only site
 
 (`python -m hunt export-site`, automatic at the end of every `decam-batch`): plain HTML +
-candidate images in `/data/site` (host: `$DATA_DIR/site`), no scripts or server code. Leaves out the
+candidate images in `/data/site` (host: `$DATA_DIR/site`), no server code (only the status page has a tiny script). Leaves out the
 positions/times/directions of unconfirmed candidates (so nobody can report them first), review notes, logs,
 settings and archived runs. A user systemd timer (`asteroid-site-sync.timer` -> `scripts/sync_site.sh`)
 copies it every 10 min to a network share, only when that share is mounted; a small nginx container behind a
@@ -121,6 +121,16 @@ TLS reverse proxy serves it (templates in `deploy/`). The live dashboard stays o
 Pages: Results (finds, totals, one row per night), one page per night (each search with its known objects and
 lead thumbnails), Method and Testing (injection depth, scrambled runs, TNO direction test from
 `$DATA_DIR/validation/`). Reruns of the same night, detector and speed range show only the newest run.
+Status page (`status.html` + `status.json`): rewritten every 5 minutes by the notify timer (`autopilot notify`,
+or by hand: `python -m hunt status-page --print`) and copied by the same sync. It shows what is running (what kind
+of job, its current step such as "downloading images", image progress, minutes), the waiting jobs, the last finished
+ones, the follow-up list and the autopilot. Privacy: `hunt/status.py` builds it from an allow-list of fields only;
+log lines are matched against fixed patterns and only our own step names and plain numbers come out. Job labels,
+arguments (except a `--night` date), run names, paths, host names and config values are never copied, and a test
+(`tests/test_status.py`) feeds it a log full of positions and paths to check that none of them appear. A tiny inline
+script only shows times in the reader's time zone, says how old the snapshot is and reloads every 2 minutes.
+`status.json` has an `updated` time and an `ok` field for an uptime monitor.
+
 The "Finds" section is written by hand in `$DATA_DIR/finds.json`; never put positions in it:
 
 ```json

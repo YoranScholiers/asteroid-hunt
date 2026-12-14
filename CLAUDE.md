@@ -93,6 +93,11 @@ to operate the project and the rules that are not in the README. Private/infra n
 - Public read-only site: `export-site` -> /data/site -> a host timer copies it to the web server (see
   `deploy/`). Unconfirmed candidates' positions are withheld on purpose (user's choice): keep it that way.
   Never expose the live dashboard. Archived runs are left out (validation duplicates archived).
+- Public **status page** (2026-12-14, `hunt/status.py`): the notify tick writes site/status.html + status.json
+  (`status-page --print` by hand). ALLOW-LIST only: never copy log text, labels, args (except a `--night` date), run
+  names, paths, hosts or config into it; log lines only map to fixed step names (`STEPS`) + integers. New fields
+  must be added to the snapshot explicitly and to the leak test (tests/test_status.py). New commands need words in
+  `status.WHAT` (a test checks it).
 
 - Autopilot (`hunt/autopilot.py`, 2026-12-12): host user timer `asteroid-autopilot.timer` runs
   `python -m hunt autopilot tick` hourly in the dashboard container. Config `/data/autopilot/config.json`

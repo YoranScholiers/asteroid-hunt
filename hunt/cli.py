@@ -9,6 +9,7 @@
   link                          link candidates of different nights
   decam-recover                 forced search for a run's candidates on other nights / in other filters
   mpc-check                     JPL sb_ident + MPC near-duplicate check (automatic after real searches)
+  status-page                   public status page: progress only, from allow-listed fields
   export-site                   read-only static website of the results (positions of unconfirmed candidates withheld)
   flags                         sanity flags: plain-language warnings about suspicious runs (automatic)
 """
@@ -976,6 +977,16 @@ def cmd_cfht_sequences(a):
     C.summary(seqs, top=a.top)
 
 
+def cmd_status_page(a):
+    import json
+    from . import autopilot as A, status
+    s = status.write(A._api("/jobs"), A.config(), A._load(A.STATE, {}))
+    if s is None:
+        print("no exported site yet (run export-site first)")
+    elif a.print:
+        print(json.dumps(s, indent=1))
+
+
 def cmd_flags(a):
     from . import sanity
     runs = a.runs or sorted(d.name for d in RUNS.iterdir() if (d / "run.json").exists())
@@ -1219,6 +1230,11 @@ def main(argv=None):
     ex = sub.add_parser("export-site", help="read-only static copy of the results (for a public web server)")
     ex.add_argument("--out", default="/data/site")
     ex.set_defaults(func=lambda a: __import__("hunt.export", fromlist=["export"]).export(a.out))
+
+    sp = sub.add_parser("status-page", help="write the public status page now (site/status.html + status.json); "
+                        "the notify timer does this every 5 minutes")
+    sp.add_argument("--print", action="store_true", help="also print the snapshot (allow-listed fields only)")
+    sp.set_defaults(func=cmd_status_page)
 
     al = sub.add_parser("ades-link", help="ADES draft + orbit for one linked object (all its nights; never submits)")
     al.add_argument("members", nargs="+", help="run#id of each night")
