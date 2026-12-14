@@ -46,10 +46,11 @@ Main commands (run inside the container with `python -m hunt <command>`, or from
 
 ```bash
 decam-plan                                      # rank DECam fields from the cached sequence list
-decam-batch <plan.ecsv> --top 1 --ccds 28       # download, search, vet, identify, link (resumable)
+decam-batch <plan.ecsv> --top 1 --ccds 28       # download, search, vet, identify, link + preliminary orbits (resumable)
 mpc-check <run>                                 # identify candidates against JPL and the MPC
 ades <run> --ids 4 7                            # draft ADES report for chosen candidates (never submits)
-orbit <draft.psv> [<draft2.psv>]                # orbit fit with Find_Orb (built into the image)
+orbit <draft.psv> [<draft2.psv>]                # orbit fit with Find_Orb on measured astrometry (built into the image)
+decam-recover <run> --filters r i --nights <night>  # look for candidates in other filters / on other nights
 autopilot status                                # what the unattended TNO search will do next
 ```
 

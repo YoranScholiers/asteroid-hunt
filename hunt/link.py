@@ -3,8 +3,8 @@
 A single night gives position + rate; extrapolating linearly to another night is good to a few arcsec
 over 1-2 days for TNOs, and degrades with the rate and the time gap (the apparent motion curves as the
 Earth moves). Tolerances grow accordingly, and fast movers are only linked over short gaps where chance
-coincidences stay rare. A link is a strong sign that a candidate is real; the orbit still needs fitting
-(e.g. with find_orb) before anything is reported.
+coincidences stay rare. A link is a strong sign that a candidate is real. Every object seen on >= 2 nights then gets a
+preliminary Find_Orb orbit automatically (hunt/orbit.py: link_orbits).
 """
 import json
 from pathlib import Path
@@ -133,7 +133,7 @@ def chains(n, pairs):
     return [sorted(g) for g in groups.values()]
 
 
-def run_link(runs=None, lh_low=8.0, out=None, log=print, **kw):
+def run_link(runs=None, lh_low=8.0, out=None, log=print, orbits=True, **kw):
     cands = load_candidates(runs, lh_low=lh_low)
     if len(cands) == 0:
         log("no candidates to link")
@@ -157,6 +157,9 @@ def run_link(runs=None, lh_low=8.0, out=None, log=print, **kw):
     LINKS.mkdir(parents=True, exist_ok=True)
     out = Path(out or LINKS / "links.ecsv")
     t = Table(rows=rows) if rows else Table(names=("link", "n_nights"), dtype=(int, int))
+    if rows and orbits:
+        from . import orbit
+        t = orbit.link_orbits(t, log=log)
     t.meta["pairs"] = pairs
     t.write(out, overwrite=True)
     n_new = len([g for g in groups if not any(cands["known"][k] for k in g)])

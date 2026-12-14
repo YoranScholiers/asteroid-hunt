@@ -821,41 +821,16 @@ def _search_opts(p):
 
 def cmd_orbit(a):
     """Orbit fit with Find_Orb (`fo`, built into the image) for one object's ADES PSV file(s)."""
-    import shutil
-    import subprocess
-    import tempfile
-    fo = shutil.which("fo")
-    if not fo:
+    from . import orbit
+    if not orbit.available():
         raise SystemExit("Find_Orb ('fo') not found: rebuild the image (docker compose build)")
-    with tempfile.TemporaryDirectory() as d:
-        obs = Path(d) / "obs.psv"
-        lines = []
-        for k, f in enumerate(a.files):          # concatenate: header of the first file, data rows of all
-            txt = Path(f).read_text().splitlines()
-            if k == 0:
-                lines += txt
-            else:
-                hdr = next(i for i, ln in enumerate(txt) if ln.startswith("trkSub") or "|" in ln and not ln.startswith(("#", "!")))
-                lines += txt[hdr + 1:]
-        obs.write_text("\n".join(lines) + "\n")
-        out = Path(d) / "out"
-        out.mkdir()
-        r = subprocess.run([fo, str(obs), "-O", str(out)], capture_output=True, text=True, timeout=600, cwd=d)
-        el = out / "elements.txt"
-        if not el.exists():
-            print(r.stdout[-2000:], r.stderr[-2000:])
-            raise SystemExit("Find_Orb produced no orbit")
-        text = el.read_text()
-        print(text.split("# State vector")[0].rstrip())
-        for ln in text.splitlines():
-            if ln.startswith(("# Diameter", "# Perturbers")):
-                print(ln)
-        if a.save:
-            dest = Path(a.save)
-            dest.mkdir(parents=True, exist_ok=True)
-            for f in out.iterdir():
-                shutil.copy(f, dest / f.name)
-            print(f"Find_Orb output files -> {dest}")
+    o = orbit.fit([Path(f).read_text() for f in a.files], save=a.save)
+    if not o:
+        raise SystemExit("Find_Orb produced no orbit")
+    print(o["text"])
+    print(f"-> {orbit.kind(o)}" + (" (poorly constrained)" if (o.get("U") or 0) >= 9 else ""))
+    if a.save:
+        print(f"Find_Orb output files -> {a.save}")
 
 
 def main(argv=None):

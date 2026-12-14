@@ -222,5 +222,37 @@ class TestRecoverFilters(unittest.TestCase):
         self.assertEqual(R._spread(ex[:5], 30), ex[:5])
         self.assertEqual(R._spread(ex, None), ex)
 
+
+FO_SAMPLE = """Orbital elements:  ah9j2ke5
+   Perihelion 2020 Jan 30.02864 +/- 225 TT =  0:41:14 (JD 2458878.52864)
+Epoch 2019 Sep  2.0 TT = JDT 2458728.5                           Find_Orb
+M 330.41747559 +/- 38               (J2000)
+n   0.19717918 +/- 0.0468           Peri.   38.97478 +/- 60
+a   2.92344776 +/- 0.463            Node   347.43464 +/- 0.41
+e   0.1849729 +/- 0.193             Incl.    9.24659 +/- 3.1
+P   4.99854                H 20.27  G  0.15   U 10.7  SR
+q 2.38268896 +/- 0.391    Q 3.46420656 +/- 1.85
+From 5 observations 2019 Sept. 1-2 (26.9 hr); mean residual 0".07
+"""
+
+
+class TestOrbit(unittest.TestCase):
+    def test_parse_find_orb_elements(self):
+        from hunt import orbit as O
+        o = O.parse(FO_SAMPLE)
+        self.assertAlmostEqual(o["a"], 2.92344776)
+        self.assertAlmostEqual(o["e"], 0.1849729)
+        self.assertAlmostEqual(o["i"], 9.24659)
+        self.assertAlmostEqual(o["q"], 2.38268896)
+        self.assertEqual((o["H"], o["U"], o["residual"], o["n_obs"]), (20.27, 10.7, 0.07, 5))
+        self.assertAlmostEqual(o["arc_days"], 26.9 / 24)
+
+    def test_kind(self):
+        from hunt import orbit as O
+        self.assertEqual(O.kind(dict(a=2.9, q=2.4)), "main belt")
+        self.assertEqual(O.kind(dict(a=2.2, q=1.1)), "near-Earth")
+        self.assertEqual(O.kind(dict(a=5.2, q=4.9)), "Jupiter Trojan")
+        self.assertEqual(O.kind(dict(a=44.0, q=40.0)), "beyond Neptune")
+
 if __name__ == "__main__":
     unittest.main()
