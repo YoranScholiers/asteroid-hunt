@@ -303,6 +303,32 @@ def notify_tick(log=print):
         _notify_tick(log)
 
 
+def _site_stale():
+    """True if any run (or finds.json) changed after the last export (e.g. manual jobs, archived runs)."""
+    from .export import MARKER
+    marker = DATA / "site" / MARKER
+    if not marker.exists():
+        return False
+    t0 = marker.stat().st_mtime
+    paths = [DATA / "finds.json", DATA / "links" / "links.ecsv"]
+    for d in (DATA / "runs").iterdir():
+        paths += [d / "run.json", d / "candidates.ecsv", d / "ARCHIVED", d]
+    return any(p.exists() and p.stat().st_mtime > t0 + 1 for p in paths)
+
+
+def refresh_site(jobs, log=print):
+    """Re-export the public site when results changed outside a batch (which exports itself), but only while the
+    queue is idle (the export reads results that a running job may be writing)."""
+    if any(j["status"] in ("queued", "running") for j in jobs) or not _site_stale():
+        return
+    from . import export
+    try:
+        export.export(str(DATA / "site"), log=lambda *a: None)
+        log("site re-exported (results changed)")
+    except Exception as e:
+        log(f"site export failed: {e!r}")
+
+
 def _notify_tick(log):
     cfg = config()
     state = _load(STATE, {})
@@ -311,7 +337,9 @@ def _notify_tick(log):
                f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}. "
                "Check the dashboard / Links page.", log)
     try:
-        notify_jobs(cfg, state, _api("/jobs"), log)
+        jobs = _api("/jobs")
+        notify_jobs(cfg, state, jobs, log)
+        refresh_site(jobs, log)
     except Exception as e:
         log(f"dashboard not reachable: {e!r}")
     _save(STATE, state)
