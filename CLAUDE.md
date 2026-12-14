@@ -121,6 +121,14 @@ to operate the project and the rules that are not in the README. Private/infra n
   must be added to the snapshot explicitly and to the leak test (tests/test_status.py). New commands need words in
   `status.WHAT` (a test checks it).
 
+- **Work server + worker** (2026-12-15, first version, NOT deployed): `hunt/ledger.py` (SQLite: units with claim
+  expiry + 2 attempts, per-archive download permits over all workers, heartbeats), `hunt/server.py` (stdlib HTTP,
+  per-worker tokens, POST only), `hunt/worker.py` (stdlib, runs on the host; OUTWARD connections only: server + local
+  dashboard). The worker re-checks every unit (fixed kinds, plain-word args, no --out/--save/... flags), holds a
+  permit for download kinds (not with --offline), sends back fixed fields only (job id, status, rc, seconds), never
+  log text. Validated end-to-end on 2026-12-15 with real cached jobs (photcal, colour-image; a refused unit ran
+  nothing). Templates: deploy/workserver/ (container ~14 MB RAM, capped 128 MB). Deploying it needs the user's OK.
+
 - Autopilot (`hunt/autopilot.py`, 2026-12-12): host user timer `asteroid-autopilot.timer` runs
   `python -m hunt autopilot tick` hourly in the dashboard container. Config `/data/autopilot/config.json`
   (enabled, nights_per_day=3, ntfy_url, ntfy_token, ...; mode 600, never print or log the token), state

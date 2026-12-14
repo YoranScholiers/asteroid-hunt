@@ -147,8 +147,8 @@ class Ledger:
                        (self.now(), pid, worker))
 
     # ---------------------------------------------------------------- workers
-    def heartbeat(self, worker, status=None, renew=()):
-        """A worker is alive; renews the claims it still works on."""
+    def heartbeat(self, worker, status=None, renew=(), permits=()):
+        """A worker is alive; renews the claims and download permits it still holds."""
         with self._db() as db:
             now = self.now()
             db.execute("insert into workers(name, seen, status) values (?,?,?) on conflict(name) do update set "
@@ -156,6 +156,9 @@ class Ledger:
             for k in renew:
                 db.execute("update units set claim_expires=? where key=? and worker=? and status='claimed'",
                            (now + CLAIM_S, k, worker))
+            for pid in permits:
+                db.execute("update permits set expires=? where id=? and worker=? and returned is null",
+                           (now + PERMIT_S, pid, worker))
 
     def summary(self):
         with self._db() as db:

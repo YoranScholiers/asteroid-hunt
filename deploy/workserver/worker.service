@@ -1,0 +1,15 @@
+# PC worker (hunt/worker.py): outward connections only (work server + this PC's dashboard on 127.0.0.1).
+# Copy to ~/.config/systemd/user/, adjust the path, put the config in ~/.config/asteroid-hunt/worker.json (chmod 600),
+# then: systemctl --user enable --now asteroid-worker.service
+[Unit]
+Description=asteroid-hunt worker (asks the work server for work, runs it in the local job queue)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/projects/asteroid-hunt
+ExecStart=/usr/bin/python3 -m hunt.worker --config %h/.config/asteroid-hunt/worker.json
+Restart=always
+RestartSec=120
+
+[Install]
+WantedBy=default.target

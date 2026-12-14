@@ -1,0 +1,22 @@
+# Work server (hunt/server.py): standard library only, so a plain Python image is enough.
+# Put the stack's folder on fast storage (an SSD), copy hunt/ledger.py, hunt/server.py and hunt/__init__.py into
+# ./app/hunt/, create ./data/tokens.json ({"<token of >= 32 chars>": "<worker name>"}, chmod 600) and start it.
+# Workers connect TO this server; it never connects to them. Bind it to a LAN/VPN address only, never the internet.
+services:
+  workserver:
+    image: python:3.13-alpine
+    restart: unless-stopped
+    user: "1000:1000"
+    working_dir: /app
+    command: ["python", "-m", "hunt.server", "--db", "/data/ledger.sqlite", "--tokens", "/data/tokens.json",
+              "--host", "0.0.0.0", "--port", "8891"]
+    volumes:
+      - ./app:/app:ro
+      - ./data:/data
+    ports:
+      - "LAN_IP:8891:8891"          # replace LAN_IP with the server's LAN/VPN address
+    mem_limit: 128m
+    cpus: 0.5
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]

@@ -11,7 +11,7 @@ Endpoints (POST, JSON body <= 64 KB, header `X-Token`):
   /api/finish    {key, ok, result?, error?}   -> {status}
   /api/permit    {archive}                    -> {permit} or {wait: seconds}
   /api/release   {permit}                     -> {}
-  /api/heartbeat {status?, renew?}            -> {}
+  /api/heartbeat {status?, renew?, permits?}  -> {}   (renews the claims / permits listed)
   /api/summary   {}                           -> counts (units by status, workers seen, active downloads)
 Nothing here runs commands: the server only hands out unit descriptions; each worker maps the fixed set of kinds
 (ledger.KINDS) to its own command builders.
@@ -80,7 +80,8 @@ def make_handler(ledger, tokens):
                 elif path == "/api/heartbeat":
                     st = body.get("status") if isinstance(body.get("status"), dict) else {}
                     renew = [str(k) for k in body.get("renew") or []][:50]
-                    ledger.heartbeat(w, st, renew)
+                    permits = [str(k) for k in body.get("permits") or []][:10]
+                    ledger.heartbeat(w, st, renew, permits)
                     out = {}
                 elif path == "/api/summary":
                     out = ledger.summary()

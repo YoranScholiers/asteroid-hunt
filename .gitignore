@@ -16,3 +16,10 @@ __pycache__/
 # private notes and machine-specific deployment files
 CLAUDE.local.md
 deploy/local/
+
+# work server / worker secrets and test files
+tokens.json
+worker.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
