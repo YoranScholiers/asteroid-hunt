@@ -210,7 +210,7 @@ def lead_rates(run):
 
 def mpc_other_night(run, t, log=print):
     """MPC duplicate check (CND) of leads found again, at their other-night positions: one position per exposure of
-    that night in that filter (reporters use start or middle times: 90 s window). Column `mpc_dup_other`:
+    that night in that filter (reporters use start or middle times; the CND window is at most 60 s). Column `mpc_dup_other`:
     designations, '' = none found, '?' = not checked."""
     from . import mpc as M
     info = json.loads((RUNS / run / "run.json").read_text())
@@ -236,7 +236,7 @@ def mpc_other_night(run, t, log=print):
             lines.append(M.obs80(f"ah{int(r['id']):05d}", m, ra, dec, mag, str(r["filter"])[:1], "W84"))
             who.append(k)
     try:
-        dups = M.cnd_lines(lines, time_separation_s=90, log=log)
+        dups = M.cnd_lines(lines, time_separation_s=60, log=log)   # MPC CND allows <= 60 s
     except Exception as e:
         log(f"MPC check at the other-night positions failed: {e!r}")
         return t
@@ -255,12 +255,14 @@ def new_two_night(t, rates=None):
     out = {}
     rates = rates or {}
     for r in t:
-        if r["kind"] != "lead" or r["verdict"] != "recovered":
+        if r["kind"] != "lead" or r["verdict"] not in ("recovered", "inconclusive"):
             continue
         m = other_night_match(str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]),
                               float(r["mjd_rec"]), rate=rates.get(int(r["id"]))) if np.isfinite(r["ra_rec"]) else None
+        if r["verdict"] == "inconclusive" and not m:
+            continue        # a weak bump counts only if that night's own search found the object there (as the site)
         if m and m[2] not in ("PASS", "UNCHECKED"):
-            continue
+            continue        # that night's search identified it (known / reported by others)
         if "mpc_dup_other" in t.colnames and str(r["mpc_dup_other"]) not in ("", NOT_CHECKED):
             continue
         out.setdefault(int(r["id"]), []).append(str(r["night"]))

@@ -117,7 +117,7 @@ to operate the project and the rules that are not in the README. Private/infra n
   first; run.json `followup_auto` marks done/error). Stage A: other nights +-3 d, discovery filter, cross-CCD, <= 4
   CCD groups x 20 exposures; slow leads: plain recover on the same CCD. Stage B (found again + unknown): +-7 d, all
   broad-band filters incl. the discovery night, colour picture (g, r, i), MPC CND at the other-night positions
-  (`mpc_dup_other`); ntfy for each "2 nights · new?". The site reads recovery.ecsv + recovery_followup.ecsv: one-line
+  (`mpc_dup_other`; CND time window max 60 s, 90 gave HTTP 400); ntfy for each "2 nights · new?". The site reads recovery.ecsv + recovery_followup.ecsv: one-line
   lead status, side-by-side pairs, a static page per followed-up lead (site/objects/). A follow-up peak that
   coincides (< 5") with the other night's own detection counts as found again (#118 = ah9j2ke5 case).
   Validated by hand on 2019-08-31 -> 09-01: controls 2/2, #19 position 0.4-0.7" from another observer's report.
