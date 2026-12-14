@@ -66,6 +66,12 @@ to operate the project and the rules that are not in the README. Private/infra n
   Before those, PROTOTYPE kinds (ARCHIVED runs, user 2026-12-14): fast movers 40-150"/h (`decam-run --prototype`,
   trailed fakes `--inject-trailed`) and multi-night distant objects (`decam-multinight`, hunt/multinight.py;
   dashboard cmd, kind local). Results in docs/autopilot.md. Don't un-archive them before reviewing the tests.
+- **What the search saw** (2026-12-14, `hunt/views.py`, OFF by default, user's wish): `--views` on decam-run/cfht-run/run/
+  revet, or `views <run>` afterwards (DECam, cached images only, GPU lock, ~30 s + stack load) -> runs/<run>/views/:
+  difference images, signal map (best score over the trial velocities per start spot, 8x8 binned on asteroid
+  runs, per-frame cap 5 sigma), per candidate a stack along its motion / wrong direction / not moving + 2 GIFs
+  (frames, growing stack); <= 24 candidates incl. up to 6 known objects. Private: shows positions, so never export
+  it (a test checks export.py does not mention views). Dashboard run page: "Show what the search saw" button.
 - Archiving a run (dashboard) asks for a reason, stored in `runs/<run>/ARCHIVED` as `archived <time> (<reason>)`.
 - `revet <run>` re-applies the cuts from `search_results.npz` (no search, no download). Use it after changing
   vetting code. Re-run injection/scramble runs too, to check that the change doesn't hurt completeness or false positives.

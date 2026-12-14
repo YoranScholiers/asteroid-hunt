@@ -10,6 +10,7 @@
   decam-recover                 forced search for a run's candidates on other nights / in other filters
   mpc-check                     JPL sb_ident + MPC near-duplicate check (automatic after real searches)
   decam-multinight              PROTOTYPE: several cached nights of one CCD searched together (distant objects)
+  views                         pictures of what a search saw (difference images, signal map, per-candidate GIFs)
   status-page                   public status page: progress only, from allow-listed fields
   export-site                   read-only static website of the results (positions of unconfirmed candidates withheld)
   flags                         sanity flags: plain-language warnings about suspicious runs (automatic)
@@ -305,6 +306,14 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
     from . import sanity
     sanity.update(outdir, log=log)
     del pp
+    if getattr(opts, "views", False) and not truth and not opts.scramble:
+        try:        # pictures of what the search saw (off by default; private dashboard only)
+            import torch
+            torch.cuda.empty_cache()
+            from . import views
+            views.make(st, outdir, log=log)
+        except Exception as e:
+            log(f"views: pictures failed ({e!r}); the search result is not affected")
     return info
 
 
@@ -683,6 +692,7 @@ def cmd_revet(a):
             setattr(o, k, v)
     o.reuse_search = True
     o.offline = True
+    o.views = bool(getattr(a, "views", False))      # pictures only when asked for this time
     if info.get("survey") == "decam":
         return run_decam(info["night"], info["ra"], info["dec"], info["ccdnum"], o, info.get("proposal"), run.name)
     if info.get("survey") == "cfht":
@@ -928,6 +938,12 @@ def cmd_photcal(a):
         _photcal(d, paths, int(info["ccdnum"]), ex[0]["filter"], print)
 
 
+def cmd_views(a):
+    from . import views
+    for r in a.runs:
+        views.make_for_run(r)
+
+
 def cmd_colour_image(a):
     from . import colour as K
     K.colour_image(a.run, a.id, night=a.night, table=a.table, max_exp=a.max_exp)
@@ -1045,6 +1061,8 @@ def _search_opts(p):
     g.add_argument("--scramble", action="store_true", help="shuffle image order: false-positive calibration run")
     g.add_argument("--no-mpc-check", action="store_true", help="skip the automatic JPL/MPC identity check")
     g.add_argument("--seed", type=int, default=1)
+    g.add_argument("--views", action="store_true",
+                   help="also save pictures of what the search saw (runs/<run>/views/; about a minute; private)")
 
 
 def cmd_orbit(a):
@@ -1141,6 +1159,7 @@ def main(argv=None):
     rv.add_argument("--lh-min", type=float)
     rv.add_argument("--lh-report", type=float)
     rv.add_argument("--max-report", type=int)
+    rv.add_argument("--views", action="store_true", help="also save pictures of what the search saw")
     rv.set_defaults(func=cmd_revet)
 
     dp = sub.add_parser("decam-pointings", help="DECam: pointings with many exposures on one night (one small query)")
@@ -1229,6 +1248,10 @@ def main(argv=None):
     pc = sub.add_parser("photcal", help="PS1 zero-point check of finished DECam runs (run.json photcal + flag)")
     pc.add_argument("runs", nargs="+")
     pc.set_defaults(func=cmd_photcal)
+    vw = sub.add_parser("views", help="pictures of what the search saw for finished DECam runs (cached images "
+                                       "only, never downloads; private dashboard only)")
+    vw.add_argument("runs", nargs="+")
+    vw.set_defaults(func=cmd_views)
     ci = sub.add_parser("colour-image", help="colour picture + calibrated colours of a recovered object "
                         "(needs a decam-recover --filters g r i --out recovery_colours.ecsv result)")
     ci.add_argument("run")

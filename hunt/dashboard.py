@@ -34,7 +34,7 @@ TOKEN = os.environ.get("DASHBOARD_TOKEN") or os.environ.get("JUPYTER_TOKEN") or 
 ALLOWED_CMDS = {"orbit", "run", "revet", "plan", "batch", "ades", "decam-pointings", "decam-run", "decam-plan",
                 "decam-batch", "link", "decam-recover", "mpc-check", "flags", "export-site", "ades-link",
                 "cfht-index", "cfht-sequences", "decam-followup", "decam-autofollow", "followup-next", "followup-queue", "cfht-run", "colour-image", "photcal",
-                "autopilot", "decam-multinight"}
+                "autopilot", "decam-multinight", "views"}
 # Job kinds (BOINC-style, user 2026-12-14): what a job may wait on. "download" = may fetch images from an archive
 # (slow: NOIRLab is tape-backed), "network" = small lookups only (JPL/MPC/catalogues), "local" = data on disk only.
 JOB_KINDS = {
@@ -43,7 +43,7 @@ JOB_KINDS = {
                  "photcal", "ades", "ades-link"},
     "network": {"mpc-check", "revet", "autopilot"},
     "local": {"orbit", "link", "flags", "export-site", "cfht-sequences", "followup-queue",
-              "decam-multinight"},       # cached images only (it refuses to download)
+              "decam-multinight", "views"},       # cached images only (it refuses to download)
 }
 
 
@@ -72,7 +72,7 @@ ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 IRSA_PROBE_URL = ("https://irsa.ipac.caltech.edu/ibe/search/ztf/products/sci?WHERE=field=626%20AND%20ccdid=2"
                   "%20AND%20qid=1%20AND%20obsjd%20BETWEEN%202459293.5%20AND%202459293.6&ct=csv&COLUMNS=obsjd")
 IRSA_MIN_INTERVAL = 60          # s between manual probes (one tiny request each)
-CTYPES = {".png": "image/png", ".html": "text/html; charset=utf-8", ".json": "application/json",
+CTYPES = {".png": "image/png", ".gif": "image/gif", ".html": "text/html; charset=utf-8", ".json": "application/json",
           ".csv": "text/plain; charset=utf-8", ".ecsv": "text/plain; charset=utf-8",
           ".psv": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8",
           ".log": "text/plain; charset=utf-8", ".yaml": "text/plain; charset=utf-8"}
@@ -272,10 +272,16 @@ def run_detail(name):
         lt = read_table(lf)[0]
         mine = {r["link"] for r in lt if r.get("run") == name}
         links = [r for r in lt if r.get("link") in mine]
+    views = {}
+    if (d / "views" / "index.json").exists():      # pictures of what the search saw (private: never on the site)
+        try:
+            views = json.loads((d / "views" / "index.json").read_text())
+        except ValueError:
+            views = {}
     ran = info.get("finished") or next(((d / f).stat().st_mtime for f in ("search_results.npz", "candidates.ecsv")
                                          if (d / f).exists()), None)
     return clean(dict(name=name, state=run_state(d), info=info, ran=ran, candidates=cands, known=known, injection=inj,
-                      recovery=recovery, links=links,
+                      recovery=recovery, links=links, views=views,
                       n_images=n_img, notes=_notes(d), ades=ades, has_index=(d / "index.html").exists(),
                       revetable=(d / "search_results.npz").exists(), archived=(d / "ARCHIVED").exists(),
                       archive_reason=archive_reason(d), has_revet_log=(d / "revet_log.txt").exists()))

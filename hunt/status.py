@@ -36,6 +36,7 @@ WHAT = {
     "export-site": "Update this website", "autopilot": "Autopilot check", "plan": "Plan new fields",
     "decam-plan": "Plan new fields", "decam-pointings": "Index DECam pointings", "cfht-index": "Index CFHT images",
     "cfht-sequences": "Index CFHT image sequences", "decam-multinight": "Search several nights together (distant objects)",
+    "views": "Make pictures of a search",
 }
 STATES = {"queued", "running", "done", "failed", "cancelled", "interrupted", "stopped (IRSA down)"}
 KINDS = {"download", "network", "local"}

@@ -288,6 +288,11 @@ pages.run = async (app, name, params) => {
       ["known missed", (i.known_missed||[]).length?`<span class="warnc">${esc(i.known_missed.join(", "))}</span>`:(i.known_expected?"none":null)]])}</div>
     <div class="card"><div class="k">Timing</div>${kv(Object.entries(t).map(([k,v])=>[k, dur(v)]).concat([["IRSA requests", fmt((i.irsa_usage||{}).requests)], ["downloaded", (i.irsa_usage||{}).megabytes!=null?`${fmt(i.irsa_usage.megabytes)} MB`:null]]))}</div>
   </div>
+  ${(R.views||{}).items ? `<h3>What the search saw</h3><p class="mute small">Pictures of the inside of this search (made ${when(R.views.made)}).
+     Private: these show positions, so they never go on the public site.</p><div id="views"></div>`
+   : (i.survey==="decam" && !((i.settings||{}).inject || (i.settings||{}).scramble) && R.candidates.length
+     ? `<p class="small"><button id="mkviews" title="reloads this run's cached images (no download) and draws the difference images, the signal map and a stack + animation per candidate">Show what the search saw</button>
+        <span class="mute">pictures of the inside of this search (about a minute; no download)</span></p>` : "")}
   ${R.injection.length ? `<h3>Injection recovery (synthetic objects)</h3><div id="inj"></div>` : ""}
   <h3>Candidates</h3>
   <div class="row chips" id="chips" style="margin-bottom:8px"></div>
@@ -302,6 +307,21 @@ pages.run = async (app, name, params) => {
     ${R.has_revet_log?`<button id="lg2">re-check log</button>`:""}</div>
   <pre class="log" id="log"></pre>`;
 
+  if ((R.views||{}).items) {
+    const vf = f => runFile(`views/${f}`);
+    const its = R.views.items;
+    $("#views").innerHTML = its.filter(v => !v.id).map(v => `<div class="card" style="margin:8px 0"><b>${esc(v.title)}</b>
+        <p class="small mute">${esc(v.caption)}</p><a target="_blank" href="${vf(v.file)}"><img src="${vf(v.file)}" style="max-width:100%" alt="${esc(v.title)}"></a></div>`).join("")
+      + its.filter(v => v.id).map(v => `<div class="card" style="margin:8px 0"><b>${esc(v.title)}</b>
+        <p class="small mute">${esc(v.caption)} The first animation is this patch of sky frame by frame (the ring is where the search
+        says the object is; faint ones are hard to see in a single frame). The second adds the frames one by one along its motion.</p>
+        <div class="row" style="align-items:flex-start;flex-wrap:wrap;gap:10px"><img src="${vf(v.file)}" style="max-width:560px;width:100%" alt="stacks">
+        <img src="${vf(v.frames)}" alt="frames" style="max-width:260px"><img src="${vf(v.stack)}" alt="growing stack"></div></div>`).join("");
+  }
+  if ($("#mkviews")) $("#mkviews").onclick = async () => {
+    const j = await api("/api/jobs", {cmd:"views", args:[name], label:`pictures of ${name}`});
+    location.hash = `#/job/${j.id}`;
+  };
   // injection table by magnitude
   if (R.injection.length) {
     const bins = {};
@@ -427,7 +447,8 @@ const FORMS = {
   "decam-run": {help:"DECam: search one CCD of one night's sequence. Downloads only that CCD (~5 MB per exposure), slowly and politely.", fields:[
     ["night","text","2022-08-23"],["ra","number","357.5"],["dec","number","-2.7"],["ccd","number","28","CCDNUM; 28 = S4 near the centre"],
     ["proposal","text","","optional"],["name","text",""],["vmax-arcsec-h","number","6"],["max-exposures","number",""],
-    ["scramble","check",false,"false-positive test"],["inject","number",""],["inject-mag","text","22 26","two numbers, with inject"],["lh-min","number",""],["extra","text",""]]},
+    ["scramble","check",false,"false-positive test"],["inject","number",""],["inject-mag","text","22 26","two numbers, with inject"],["lh-min","number",""],
+    ["views","check",false,"also save pictures of what the search saw (about a minute extra; private dashboard only)"],["extra","text",""]]},
   ades: {help:"Nightly astrometry + ADES draft for candidates (DECam: several positions per night). Never submits anything.", fields:[["run","run",""],["ids","text","","candidate numbers, space separated"],["horizons","text","","optional: known object id for an accuracy check"],["segments","number","","DECam: positions per night (default 3)"]]},
   "decam-plan": {help:"DECam: make a plan from the cached list of long single-night sequences (no archive request).", fields:[
     ["min-n","number","30","min exposures in the night"],["max-beta","number","15","max |ecliptic latitude|"],["min-gal-b","number","15","skip crowded Milky Way fields"],["proposal","text","","optional"],["extra","text",""]]},
