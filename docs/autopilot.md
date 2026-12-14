@@ -49,3 +49,7 @@ check, until they are validated:
   distances, then a linear search). 2019-08-31 + 09-01 c28: Nereid found at lh 2356 (single nights 323 and 2266:
   as expected for the combined S/N); depth m50 ~25.2 vs 24.5 / 25.0 single nights; scrambled 5 false alarms (lh <=
   12.4) vs 6 unknown leads, one at lh 22 (near the CCD edge in a bad-background night: unconvincing).
+  2025-10-11 + 10-13 c28 (VR): with 100 fakes, m50 ~26.6 vs 26.1 / 26.2 single nights (+0.4, about the sqrt(2)
+  expected); the first test with 300 fakes showed no gain (too many fakes crowd one CCD). 0 false alarms.
+  2019-07-06/07/08 c28: the search hits its result cap (2,000,000 raw) even with 100 fakes, so its depth (~23.3) is
+  not valid: noisy nights flood the raw list. Needs a per-night weight or rejecting bad nights before stacking.
