@@ -28,5 +28,24 @@ Tasks: every non-archived DECam search with standard settings that has no such t
 range), runs with the most leads first, all false-alarm tests before depth tests. Each runs as
 `decam-run ... --offline`, which stops instead of downloading, and is only started if all its images and the
 image list are cached. Rules: one at a time; only when no other job waits, a lane is free and the GPU lock is free;
-at most `idle_per_day` (config, default 12) a day; `idle_work: false` turns it off; a task that fails twice is
+at most `idle_per_day` (config, default 48) a day; `idle_work: false` turns it off; a task that fails twice is
 skipped. Labels start with `[autopilot] [idle]`; the autopilot's hourly tick does not count idle jobs as busy.
+
+### Prototype search kinds (validated on cached images first)
+
+Before the tests above, the idle list runs two new search kinds on every cached night. Their runs are written
+ARCHIVED (`decam-run --prototype`, and always for `decam-multinight`): not on the site, not followed up, no MPC
+check, until they are validated:
+
+- **Fast movers** (40-150"/h, e.g. near-Earth asteroids): `decam-run --vmin-arcsec-h 40 --vmax-arcsec-h 150`
+  (4x4 binned coarse search, ~590k velocities, ~9 min per CCD), each with a false-alarm test and a depth test with
+  TRAILED fakes (`--inject-trailed`: a fake is smeared along its motion during each exposure; at 150"/h a 120-s
+  image trails 5"). First field (DEEP 2022-08-23 c28): 50% of trailed fakes pass at ~25.3, 0 false alarms. The
+  PSF-shape cuts reject part of the trailed fakes (found 83% vs passed 61% at 25.0-25.5): a trailed-PSF vetting is
+  a possible improvement. The point-source depth of the 6-60"/h search also ignores trailing (2" at 60"/h).
+- **Multi-night distant objects** (`decam-multinight RUN1 RUN2 ...`, `hunt/multinight.py`): the cached images of
+  single-night TNO runs of one field and CCD within 4 days, aligned to one grid, each night differenced against its
+  own median, all epochs (20 per night) in one stack, searched in `tno` mode (parallax correction at trial
+  distances, then a linear search). 2019-08-31 + 09-01 c28: Nereid found at lh 2356 (single nights 323 and 2266:
+  as expected for the combined S/N); depth m50 ~25.2 vs 24.5 / 25.0 single nights; scrambled 5 false alarms (lh <=
+  12.4) vs 6 unknown leads, one at lh 22 (near the CCD edge in a bad-background night: unconvincing).

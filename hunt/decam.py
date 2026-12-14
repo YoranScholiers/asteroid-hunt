@@ -700,19 +700,27 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
     return st
 
 
-def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, static_frac=0.5, bkg_mesh=BKG_MESH):
-    """Align, difference against the night's median, group consecutive exposures, mask -> Stack."""
+def reference_grid(img_path):
+    """(WCS header, shape) of one CCD image: the grid a sequence is aligned to."""
+    with fits.open(img_path) as h:
+        ext = next(x for x in h[1:] if x.data is not None)
+        return WCS(ext.header).to_header(relax=True), ext.data.shape
+
+
+def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, static_frac=0.5, bkg_mesh=BKG_MESH,
+                  ref=None):
+    """Align, difference against the night's median, group consecutive exposures, mask -> Stack.
+    ref: (wcs header, shape) of the grid to align to (multi-night searches: one grid for every night); default
+    the night's middle exposure."""
     t0 = time.time()
     ok = [(e, p) for e, p in zip(exposures, paths) if p is not None]
     wrong = [e["name"] for e, p in ok if _file_ccdnum(p[0]) != ccdnum]
     if wrong:      # fetch() checks this; a stale cache file must not sink the whole night
         log(f"DECam: dropping {len(wrong)} exposure(s) without CCD {ccdnum}: {', '.join(wrong[:5])}")
         ok = [(e, p) for e, p in ok if e["name"] not in set(wrong)]
-    ref_e, (ref_img, ref_msk) = ok[len(ok) // 2]
-    with fits.open(ref_img) as h:
-        ext = next(x for x in h[1:] if x.data is not None)
-        ref_hdr = WCS(ext.header).to_header(relax=True)
-        shape = ext.data.shape
+    if ref is None:
+        ref = reference_grid(ok[len(ok) // 2][1][0])
+    ref_hdr, shape = ref
     res = Parallel(n_jobs=n_jobs)(delayed(_load_one)(p[0], p[1], ccdnum, ref_hdr, shape) for _, p in ok)
     # CP photometric calibration failed for some exposures (no MAGZERO): scale them on the stars
     n_listed = len(exposures)

@@ -37,7 +37,8 @@ API = "http://127.0.0.1:8890/api"
 
 DEFAULTS = dict(enabled=False, nights_per_day=3, max_nights_per_field=3, ccds="28", ntfy_url="", ntfy_token="",
                 min_n=30, max_beta=15.0, min_gal_b=15.0, max_gap_days=4, min_free_gb=50, followups_per_day=6,
-                followup_gap_min=10, followup_items_per_day=48, idle_work=True, idle_per_day=12)
+                followup_gap_min=10, followup_items_per_day=48, idle_work=True, idle_per_day=48,
+                tests_first=False)   # user 2026-12-14: tests before follow-up pieces while tests are left (config)
 # max_gap_days 4: with one CCD (9x18 arcmin) a TNO at ~3"/h drifts ~5 arcmin in 4 days and stays on the chip;
 # main-belt asteroids (~30"/h) leave it within a day, so only consecutive nights can link those.
 # depth/usefulness bonus per filter for TNOs (mag-like): VR widest, TNOs are red (r/i better than g)
@@ -415,15 +416,17 @@ def _notify_tick(log):
         jobs = _api("/jobs")
         notify_jobs(cfg, state, jobs, log)
         refresh_site(jobs, log)
-        try:
-            from . import fuqueue
-            fuqueue.kick(cfg, state, jobs, submit, log)
-        except Exception as e:
-            log(f"follow-up queue: {e!r}")
+        from . import idle
+        tests_first = cfg.get("tests_first") and idle.pending(state)
+        if not tests_first:
+            try:
+                from . import fuqueue
+                fuqueue.kick(cfg, state, jobs, submit, log)
+            except Exception as e:
+                log(f"follow-up queue: {e!r}")
         try:                                  # free GPU time: one validation test on cached images (hunt/idle.py)
-            from . import idle
             jobs = _api("/jobs")              # again: the follow-up kick may just have queued a piece
-            idle.kick(cfg, state, jobs, submit, log)
+            idle.kick(cfg, state, jobs, submit, log, ignore_followup=bool(tests_first))
             idle.summarise(jobs, state, log)
         except Exception as e:
             log(f"idle work: {e!r}")

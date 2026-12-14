@@ -16,7 +16,7 @@ false-alarm rate matters most). They run as normal `decam-run --offline` jobs, s
 everything is cached. The only network use is the one small known-object lookup (SkyBoT) that every search does.
 
 Rules: one idle job at a time; only when no job is waiting, a lane is free and the GPU is not in use; at most
-`idle_per_day` (config, default 12) per day; a task that fails twice is skipped. Labelled "[autopilot] [idle] ...",
+`idle_per_day` (config, default 48) per day; a task that fails twice is skipped. Labelled "[autopilot] [idle] ...",
 and the autopilot does not count them as busy, so new nights and follow-up pieces are never held up by them.
 """
 import json
@@ -29,11 +29,20 @@ RUNS = DATA / "runs"
 TAG = "[idle]"
 MAX_ATTEMPTS = 2
 INJECT_N = 300
+MULTI_SPAN_DAYS = 4                 # nights of one field searched together (a TNO stays on one CCD that long)
+FAST_RANGE = (40, 150)              # "/h, fast-mover search (overlaps the 6-60"/h asteroid search for controls)
 # settings an idle test copies from its run; a run that used anything else non-default is left out (the tests are
 # meant for the standard search)
 COPIED = ("vmin_arcsec_h", "vmax_arcsec_h", "max_exposures", "max_epochs_decam", "coarse_bin")
 STANDARD = dict(tol=2.0, tol_coarse=3.0, lh_coarse=6.0, n_refine=3000, lh_min=10.0, lh_report=6.0, max_report=400,
                 near_mask_max=None, min_obs_frac=0.5, max_seeing=3.5, max_epochs=0)
+
+
+WHAT = {"scramble": "false-alarm test (scrambled times)", "inject": "depth test (fake objects)",
+        "multi": "multi-night distant-object search (prototype)",
+        "multi-scramble": "multi-night false-alarm test (prototype)", "multi-inject": "multi-night depth test (prototype)",
+        "fast": "fast-mover search (prototype)", "fast-scramble": "fast-mover false-alarm test (prototype)",
+        "fast-inject": "fast-mover depth test, trailed fakes (prototype)"}
 
 
 def is_idle_job(j):
@@ -116,17 +125,117 @@ def tasks(runs_dir=RUNS):
     return out
 
 
+def _done(runs_dir, name):
+    return (runs_dir / name / "run.json").exists()
+
+
+def _real(runs_dir, vmin, vmax):
+    """Newest standard real search per (night, CCD) with this speed range: {key: run info}."""
+    out = {}
+    for i in _runs(runs_dir):
+        s = i["settings"]
+        if s.get("scramble") or s.get("inject") or not i.get("maglim_median"):
+            continue
+        if not all(s.get(k, v) == v for k, v in STANDARD.items()):
+            continue
+        if (float(s.get("vmin_arcsec_h") or 0), float(s.get("vmax_arcsec_h") or 0)) != (vmin, vmax):
+            continue
+        k = _key(i)
+        if k not in out or i["_mtime"] > out[k]["_mtime"]:
+            out[k] = i
+    return out
+
+
+def _proposal(i):
+    s = i["settings"]
+    return i.get("proposal") if s["cmd"] == "decam-batch" else s.get("proposal")
+
+
+def prototype_tasks(runs_dir=RUNS):
+    """New search kinds being validated (user, 2026-12-14), all on cached images, runs written ARCHIVED:
+    multi-night distant-object searches (nights of one field within MULTI_SPAN_DAYS, same CCD and filter) and
+    fast-mover searches (FAST_RANGE "/h), each as the search itself + a false-alarm test + a depth test."""
+    out = []
+    tno = sorted(_real(runs_dir, 1.0, 6.0).values(), key=lambda i: str(i["night"]))
+    groups = {}
+    for i in tno:
+        g = (int(i["ccdnum"]), round(float(i["ra"]), 1), round(float(i["dec"]), 1), str(i.get("filter")))
+        groups.setdefault(g, []).append(i)
+    for g, runs in groups.items():
+        sets, cur = [], [runs[0]]
+        for i in runs[1:]:
+            from datetime import date
+            span = (date.fromisoformat(str(i["night"])[:10]) - date.fromisoformat(str(cur[0]["night"])[:10])).days
+            if span <= MULTI_SPAN_DAYS:
+                cur.append(i)
+            else:
+                sets.append(cur)
+                cur = [i]
+        sets.append(cur)
+        for rs in (x for x in sets if len(x) >= 2):
+            names = [i["_dir"].name for i in rs]
+            base = f"multi_{rs[0]['night']}+{len(rs) - 1}n_{float(rs[0]['ra']):.1f}_{float(rs[0]['dec']):+.1f}_c{g[0]:02d}"
+            lo = round(max(float(i["maglim_median"]) for i in rs) - 0.4, 1)
+            for kind, extra, final in (("multi", [], base),
+                                       ("multi-scramble", ["--scramble"], base + "_scr_scrambled"),
+                                       ("multi-inject", ["--inject", str(INJECT_N), "--inject-mag", f"{lo:.1f}",
+                                                         f"{lo + 3.0:.1f}"], base + "_inj_inj300")):
+                if _done(runs_dir, final):
+                    continue
+                name = base + ("_scr" if kind == "multi-scramble" else "_inj" if kind == "multi-inject" else "")
+                out.append(dict(kind=kind, cmd="decam-multinight", base=names[0], bases=names, name=name,
+                                args=names + ["--name", name] + extra, key=f"{kind}:{base}",
+                                night=str(rs[0]["night"]), ccd=g[0], proposal=None))
+    for i in sorted(_real(runs_dir, 6.0, 60.0).values(), key=lambda i: -(i.get("n_pass") or 0)):
+        s = i["settings"]
+        base = i["_dir"].name
+        stem = base[:-4] if base.endswith("_mba") else base
+        args = ["--night", str(i["night"]), "--ra", str(i["ra"]), "--dec", str(i["dec"]), "--ccd", str(i["ccdnum"])]
+        if _proposal(i):
+            args += ["--proposal", str(_proposal(i))]
+        args += ["--vmin-arcsec-h", str(FAST_RANGE[0]), "--vmax-arcsec-h", str(FAST_RANGE[1]),
+                 "--max-exposures", str(s.get("max_exposures") or 40), "--coarse-bin", "4",
+                 "--offline", "--no-mpc-check", "--prototype", "--seed", "1"]
+        lo = round(float(i["maglim_median"]) - 1.0, 1)
+        for kind, extra, name, final in (
+                ("fast", [], stem + "_fast", stem + "_fast"),
+                ("fast-scramble", ["--scramble"], stem + "_fast_scramble", stem + "_fast_scramble_scrambled"),
+                ("fast-inject", ["--inject", str(INJECT_N), "--inject-mag", f"{lo:.1f}", f"{lo + 3.0:.1f}",
+                                 "--inject-trailed"], stem + "_fast_inj", stem + "_fast_inj_inj300")):
+            if _done(runs_dir, final):
+                continue
+            out.append(dict(kind=kind, cmd="decam-run", base=base, bases=[base], name=name,
+                            args=args + ["--name", name] + extra, key=f"{kind}:{base}", night=str(i["night"]),
+                            ccd=int(i["ccdnum"]), proposal=_proposal(i)))
+    return out
+
+
 def cached(task, runs_dir=RUNS):
     """True if the task's images and image list are all on disk (so `--offline` will not stop it)."""
     from . import decam as D
-    ex_file = runs_dir / task["base"] / "exposures.json"
-    if not ex_file.exists() or not D.query_cached(task["night"], task.get("proposal")):
+    if task.get("cmd", "decam-run") == "decam-run" and not D.query_cached(task["night"], task.get("proposal")):
         return False
-    return D.missing_files(json.loads(ex_file.read_text()), task["ccd"]) == 0
+    for b in task.get("bases") or [task["base"]]:
+        ex_file = runs_dir / b / "exposures.json"
+        if not ex_file.exists():
+            return False
+        ccd = int(json.loads((runs_dir / b / "run.json").read_text())["ccdnum"]) if (runs_dir / b / "run.json").exists() \
+            else task["ccd"]
+        if D.missing_files(json.loads(ex_file.read_text()), ccd):
+            return False
+    return True
 
 
-def kick(cfg, state, jobs, submit, log=print, runs_dir=RUNS, cache_check=cached):
-    """Start one idle test if the machine is free. Returns a short reason (logged)."""
+def pending(state, runs_dir=RUNS):
+    """True while idle tests are left that can run (cached, not failed twice)."""
+    attempts = state.get("idle_attempts", {})
+    return any(attempts.get(t["key"], 0) < MAX_ATTEMPTS and cached(t, runs_dir)
+               for t in prototype_tasks(runs_dir) + tasks(runs_dir))
+
+
+def kick(cfg, state, jobs, submit, log=print, runs_dir=RUNS, cache_check=cached, ignore_followup=False):
+    """Start one idle test if the machine is free. Returns a short reason (logged).
+    ignore_followup (config tests_first): follow-up pieces don't make the tests wait (they are not started then)."""
     if not cfg.get("idle_work", True):
         return "idle work is off"
     idle_jobs = [j for j in jobs if is_idle_job(j)]
@@ -139,22 +248,23 @@ def kick(cfg, state, jobs, submit, log=print, runs_dir=RUNS, cache_check=cached)
             state["idle_failed_seen"] = (state["idle_failed_seen"] + [j["id"]])[-200:]
     if any(j["status"] in ("queued", "running") for j in idle_jobs):
         return "an idle test is already queued or running"
-    if any(j["status"] == "queued" for j in jobs):
+    fu = (lambda j: j.get("cmd") == "followup-next") if ignore_followup else (lambda j: False)
+    if any(j["status"] == "queued" and not fu(j) for j in jobs):
         return "other jobs are waiting"
     if sum(j["status"] == "running" for j in jobs) >= 2:
         return "both lanes are busy"
     from .gpulock import holder
-    if holder():
+    if holder() and not (ignore_followup and any(fu(j) and j["status"] == "running" for j in jobs)):
         return "the GPU is in use"
     today = time.strftime("%Y-%m-%d", time.gmtime())
     used = state.setdefault("idle_jobs", {}).get(today, 0)
-    if used >= cfg.get("idle_per_day", 12):
+    if used >= cfg.get("idle_per_day", 48):
         return "today's idle budget is used"
-    for t in tasks(runs_dir):
+    for t in prototype_tasks(runs_dir) + tasks(runs_dir):
         if attempts.get(t["key"], 0) >= MAX_ATTEMPTS or not cache_check(t, runs_dir):
             continue
-        what = "false-alarm test (scrambled times)" if t["kind"] == "scramble" else "depth test (fake objects)"
-        submit("decam-run", t["args"], f"{TAG} {what} {t['base']} key={t['key']}")
+        what = WHAT.get(t["kind"], t["kind"])
+        submit(t.get("cmd", "decam-run"), t["args"], f"{TAG} {what} {t['base']} key={t['key']}")
         state["idle_jobs"][today] = used + 1
         state["idle_jobs"] = dict(sorted(state["idle_jobs"].items())[-30:])
         log(f"idle work: queued {t['key']}")

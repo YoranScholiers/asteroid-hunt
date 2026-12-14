@@ -25,6 +25,9 @@ class TestIdle(unittest.TestCase):
     def setUp(self):
         from hunt import idle
         self.I = idle
+        p = mock.patch.object(idle, "prototype_tasks", return_value=[])     # tested separately below
+        p.start()
+        self.addCleanup(p.stop)
         self.root = Path(tempfile.mkdtemp())
         make_run(self.root, "decam_a_c28", n_pass=2)                                   # TNO speeds, 2 leads
         make_run(self.root, "decam_a_c28_mba", n_pass=9, vmin_arcsec_h=6.0, vmax_arcsec_h=60.0, coarse_bin=4,
@@ -73,7 +76,7 @@ class TestIdle(unittest.TestCase):
         self.assertEqual(len(self._kick([dict(id="5", status="running", label="x", cmd="followup-next")])[1]), 1)
         # daily budget
         import time
-        st = dict(idle_jobs={time.strftime("%Y-%m-%d", time.gmtime()): 12})
+        st = dict(idle_jobs={time.strftime("%Y-%m-%d", time.gmtime()): 48})
         self.assertEqual(self._kick([], state=st)[1], [])
 
     def test_failed_twice_is_skipped(self):
@@ -122,3 +125,45 @@ class TestIdle(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPrototypeTasks(unittest.TestCase):
+    def test_multinight_groups_and_fast(self):
+        from hunt import idle
+        root = Path(tempfile.mkdtemp())
+        for n in ("2019-08-31", "2019-09-01", "2019-09-09"):       # the third is 9 days later: its own group
+            make_run(root, f"decam_{n}_c28", night=n)
+            make_run(root, f"decam_{n}_c28_mba", night=n, vmin_arcsec_h=6.0, vmax_arcsec_h=60.0, coarse_bin=4)
+        t = idle.prototype_tasks(root)
+        multi = [x for x in t if x["cmd"] == "decam-multinight"]
+        self.assertEqual({x["kind"] for x in multi}, {"multi", "multi-scramble", "multi-inject"})
+        self.assertTrue(all(x["bases"] == ["decam_2019-08-31_c28", "decam_2019-09-01_c28"] for x in multi))
+        fast = [x for x in t if x["kind"] == "fast"]
+        self.assertEqual(len(fast), 3)
+        a = fast[0]["args"]
+        self.assertIn("--prototype", a)
+        self.assertIn("--offline", a)
+        self.assertEqual(a[a.index("--vmin-arcsec-h") + 1], "40")
+        self.assertTrue(fast[0]["name"].endswith("_c28_fast"))
+        inj = next(x for x in t if x["kind"] == "fast-inject")
+        self.assertIn("--inject-trailed", inj["args"])
+        # done ones drop out
+        (root / multi[0]["name"]).mkdir()
+        (root / multi[0]["name"] / "run.json").write_text("{}")
+        self.assertNotIn(multi[0]["key"], [x["key"] for x in idle.prototype_tasks(root)])
+
+
+class TestTestsFirst(unittest.TestCase):
+    def test_followup_does_not_block_tests(self):
+        from hunt import idle
+        root = Path(tempfile.mkdtemp())
+        make_run(root, "decam_a_c28_mba", n_pass=3, vmin_arcsec_h=6.0, vmax_arcsec_h=60.0, coarse_bin=4)
+        jobs = [dict(id="1", status="running", cmd="followup-next", label="[autopilot] follow-up item")]
+        sub = []
+        with mock.patch("hunt.gpulock.holder", return_value={"what": "followup"}):
+            msg = idle.kick({}, {}, jobs, lambda c, a, l: sub.append(c), log=lambda *a: None, runs_dir=root,
+                            cache_check=lambda t, r: True)
+            self.assertEqual(sub, [])                       # normal rule: the GPU is in use
+            idle.kick({}, {}, jobs, lambda c, a, l: sub.append(c), log=lambda *a: None, runs_dir=root,
+                      cache_check=lambda t, r: True, ignore_followup=True)
+        self.assertEqual(sub, ["decam-run"])

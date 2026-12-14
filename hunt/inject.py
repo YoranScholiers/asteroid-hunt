@@ -20,9 +20,22 @@ def _add_psf(img, x, y, flux, sigma, r=7):
     return True
 
 
+def _add_trail(img, x, y, flux, sigma, dx, dy):
+    """A point source smeared along (dx, dy) px (its motion during the exposure): flux split over sub-steps of
+    <= 0.5 px. Returns True if most of it landed."""
+    L = float(np.hypot(dx, dy))
+    k = max(1, int(np.ceil(L / 0.5)))
+    if k == 1:
+        return _add_psf(img, x, y, flux, sigma)
+    f = np.linspace(-0.5, 0.5, k)
+    return sum(_add_psf(img, x + a * dx, y + a * dy, flux / k, sigma, r=7) for a in f) > k / 2
+
+
 def inject(stack, n, mode, mag_range=(19.0, 22.5), dist_range=(30.0, 120.0), vmax_mba=1500.0, seed=1,
-           min_frac=0.7, vmin_frac=0.1):
-    """Returns truth: list of dicts with mag, dist, track (T,2) native geocentric pixels."""
+           min_frac=0.7, vmin_frac=0.1, trailed=False):
+    """Returns truth: list of dicts with mag, dist, track (T,2) native geocentric pixels.
+    trailed: smear each fake along its motion during one epoch's exposure (stack.exptime), as real fast movers are
+    (2026-12-14; matters above ~30"/h: 60"/h in 120 s = 2"). Off by default: the validated depths used points."""
     rng = np.random.default_rng(seed)
     H, W = stack.shape
     zt = stack.zt
@@ -51,7 +64,12 @@ def inject(stack, n, mode, mag_range=(19.0, 22.5), dist_range=(30.0, 120.0), vma
         if inb.mean() < min_frac:
             continue
         flux = 10 ** (-0.4 * (mag - ZP_COMMON))
-        placed = sum(_add_psf(stack.sci[t], g[t, 0], g[t, 1], flux, stack.sigma_psf[t]) for t in range(len(zt)))
+        if trailed:
+            dxy = v * float(stack.exptime) / 86400.0          # px moved during one exposure
+            placed = sum(_add_trail(stack.sci[t], g[t, 0], g[t, 1], flux, stack.sigma_psf[t], *dxy)
+                         for t in range(len(zt)))
+        else:
+            placed = sum(_add_psf(stack.sci[t], g[t, 0], g[t, 1], flux, stack.sigma_psf[t]) for t in range(len(zt)))
         if placed < min_frac * len(zt):
             continue
         truth.append(dict(mag=mag, dist=d, vx=v[0], vy=v[1], track=g, epochs_placed=placed))

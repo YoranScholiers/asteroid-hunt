@@ -9,6 +9,7 @@
   link                          link candidates of different nights
   decam-recover                 forced search for a run's candidates on other nights / in other filters
   mpc-check                     JPL sb_ident + MPC near-duplicate check (automatic after real searches)
+  decam-multinight              PROTOTYPE: several cached nights of one CCD searched together (distant objects)
   status-page                   public status page: progress only, from allow-listed fields
   export-site                   read-only static website of the results (positions of unconfirmed candidates withheld)
   flags                         sanity flags: plain-language warnings about suspicious runs (automatic)
@@ -173,7 +174,8 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
     if opts.inject:
         truth = inj.inject(st, opts.inject, mode, mag_range=tuple(opts.inject_mag),
                            dist_range=(opts.dmin, opts.dmax), vmax_mba=opts.vmax_mba, seed=opts.seed,
-                           vmin_frac=max(0.1, opts.vmin_mba / max(opts.vmax_mba, 1e-9)))
+                           vmin_frac=max(0.1, opts.vmin_mba / max(opts.vmax_mba, 1e-9)),
+                           trailed=getattr(opts, "inject_trailed", False))
         log(f"injected {len(truth)} synthetic objects, mag {opts.inject_mag[0]}..{opts.inject_mag[1]}")
 
     t = time.time()
@@ -322,6 +324,10 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
     from .gpulock import gpu_lock
     name, outdir, reuse, log = _open_run(name or f"decam_{night}_{ra:.1f}_{dec:+.1f}_c{ccdnum:02d}", opts)
     T0, timing = time.time(), {}
+    if getattr(opts, "prototype", False):      # new search kinds: kept off the site and out of follow-up
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "ARCHIVED").write_text(f"archived {time.strftime('%Y-%m-%d %H:%M')} (prototype search kind, "
+                                         "not validated yet: not on the site, not followed up)\n")
     log(f"== {name}  DECam night {night}  RA {ra} Dec {dec}  CCD {ccdnum}")
     if reuse:
         ex = json.loads((outdir / "exposures.json").read_text())
@@ -1033,6 +1039,8 @@ def _search_opts(p):
     g.add_argument("--max-epochs", type=int, default=0)
     g.add_argument("--inject", type=int, default=0, help="inject N synthetic objects (recovery test)")
     g.add_argument("--inject-mag", type=float, nargs=2, default=[18.5, 22.5])
+    g.add_argument("--inject-trailed", action="store_true",
+                   help="fakes smeared along their motion during each exposure (use for fast searches)")
     g.add_argument("--offline", action="store_true", help="cached images only (ZTF: don't contact IRSA; DECam: stop instead of downloading)")
     g.add_argument("--scramble", action="store_true", help="shuffle image order: false-positive calibration run")
     g.add_argument("--no-mpc-check", action="store_true", help="skip the automatic JPL/MPC identity check")
@@ -1153,6 +1161,8 @@ def main(argv=None):
     dr.add_argument("--vmax-arcsec-h", type=float, default=6.0, help="6\"/h covers TNOs and slow Centaurs")
     dr.add_argument("--max-exposures", type=int, default=0)
     dr.add_argument("--max-epochs-decam", type=int, default=40, help="consecutive exposures are grouped to this many epochs")
+    dr.add_argument("--prototype", action="store_true",
+                    help="new search kind being validated: write the run ARCHIVED (not on the site, not followed up)")
     _search_opts(dr)
     dr.set_defaults(func=cmd_decam_run)
 
@@ -1234,6 +1244,8 @@ def main(argv=None):
     ex = sub.add_parser("export-site", help="read-only static copy of the results (for a public web server)")
     ex.add_argument("--out", default="/data/site")
     ex.set_defaults(func=lambda a: __import__("hunt.export", fromlist=["export"]).export(a.out))
+
+    __import__("hunt.multinight", fromlist=["add_parser"]).add_parser(sub, _search_opts)
 
     sp = sub.add_parser("status-page", help="write the public status page now (site/status.html + status.json); "
                         "the notify timer does this every 5 minutes")

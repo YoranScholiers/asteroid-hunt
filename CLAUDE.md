@@ -63,6 +63,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   the GPU are free; <= `idle_per_day` (12); `[idle]` jobs never block the tick or the site export. Injection runs
   refresh /data/validation/injection_depth.ecsv. First result: 2019-09-01 c35 asteroid-speed scramble = 27 false
   alarms (base run 69 leads, background flag): CCD 35 leads are weak evidence.
+  Before those, PROTOTYPE kinds (ARCHIVED runs, user 2026-12-14): fast movers 40-150"/h (`decam-run --prototype`,
+  trailed fakes `--inject-trailed`) and multi-night distant objects (`decam-multinight`, hunt/multinight.py;
+  dashboard cmd, kind local). Results in docs/autopilot.md. Don't un-archive them before reviewing the tests.
 - Archiving a run (dashboard) asks for a reason, stored in `runs/<run>/ARCHIVED` as `archived <time> (<reason>)`.
 - `revet <run>` re-applies the cuts from `search_results.npz` (no search, no download). Use it after changing
   vetting code. Re-run injection/scramble runs too, to check that the change doesn't hurt completeness or false positives.

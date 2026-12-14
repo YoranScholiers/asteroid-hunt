@@ -35,7 +35,7 @@ WHAT = {
     "colour-image": "Make a colour picture", "photcal": "Calibrate brightness", "flags": "Run sanity checks",
     "export-site": "Update this website", "autopilot": "Autopilot check", "plan": "Plan new fields",
     "decam-plan": "Plan new fields", "decam-pointings": "Index DECam pointings", "cfht-index": "Index CFHT images",
-    "cfht-sequences": "Index CFHT image sequences",
+    "cfht-sequences": "Index CFHT image sequences", "decam-multinight": "Search several nights together (distant objects)",
 }
 STATES = {"queued", "running", "done", "failed", "cancelled", "interrupted", "stopped (IRSA down)"}
 KINDS = {"download", "network", "local"}
