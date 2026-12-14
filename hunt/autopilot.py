@@ -30,7 +30,8 @@ DATA = Path("/data")
 STATE = DATA / "autopilot" / "state.json"
 CONFIG = DATA / "autopilot" / "config.json"
 PLAN = DATA / "plans" / "autopilot_tno.ecsv"
-BUSY_CMDS = {"decam-batch", "decam-run", "decam-recover", "mpc-check", "decam-followup", "decam-autofollow"}   # running one of these: don't queue more
+BUSY_CMDS = {"decam-batch", "decam-run", "decam-recover", "decam-followup", "decam-autofollow"}   # running one of these: don't queue more
+# (mpc-check left out 2026-12-14: a "network" job that only asks JPL/MPC; it held up the whole hourly tick)
 SEQUENCES = DATA / "decam" / "sequences.json"
 API = "http://127.0.0.1:8890/api"
 
@@ -431,6 +432,8 @@ def tick(log=print, dry=False):
 def _tick(log, dry):
     cfg = config()
     state = _load(STATE, {})
+    if not dry:
+        state["last_tick"] = time.time()           # shown on the dashboard's Automation page
     now = datetime.now(timezone.utc)
     today = now.date().isoformat()
 

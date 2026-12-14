@@ -202,35 +202,57 @@ def _finish_stage(run, stage, log):
 
 
 # ------------------------------------------------------------------ the pacing (called every few minutes)
-def kick(cfg, state, jobs, submit, log=print):
+def kick(cfg, state, jobs, submit, log=print, force=False):
     """Queue one `followup-next` job if none is queued/running, the gap since the last one has passed and today's
-    budget is not used up. Items left 'running' by a crashed job go back to the queue (or fail after MAX_ATTEMPTS)."""
-    if not QUEUE.exists() or not cfg.get("enabled"):
-        return
+    budget is not used up. Items left 'running' by a crashed job go back to the queue (or fail after MAX_ATTEMPTS).
+    force (dashboard button "do next piece now"): skip the gap and the autopilot's on/off switch; still one piece
+    at a time, not while paused, within the daily budget. Returns a short reason (shown on the dashboard)."""
+    if not QUEUE.exists():
+        return "the follow-up queue is empty"
+    if not cfg.get("enabled") and not force:
+        return "autopilot is off"
     active = [j for j in jobs if j.get("cmd") == "followup-next" and j["status"] in ("queued", "running")]
     if active:
-        return
+        return "a follow-up piece is already queued or running"
     with _locked() as q:
         for i in q["items"]:
             if i["status"] == "running":       # its job is gone
                 i["status"] = "queued" if i["attempts"] < MAX_ATTEMPTS else "failed"
         todo = [i for i in q["items"] if i["status"] == "queued"]
     if not todo:
-        return
+        return "nothing waiting"
     now = time.time()
     pause = state.get("pause_until")
     if pause:
         from datetime import datetime, timezone
         if datetime.now(timezone.utc) < datetime.fromisoformat(pause):
-            return
-    if now - state.get("followup_last_kick", 0) < 60 * cfg.get("followup_gap_min", 10):
-        return
+            return f"paused until {pause}"
+    if not force and now - state.get("followup_last_kick", 0) < 60 * cfg.get("followup_gap_min", 10):
+        return "waiting for the gap between pieces"
     today = time.strftime("%Y-%m-%d", time.gmtime())
     used = state.setdefault("followup_items", {}).get(today, 0)
     if used >= cfg.get("followup_items_per_day", 48):
-        return
-    submit("followup-next", [], f"follow-up item ({len(todo)} waiting)")
+        return "today's budget of pieces is used"
+    submit("followup-next", [], f"follow-up item ({len(todo)} waiting)" + (" (started by hand)" if force else ""))
     state["followup_last_kick"] = now
     state["followup_items"][today] = used + 1
     state["followup_items"] = dict(sorted(state["followup_items"].items())[-30:])
     log(f"follow-up queue: queued one item ({len(todo)} waiting)")
+    return "queued one piece"
+
+
+def retry(key, log=print):
+    """Put a failed item back in the queue (dashboard button) with a fresh attempt count."""
+    with _locked() as q:
+        item = next((i for i in q["items"] if i["key"] == key), None)
+        if item is None:
+            raise KeyError(f"no follow-up item {key}")
+        if item["status"] != "failed":
+            raise ValueError(f"item {key} is {item['status']}, not failed")
+        item.update(status="queued", attempts=0, last_error=item.pop("error", None), retried=_now())
+        r = q["runs"].get(item["run"], {})
+        if r.get("state") == "done":     # its run was wrapped up without it: finish that stage again afterwards
+            had_b = any(i["run"] == item["run"] and i.get("stage") == "B" for i in q["items"])
+            r["state"] = "B" if had_b else item.get("stage", "A")      # never plan stage B twice
+    log(f"follow-up item {key}: back in the queue")
+    return item

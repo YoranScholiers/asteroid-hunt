@@ -26,6 +26,40 @@ class TestJobKinds(unittest.TestCase):
         self.assertEqual(D.pick_next([j(0, "revet", "running"), j(1, "decam-run"), j(2, "flags")])["id"], 1)
         self.assertIsNone(D.pick_next([j(0, "revet", "done")]))
 
+    def test_start_next_moves_to_front(self):
+        D = self.D
+        j = lambda i, cmd, st="queued", **k: dict(id=i, cmd=cmd, status=st, **k)
+        self.assertEqual(D.pick_next([j(1, "decam-run"), j(2, "decam-run", front=5.0)])["id"], 2)
+        # two pressed: the first one pressed goes first
+        self.assertEqual(D.pick_next([j(1, "revet", front=9.0), j(2, "revet", front=5.0), j(3, "revet")])["id"], 2)
+        # a download job runs: a local job still goes before a download job that was moved to the front
+        self.assertEqual(D.pick_next([j(0, "decam-run", "running"), j(1, "decam-run", front=1.0),
+                                      j(2, "flags")])["id"], 2)
+
+    def test_automation_shows_no_secrets_and_pause_resume(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from hunt import autopilot as A, fuqueue as Q
+        D = self.D
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "config.json").write_text('{"enabled": true, "ntfy_token": "SECRET", "ntfy_url": "https://x/y"}')
+            with mock.patch.object(A, "STATE", d / "state.json"), mock.patch.object(A, "CONFIG", d / "config.json"), \
+                    mock.patch.object(Q, "QUEUE", d / "queue.json"):
+                out = D.automation()
+                self.assertNotIn("SECRET", repr(out))
+                self.assertNotIn("https://x/y", repr(out))
+                self.assertFalse(out["autopilot"]["paused"])
+                D.automation_action("pause", {"hours": 2})
+                self.assertTrue(D.automation()["autopilot"]["paused"])
+                with self.assertRaises(ValueError):
+                    D.automation_action("pause", {"hours": 9999})
+                D.automation_action("resume", {})
+                self.assertFalse(D.automation()["autopilot"]["paused"])
+                with self.assertRaises(FileNotFoundError):
+                    D.automation_action("nonsense", {})
+
 
 if __name__ == "__main__":
     unittest.main()

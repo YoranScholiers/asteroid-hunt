@@ -64,6 +64,39 @@ class TestFollowupQueue(unittest.TestCase):
         Q.kick(dict(cfg, enabled=False), {}, [], sub, log=lambda *a: None)
         self.assertEqual(sub.call_count, 1)
 
+    def test_kick_force_skips_gap_and_switch_but_not_one_at_a_time(self):
+        Q = self.Q
+        Q.enqueue_run("r", log=lambda *a: None)
+        sub, cfg = mock.Mock(), dict(enabled=False, followup_gap_min=10, followup_items_per_day=48)
+        state = {"followup_last_kick": __import__("time").time()}            # gap not over, autopilot off
+        self.assertEqual(Q.kick(cfg, state, [], sub, log=lambda *a: None), "autopilot is off")
+        self.assertEqual(Q.kick(dict(cfg, enabled=True), state, [], sub, log=lambda *a: None),
+                         "waiting for the gap between pieces")
+        busy = [dict(cmd="followup-next", status="queued")]
+        self.assertIn("already", Q.kick(cfg, state, busy, sub, log=lambda *a: None, force=True))
+        self.assertEqual(sub.call_count, 0)
+        self.assertEqual(Q.kick(cfg, state, [], sub, log=lambda *a: None, force=True), "queued one piece")
+        self.assertEqual(sub.call_count, 1)
+        self.assertIn("paused", Q.kick(cfg, {"pause_until": "2999-01-01T00:00:00+00:00"}, [], sub,
+                                       log=lambda *a: None, force=True))
+        self.assertEqual(sub.call_count, 1)
+
+    def test_retry_failed_item(self):
+        Q, F = self.Q, self.Q.F
+        Q.enqueue_run("r", log=lambda *a: None)
+        with mock.patch.object(F, "_leads", side_effect=RuntimeError("boom")):
+            for _ in range(2):
+                with self.assertRaises(RuntimeError):
+                    Q.run_next(log=lambda *a: None)
+        with self.assertRaises(KeyError):
+            Q.retry("999999", log=lambda *a: None)
+        item = Q.retry("000001", log=lambda *a: None)
+        self.assertEqual((item["status"], item["attempts"]), ("queued", 0))
+        self.assertIn("boom", item["last_error"])
+        with self.assertRaises(ValueError):                               # only failed items
+            Q.retry("000001", log=lambda *a: None)
+        self.assertEqual(len(Q.pending()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

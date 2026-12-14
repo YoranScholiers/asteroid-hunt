@@ -33,14 +33,15 @@ PORT = int(os.environ.get("DASHBOARD_PORT", "8890"))
 TOKEN = os.environ.get("DASHBOARD_TOKEN") or os.environ.get("JUPYTER_TOKEN") or ""
 ALLOWED_CMDS = {"orbit", "run", "revet", "plan", "batch", "ades", "decam-pointings", "decam-run", "decam-plan",
                 "decam-batch", "link", "decam-recover", "mpc-check", "flags", "export-site", "ades-link",
-                "cfht-index", "cfht-sequences", "decam-followup", "decam-autofollow", "followup-next", "followup-queue", "cfht-run", "colour-image", "photcal"}
+                "cfht-index", "cfht-sequences", "decam-followup", "decam-autofollow", "followup-next", "followup-queue", "cfht-run", "colour-image", "photcal",
+                "autopilot"}
 # Job kinds (BOINC-style, user 2026-12-14): what a job may wait on. "download" = may fetch images from an archive
 # (slow: NOIRLab is tape-backed), "network" = small lookups only (JPL/MPC/catalogues), "local" = data on disk only.
 JOB_KINDS = {
     "download": {"run", "batch", "plan", "decam-pointings", "decam-run", "decam-plan", "decam-batch", "decam-recover",
                  "decam-followup", "decam-autofollow", "followup-next", "cfht-index", "cfht-run", "colour-image",
                  "photcal", "ades", "ades-link"},
-    "network": {"mpc-check", "revet"},
+    "network": {"mpc-check", "revet", "autopilot"},
     "local": {"orbit", "link", "flags", "export-site", "cfht-sequences", "followup-queue"},
 }
 
@@ -56,6 +57,8 @@ def pick_next(jobs):
     queued = [j for j in jobs if j["status"] == "queued"]
     if not queued:
         return None
+    # "start next" (dashboard button) moves a job to the front; among those, the first one pressed goes first
+    queued = sorted(queued, key=lambda j: (0, j["front"]) if j.get("front") else (1, 0))
     busy = any(j["status"] == "running" and job_kind(j["cmd"]) == "download" for j in jobs)
     if busy:
         other = next((j for j in queued if job_kind(j["cmd"]) != "download"), None)
@@ -484,6 +487,18 @@ class Jobs:
                 self._save(j)
             return j
 
+    def front(self, jid):
+        """Dashboard "start next": the job goes before the other queued jobs (still at most MAX_PARALLEL at a time,
+        and while a download job runs a waiting local job still goes first, see pick_next)."""
+        with self.lock:
+            j = self.get(jid)
+            if j["status"] != "queued":
+                raise ValueError(f"job {jid} is {j['status']}, not queued")
+            j["front"] = time.time()
+            self._save(j)
+        self.wake.set()
+        return j
+
     def _worker(self):
         while True:
             with self.lock:
@@ -517,6 +532,69 @@ class Jobs:
 
 
 JOBQ = None
+
+
+# ------------------------------------------------------------------ automation (autopilot + follow-up queue)
+AUTOPILOT_SHOWN = ("enabled", "nights_per_day", "followup_gap_min", "followup_items_per_day")   # never the ntfy token
+
+
+def automation():
+    """What the autopilot and the follow-up worker are doing (read-only)."""
+    from . import autopilot as A, fuqueue as Q
+    cfg = A.config()
+    st = A._load(A.STATE, {})
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    pause = st.get("pause_until")
+    try:
+        paused = bool(pause) and datetime.now().astimezone() < datetime.fromisoformat(pause)
+    except ValueError:
+        paused = False
+    q = json.loads(Q.QUEUE.read_text()) if Q.QUEUE.exists() else {"items": [], "runs": {}}
+    items = q.get("items", [])
+    counts = {}
+    for i in items:
+        counts[i["status"]] = counts.get(i["status"], 0) + 1
+    shown = [i for i in items if i["status"] != "done"] + [i for i in items if i["status"] == "done"][-20:]
+    fields = ("key", "type", "run", "stage", "night", "filter", "ccd", "ids", "status", "attempts", "error",
+              "last_error", "added", "started", "ended")
+    gap = 60 * cfg.get("followup_gap_min", 10)
+    return dict(
+        autopilot=dict({k: cfg.get(k) for k in AUTOPILOT_SHOWN}, paused=paused, pause_until=pause if paused else None,
+                       nights_today=st.get("nights_queued", {}).get(today, 0), last_tick=st.get("last_tick")),
+        followup=dict(counts=counts, items=[{k: i.get(k) for k in fields if k in i} for i in shown],
+                      runs={r: v.get("state") for r, v in q.get("runs", {}).items()},
+                      items_today=st.get("followup_items", {}).get(today, 0),
+                      last_kick=st.get("followup_last_kick"),
+                      next_allowed=(st.get("followup_last_kick") or 0) + gap))
+
+
+def automation_action(action, body):
+    """Dashboard buttons. Each one does one small thing; nothing here talks to an archive itself."""
+    from . import autopilot as A, fuqueue as Q
+    from datetime import timedelta, timezone
+    if action == "tick":                      # the hourly check, now (as a normal job, so it shows in Jobs)
+        return dict(job=JOBQ.submit("autopilot", ["tick"], "[autopilot] check started by hand"))
+    if action in ("pause", "resume", "next"):
+        with A._StateLock():
+            st = A._load(A.STATE, {})
+            if action == "pause":
+                hours = float(body.get("hours", 24))
+                if not 0 < hours <= 24 * 14:
+                    raise ValueError("hours must be between 0 and 336")
+                st["pause_until"] = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+                msg = f"paused for {hours:g} h"
+            elif action == "resume":
+                st.pop("pause_until", None)
+                msg = "resumed"
+            else:
+                msg = Q.kick(A.config(), st, JOBQ.all(),
+                             lambda c, a, l: JOBQ.submit(c, a, f"[autopilot] {l}"), log=lambda *a: None, force=True)
+            A._save(A.STATE, st)
+        return dict(message=msg)
+    if action == "retry":
+        Q.retry(str(body["key"]), log=lambda *a: None)
+        return dict(message=f"item {body['key']} is back in the queue")
+    raise FileNotFoundError(action)
 
 
 def reports():
@@ -632,6 +710,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, list(reversed(JOBQ.all()))[:200])
         if path == "/api/reports":
             return self._send(200, reports())
+        if path == "/api/automation":
+            return self._send(200, automation())
         if path == "/api/plans":
             return self._send(200, list_plans())
         if path == "/api/log":
@@ -674,6 +754,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, JOBQ.submit(body.get("cmd"), body.get("args", []), body.get("label", "")))
             if path.startswith("/api/jobs/") and path.endswith("/cancel"):
                 return self._send(200, JOBQ.cancel(path.split("/")[3]))
+            if path.startswith("/api/jobs/") and path.endswith("/front"):
+                return self._send(200, JOBQ.front(path.split("/")[3]))
+            if path.startswith("/api/automation/"):
+                return self._send(200, automation_action(path.split("/")[3], body))
             if path == "/api/reports/submitted":
                 from . import submissions
                 members = []

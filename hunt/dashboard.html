@@ -54,7 +54,7 @@ white-space:pre-wrap;word-break:break-all;max-height:520px;overflow:auto;margin:
   <h1>☄ asteroid-hunt</h1>
   <nav id="nav">
     <a href="#/overview">Overview</a><a href="#/runs">Runs</a><a href="#/jobs">Jobs</a>
-    <a href="#/plans">Plans</a><a href="#/links">Links</a><a href="#/reports">Reports</a><a href="#/sky">Sky</a><a href="#/help">Help</a>
+    <a href="#/automation">Automation</a><a href="#/plans">Plans</a><a href="#/links">Links</a><a href="#/reports">Reports</a><a href="#/sky">Sky</a><a href="#/help">Help</a>
   </nav>
   <label class="mute small" style="margin-left:auto" title="Pause the automatic page refresh"><input type="checkbox" id="autoref"> auto-refresh</label>
   <span id="clock" class="mute small" style="margin-left:12px"></span>
@@ -261,6 +261,7 @@ pages.run = async (app, name, params) => {
       <button id="archedit" title="change the archive reason">edit reason</button>` : ""}
     <button id="arch" title="archived runs leave the review list and the default run list; nothing is deleted">${R.archived ? "Unarchive" : "Archive"}</button>
     ${R.has_index ? `<a class="btn" target="_blank" href="${runFile("index.html")}">HTML report ↗</a>` : ""}
+    <button id="fuadd" title="look for this run's leads on other nights, one small piece at a time (Automation page)">Add to follow-up</button>
     <span class="row"><input id="lhmin" type="number" step="0.5" value="${fmt((i.settings||{}).lh_min)}" title="minimum score">
     <button id="revet" ${R.revetable?"":"disabled title='no saved search results (run made before this feature)'"}>Re-check with this minimum score</button></span>
   </div>
@@ -390,6 +391,10 @@ pages.run = async (app, name, params) => {
     const why = prompt("Archive reason:", R.archive_reason || "");
     if (why !== null) await archive(why);
   };
+  $("#fuadd").onclick = async () => {
+    const j = await api("/api/jobs", {cmd:"followup-queue", args:["--add", name], label:`add ${name} to the follow-up queue`});
+    location.hash = `#/job/${j.id}`;
+  };
   $("#revet").onclick = async () => {
     const v = $("#lhmin").value; if (!v) return;
     const j = await api("/api/jobs", {cmd:"revet", args:[name, "--lh-min", String(v)], label:`re-check ${name} at score ${v}`});
@@ -498,6 +503,7 @@ pages.job = async (app, id) => {
   };
   const j = await draw(); if (!j) return;
   app.innerHTML = `<div class="row"><h2 style="margin:0">Job ${esc(j.id)}</h2><span id="st"></span><span style="flex:1"></span>
+    <button id="front" title="put this job before the other waiting jobs (still at most 2 jobs at a time)">Start next</button>
     <button class="danger" id="cancel">Cancel</button><a class="btn" href="#/jobs">← all jobs</a></div>
     <div class="cmd" style="margin:12px 0">python -m hunt ${esc(j.cmd)} ${esc(j.args.join(" "))}</div>
     <div id="links" class="row" style="margin-bottom:8px"></div><pre class="log" id="log"></pre>`;
@@ -505,12 +511,66 @@ pages.job = async (app, id) => {
     const k = await draw(); if (!k) return;
     setHTML($("#st"), `${badge(k.status)} <span class="mute small">${k.started?"started "+ago(k.started):"waiting"}${k.ended?" · took "+dur(k.ended-k.started):""}${k.rc!=null?" · exit "+k.rc:""}</span>`);
     $("#cancel").disabled = !(k.status === "queued" || k.status === "running");
+    $("#front").disabled = k.status !== "queued" || !!k.front;
+    $("#front").textContent = k.front ? "at the front" : "Start next";
     const runArg = (k.cmd === "revet" || k.cmd === "ades") ? k.args[0] : null;
     setHTML($("#links"), runArg ? `<a href="#/run/${encodeURIComponent(runArg)}">open run ${esc(runArg)} →</a>` : "");
   };
   $("#cancel").onclick = async () => { if (confirm("Cancel this job?")) { await api(`/api/jobs/${id}/cancel`, {}); upd(); } };
+  $("#front").onclick = async () => { try { await api(`/api/jobs/${id}/front`, {}); } catch (e) { alert(e.message); } upd(); };
   await upd(); every(4000, upd);
   logViewer($("#log"), j.log, true);
+};
+
+// ---------------------------------------------------------------- automation
+pages.automation = async (app) => {
+  app.innerHTML = `<h2>Automation</h2>
+    <p class="mute">The autopilot (hourly) picks new fields and adds finished searches to the follow-up queue. The follow-up
+    worker (every 5 minutes) takes one small piece of that queue at a time, with a pause between pieces, so the archives
+    only ever see one small download. Buttons here do the same steps by hand; the safety limits stay.</p>
+    <div class="row"><span id="amsg" class="small"></span></div>
+    <div class="grid"><div class="card" id="ap"></div><div class="card" id="fu"></div></div>
+    <h3>Follow-up pieces</h3><div id="items"></div>`;
+  const msg = (t, err) => setHTML($("#amsg"), `<span class="${err?"err":"okc"}">${esc(t)}</span>`);
+  const act = async (a, body={}) => {
+    try { const r = await api(`/api/automation/${a}`, body);
+      if (r.job) { location.hash = `#/job/${r.job.id}`; return; } msg(r.message || "done"); }
+    catch (e) { msg(e.message, true); }
+    load();
+  };
+  const where = i => i.type === "group" ? `${esc(i.night)} ${esc(i.filter)} · CCD ${esc(i.ccd)}` :
+    i.type === "plan" ? `plan stage ${esc(i.stage)}` : `${esc(i.type)} (same CCD)`;
+  const load = async () => {
+    const A = await api("/api/automation"), P = A.autopilot, F = A.followup, now = Date.now()/1000;
+    setHTML($("#ap"), `<div class="k">Autopilot</div>
+      <p>${P.enabled ? badge("on") : badge("off")} ${P.paused ? `${badge("paused")} <span class="small mute">until ${esc(new Date(P.pause_until).toLocaleString())}</span>` : ""}</p>
+      <p class="small">New fields today: <b>${P.nights_today}</b> of ${P.nights_per_day} nights · last check ${ago(P.last_tick)}</p>
+      <div class="row"><button id="tick" title="the hourly check, now (queued as a job)">Run check now</button>
+      ${P.paused ? `<button id="resume">Resume</button>` :
+        `<select id="ph"><option value="2">2 h</option><option value="12">12 h</option><option value="24" selected>24 h</option><option value="72">3 days</option></select><button id="pause" title="no new fields and no follow-up pieces until then">Pause</button>`}</div>
+      <p class="small mute">Pause stops new fields and follow-up pieces; jobs already running finish normally.</p>`);
+    const c = F.counts || {};
+    const wait = F.next_allowed - now;
+    setHTML($("#fu"), `<div class="k">Follow-up queue</div>
+      <p><b>${c.queued||0}</b> waiting · <b>${c.running||0}</b> running · ${c.done||0} done · <span class="${c.failed?"err":""}">${c.failed||0} failed</span></p>
+      <p class="small">Pieces today: ${F.items_today} of ${P.followup_items_per_day} · at least ${P.followup_gap_min} min apart ·
+       last piece ${ago(F.last_kick)}${wait > 0 ? ` · next allowed in ${dur(wait)}` : ""}</p>
+      <div class="row"><button id="next" ${(c.queued||0) ? "" : "disabled"} title="skip the pause; still one piece at a time">Do next piece now</button></div>
+      <p class="small mute">Add a run from its page (“Add to follow-up”). Runs: ${Object.entries(F.runs).filter(([r,s]) => s !== "done").length} in progress, ${Object.values(F.runs).filter(s => s === "done").length} finished.</p>`);
+    const rows = F.items;
+    setHTML($("#items"), table(rows, [{t:"#",k:"key"},{t:"status",f:i=>badge(i.status)},
+      {t:"run",f:i=>`<a href="#/run/${encodeURIComponent(i.run)}">${esc(i.run)}</a>`},{t:"what",f:where},
+      {t:"leads",f:i=>i.ids ? esc(i.ids.slice(0,8).map(x=>"#"+x).join(" ") + (i.ids.length>8?" …":"")) : ""},
+      {t:"tries",k:"attempts",num:1},
+      {t:"",f:i=>i.status === "failed" ? `<span class="err small" title="${esc(i.error||"")}">${esc((i.error||"").slice(0,60))}</span> <button data-retry="${esc(i.key)}">Retry</button>` : ""}],
+      {empty:"The follow-up queue is empty."}));
+    $("#tick").onclick = () => act("tick");
+    if ($("#pause")) $("#pause").onclick = () => act("pause", {hours: +$("#ph").value});
+    if ($("#resume")) $("#resume").onclick = () => act("resume");
+    $("#next").onclick = () => act("next");
+    $("#items").querySelectorAll("button[data-retry]").forEach(b => b.onclick = () => act("retry", {key: b.dataset.retry}));
+  };
+  await load(); every(10000, load);
 };
 
 // ---------------------------------------------------------------- plans / sky / help

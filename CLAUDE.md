@@ -52,6 +52,12 @@ to operate the project and the rules that are not in the README. Private/infra n
   in runs/*/ades) with copy buttons and orbit; registered submissions (`hunt/submissions.py`, /data/submissions.json)
   with MPC WAMO status, looked up read-only at most once per 20 h (cache /data/mpc_cache/wamo.json; the button forces
   at most 1/h). New unidentified multi-night links auto-queue `ades-link` (draft only, never submitted).
+- Dashboard **Automation** page (`#/automation`, 2026-12-14): autopilot state (on/paused, nights today, last check) with
+  "Run check now" (queues `autopilot tick` as a job) and Pause/Resume (state.json `pause_until`); the follow-up
+  FIFO with "Do next piece now" (`fuqueue.kick(force=True)`: skips the gap only, still one piece at a time, budget
+  and pause respected) and Retry for failed pieces (`fuqueue.retry`). Run page: "Add to follow-up". Job page:
+  "Start next" (job `front` field, see `pick_next`; still 2 lanes, local-before-download still applies).
+  Never show config secrets there (`AUTOPILOT_SHOWN` whitelist). mpc-check no longer blocks the hourly tick.
 - Archiving a run (dashboard) asks for a reason, stored in `runs/<run>/ARCHIVED` as `archived <time> (<reason>)`.
 - `revet <run>` re-applies the cuts from `search_results.npz` (no search, no download). Use it after changing
   vetting code. Re-run injection/scramble runs too, to check that the change doesn't hurt completeness or false positives.
