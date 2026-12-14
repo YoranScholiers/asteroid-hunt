@@ -27,7 +27,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   Lock order: never wait for the GPU lock while holding an archive lock in the same thread. Queue:
   `T=$(grep JUPYTER_TOKEN .env|cut -d= -f2); curl -s -H "X-Token: $T" -H 'Content-Type: application/json'
   -d '{"cmd":"decam-run","args":[...],"label":"..."}' http://127.0.0.1:8890/api/jobs`.
-  Allowed cmds: `ALLOWED_CMDS` in `hunt/dashboard.py`. Logs: `$DATA_DIR/jobs/<id>.log`, status in `<id>.json`.
+  Allowed cmds: `ALLOWED_CMDS` in `hunt/dashboard.py`. Job kinds (2026-12-14, `JOB_KINDS`/`pick_next`): download / network / local per
+  command (new commands must be listed there, a test checks it); while a download job runs, a free lane starts the
+  first queued non-download job, else FIFO. Logs: `$DATA_DIR/jobs/<id>.log`, status in `<id>.json`.
   Job ids use UTC; the host clock shows CET (+1 h).
 - Quick CPU/network commands: `docker compose exec -T dashboard python -m hunt <cmd>`; the `kbmod` service is
   for Jupyter and is often not running.

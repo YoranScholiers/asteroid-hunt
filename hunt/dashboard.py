@@ -34,6 +34,36 @@ TOKEN = os.environ.get("DASHBOARD_TOKEN") or os.environ.get("JUPYTER_TOKEN") or 
 ALLOWED_CMDS = {"orbit", "run", "revet", "plan", "batch", "ades", "decam-pointings", "decam-run", "decam-plan",
                 "decam-batch", "link", "decam-recover", "mpc-check", "flags", "export-site", "ades-link",
                 "cfht-index", "cfht-sequences", "decam-followup", "decam-autofollow", "followup-next", "followup-queue", "cfht-run", "colour-image", "photcal"}
+# Job kinds (BOINC-style, user 2026-12-14): what a job may wait on. "download" = may fetch images from an archive
+# (slow: NOIRLab is tape-backed), "network" = small lookups only (JPL/MPC/catalogues), "local" = data on disk only.
+JOB_KINDS = {
+    "download": {"run", "batch", "plan", "decam-pointings", "decam-run", "decam-plan", "decam-batch", "decam-recover",
+                 "decam-followup", "decam-autofollow", "followup-next", "cfht-index", "cfht-run", "colour-image",
+                 "photcal", "ades", "ades-link"},
+    "network": {"mpc-check", "revet"},
+    "local": {"orbit", "link", "flags", "export-site", "cfht-sequences", "followup-queue"},
+}
+
+
+def job_kind(cmd):
+    return next((k for k, cmds in JOB_KINDS.items() if cmd in cmds), "download")     # unknown: assume the slow kind
+
+
+def pick_next(jobs):
+    """The job a free lane should start: first-in-first-out, except that while another lane runs a download job,
+    the first queued NON-download job goes first (the GPU works while the archive is slow). Two download jobs may
+    still run side by side when nothing else waits (downloads serialise on the per-archive lock)."""
+    queued = [j for j in jobs if j["status"] == "queued"]
+    if not queued:
+        return None
+    busy = any(j["status"] == "running" and job_kind(j["cmd"]) == "download" for j in jobs)
+    if busy:
+        other = next((j for j in queued if job_kind(j["cmd"]) != "download"), None)
+        if other is not None:
+            return other
+    return queued[0]
+
+
 ALLOWED_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 IRSA_PROBE_URL = ("https://irsa.ipac.caltech.edu/ibe/search/ztf/products/sci?WHERE=field=626%20AND%20ccdid=2"
                   "%20AND%20qid=1%20AND%20obsjd%20BETWEEN%202459293.5%20AND%202459293.6&ct=csv&COLUMNS=obsjd")
@@ -384,7 +414,7 @@ def coverage_summary():
 
 # ------------------------------------------------------------------ jobs
 class Jobs:
-    """Persistent FIFO queue; up to MAX_PARALLEL `python -m hunt ...` processes at a time.
+    """Persistent queue (FIFO, but see pick_next: job kinds); up to MAX_PARALLEL `python -m hunt ...` processes at a time.
 
     Running side by side is safe because the heavy parts serialise themselves: searches/recoveries/ADES take
     the GPU lock (so only one stack is ever in memory), and downloads take a per-archive lock (hunt/locks.py),
@@ -411,7 +441,9 @@ class Jobs:
         out = []
         for p in sorted(JOBS.glob("*.json")):
             try:
-                out.append(json.loads(p.read_text()))
+                j = json.loads(p.read_text())
+                j.setdefault("kind", job_kind(j.get("cmd", "")))     # jobs from before the kinds existed
+                out.append(j)
             except ValueError:
                 pass
         return out
@@ -433,7 +465,8 @@ class Jobs:
             while (JOBS / f"{jid}.json").exists():
                 time.sleep(0.002)
                 jid = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
-            j = dict(id=jid, cmd=cmd, args=args, label=label[:200], status="queued", created=time.time(),
+            j = dict(id=jid, cmd=cmd, args=args, label=label[:200], kind=job_kind(cmd), status="queued",
+                     created=time.time(),
                      started=None, ended=None, rc=None, log=f"jobs/{jid}.log")
             self._save(j)
         self.wake.set()
@@ -454,7 +487,7 @@ class Jobs:
     def _worker(self):
         while True:
             with self.lock:
-                nxt = next((j for j in self.all() if j["status"] == "queued"), None)
+                nxt = pick_next(self.all())
                 if nxt is not None:
                     j = nxt
                     j.update(status="running", started=time.time())

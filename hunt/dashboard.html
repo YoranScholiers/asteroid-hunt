@@ -194,7 +194,7 @@ pages.overview = async (app) => {
     ${o.jobs_running.length || o.running_runs.length || o.jobs_queued.length ? "" : `<p class="mute">Nothing running.</p>`}
     ${o.jobs_running.map(j => `<div class="card" style="margin-bottom:8px"><div class="row">${badge("running")}
        <b>${esc(j.cmd)}</b> <span class="mute">${esc(j.args.join(" "))}</span>
-       <span class="mute small">started ${ago(j.started)}</span><a href="#/job/${esc(j.id)}">log →</a></div></div>`).join("")}
+       <span class="mute small">${esc(j.kind||"")} · started ${ago(j.started)}</span><a href="#/job/${esc(j.id)}">log →</a></div></div>`).join("")}
     ${o.running_runs.map(r => `<div class="card" style="margin-bottom:8px"><div class="row">${badge("running")}
        run <b>${esc(r.name)}</b> <span class="mute small">log updated ${ago(r.mtime)}</span><a href="#/run/${encodeURIComponent(r.name)}">open →</a></div></div>`).join("")}
     ${o.jobs_queued.length ? `<p class="mute">${o.jobs_queued.length} job(s) queued · <a href="#/jobs">jobs →</a></p>` : ""}
@@ -484,7 +484,7 @@ pages.jobs = async (app) => {
   };
   const load = async () => {
     const js = await api("/api/jobs");
-    setHTML($("#jobs"), table(js, [{t:"id",k:"id"},{t:"status",f:j=>badge(j.status)},{t:"command",f:j=>`<b>${esc(j.cmd)}</b> <span class="mute">${esc(j.args.join(" "))}</span>`},
+    setHTML($("#jobs"), table(js, [{t:"id",k:"id"},{t:"status",f:j=>badge(j.status)},{t:"command",f:j=>`<b>${esc(j.cmd)}</b> <span class="mute">${esc(j.args.join(" "))}</span>`},{t:"kind",f:j=>`<span class="mute">${esc(j.kind||"")}</span>`},
       {t:"queued",f:j=>ago(j.created)},{t:"duration",f:j=>j.started?dur((j.ended||Date.now()/1000)-j.started):"–",num:1}], {click:1, empty:"No jobs yet."}));
     bindRows($("#jobs"), js, j => location.hash = `#/job/${j.id}`);
   };
