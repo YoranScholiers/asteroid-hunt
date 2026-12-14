@@ -73,7 +73,7 @@ async function index() {
     `second night can confirm one. Notes are explained on the <a href='method.html'>Method</a> page. Click a column ` +
     `heading to sort.</p>`;
   const nights = [...new Set(leads.map(l => l.night))].sort().reverse();
-  h += `<h2>Leads</h2><p class="small mute">Every unconfirmed detection, positions withheld. Each image is all ` +
+  h += `<h2 id=leads-h>Leads</h2><p class="small mute">Every unconfirmed detection, positions withheld. Each image is all ` +
     `exposures added up along the detected motion; click one for details and every sighting. Red: seen on two ` +
     `nights and in no catalogue.</p><div class=filters>` +
     `<input id=q type=search placeholder="Search: #118, 2 nights, detector 28 …" aria-label="Search leads">` +
@@ -129,8 +129,11 @@ function leadList(all) {
     new: (a, b) => b.night.localeCompare(a.night) || rank[a.grp] - rank[b.grp] || (b.score ?? 0) - (a.score ?? 0)};
   let shown = 48;
   // filters live in the address (#q=..&n=..&g=..&s=..), so a filtered list can be bookmarked or shared
-  const st = new URLSearchParams(location.hash.slice(1));
-  q.value = st.get("q") || ""; fn.value = st.get("n") || ""; fg.value = st.get("g") || ""; fs.value = st.get("s") || "rank";
+  const fromHash = () => {
+    const st = new URLSearchParams(location.hash.slice(1));
+    q.value = st.get("q") || ""; fn.value = st.get("n") || ""; fg.value = st.get("g") || ""; fs.value = st.get("s") || "rank";
+  };
+  fromHash();
   const text = l => `#${l.id} ${l.st} ${l.ev} ${l.det} ${l.kind} ${l.day} ${l.night} ${GROUPS.find(g => g[0] === l.grp)[1]}`.toLowerCase();
   const draw = () => {
     const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -148,7 +151,13 @@ function leadList(all) {
   };
   for (const el of [q, fn, fg, fs]) el.addEventListener("input", () => { shown = 48; draw(); });
   more.onclick = () => { shown += 96; draw(); };
+  // a link on this page to a filtered list (e.g. from Finds) only changes the address: apply it and go there
+  window.addEventListener("hashchange", () => {
+    fromHash(); shown = 48; draw();
+    document.getElementById("leads-h").scrollIntoView({block: "start"});
+  });
   draw();
+  if (location.hash.length > 1) document.getElementById("leads-h").scrollIntoView({block: "start"});
 }
 
 // ---- one night -----------------------------------------------------------------------------------------------

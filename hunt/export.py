@@ -868,7 +868,7 @@ def _auto_finds(over, leads, objs):
             title=f"{len(others)} asteroid{'s' if len(others) > 1 else ''} seen on one more night than reported",
             text=("Other observers already reported these from one night. We found them on that night too, and also "
                   "on another night: extra observations of objects already in the Minor Planet Center's records."),
-            dim=False, href="index.html#g=two", img=others[0]["img"], status=["already reported by others"], red=False,
+            dim=False, href="index.html#g=two&q=reported+by+others", img=others[0]["img"], status=["already reported by others"], red=False,
             checks_text="", checks=[dict(img=l["img"], caption=f"#{l['id']} · {l['day']} · {l['ev']}")
                                     for l in others if l["img"]][:6]))
     cand = [r for r in over if r["st"] == "candidate" and r.get("key") not in used]
