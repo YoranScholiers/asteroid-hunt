@@ -6,12 +6,15 @@ median, so this suits single-night sequences of many exposures (e.g. 50-120 x 12
 objects are partly subtracted; that sets the minimum rate (~0.7"/h for a 4 h night at 1.3" seeing).
 
 Being polite to the archive (its server is slow; we don't know what it runs on):
-  * only the CCD we need is requested (~5 MB instead of the 318 MB exposure), plus each exposure's
-    small mask file once (~7 MB, all CCDs);
+  * only the CCD we need is requested, still Rice-compressed (~5 MB instead of the 318 MB exposure), and only
+    that CCD of the mask file (earlier versions fetched the whole ~7 MB mask; those cached files are still used);
   * at most MAX_CONNECTIONS requests at a time, >= MIN_INTERVAL_S between request starts,
     backoff on errors, and a circuit breaker that stops after repeated failures;
+  * signs of strain (a request slower than SLOW_S, or an error) switch to one connection and a gap that
+    doubles up to MAX_GAP_S; fast answers relax it again; SLOW_STOP slow requests in a row also stop;
   * everything is cached under /data/decam/cache and never downloaded twice.
 """
+import contextlib
 import json
 import threading
 import time
@@ -47,7 +50,25 @@ MPC_CODE = "W84"              # Cerro Tololo-DECam
 
 _slots = threading.Semaphore(MAX_CONNECTIONS)
 _lock = threading.Lock()
-_state = dict(last=0.0, fails=0, requests=0, bytes=0)
+_nolock = contextlib.nullcontext()
+_state = dict(last=0.0, fails=0, slow=0, gap=MIN_INTERVAL_S, requests=0, bytes=0)
+_single = threading.Lock()    # held around requests while the archive is strained: one request at a time
+SLOW_S = 30.0                 # a request taking longer than this counts as a sign of strain
+SLOW_STOP = 5                 # consecutive slow requests -> stop (ArchiveDown), like FAIL_STOP
+MAX_GAP_S = 120.0
+
+
+def _strain(why):
+    """Back off: one connection at a time and a longer gap between requests (doubles up to MAX_GAP_S)."""
+    _state["gap"] = min(MAX_GAP_S, max(10.0, _state["gap"] * 2))
+    print(f"   archive strained ({why}): now 1 connection, >= {_state['gap']:.0f} s between requests", flush=True)
+
+
+def _relax():
+    if _state["gap"] > MIN_INTERVAL_S:
+        _state["gap"] = max(MIN_INTERVAL_S, _state["gap"] / 2)
+        if _state["gap"] <= MIN_INTERVAL_S:
+            print("   archive responsive again: back to normal pacing", flush=True)
 
 
 class ArchiveDown(RuntimeError):
@@ -63,24 +84,36 @@ def _request(method, url, tries=4, timeout=300, **kw):
     for attempt in range(tries):
         if _state["fails"] >= FAIL_STOP:
             raise ArchiveDown(f"{_state['fails']} consecutive failures; stopping to spare the archive")
-        with _slots:
+        if _state["slow"] >= SLOW_STOP:
+            raise ArchiveDown(f"{_state['slow']} very slow requests in a row; stopping to spare the archive")
+        strained = _state["gap"] > MIN_INTERVAL_S
+        with _slots, (_single if strained else _nolock):
             with _lock:
-                wait = _state["last"] + MIN_INTERVAL_S - time.time()
+                wait = _state["last"] + _state["gap"] - time.time()
                 if wait > 0:
                     time.sleep(wait)
                 _state["last"] = time.time()
+            t0 = time.time()
             try:
                 r = requests.request(method, url, timeout=timeout, headers=UA, **kw)
                 _state["requests"] += 1
                 _state["bytes"] += len(r.content)
             except requests.RequestException as e:
                 r, err = None, e
+            dt = time.time() - t0
         if r is not None and r.status_code == 200:
             _state["fails"] = 0
+            if dt > SLOW_S:
+                _state["slow"] += 1
+                _strain(f"{dt:.0f} s for {len(r.content) / 1e6:.1f} MB")
+            else:
+                _state["slow"] = 0
+                _relax()
             return r
         _state["fails"] += 1
         if r is not None and r.status_code == 404:
             raise FileNotFoundError(url)
+        _strain(f"HTTP {r.status_code}" if r is not None else type(err).__name__)
         time.sleep(min(300, 20 * 2 ** attempt))          # 20, 40, 80, 160 s
     raise ArchiveDown(f"giving up on {url} ({r.status_code if r is not None else err})")
 
@@ -178,21 +211,24 @@ def _file_ccdnum(path):
         return -1
 
 
-def _fetch_ccd(e, ccdnum, img):
-    """One CCD of an exposure, checked against CCDNUM. Some instcal files leave out a dead CCD, so later
-    extensions shift down by one: then fetch once more at the corrected index (one extra request)."""
+def _fetch_ccd(e, ccdnum, img, key="image"):
+    """One CCD of an exposure's image (key='image') or mask (key='mask'), checked against CCDNUM. Some instcal
+    files leave out a dead CCD, so later extensions shift down by one: then fetch once more at the corrected
+    index (one extra request)."""
+    if img.exists():
+        return True
     idx = ccd_hdu_index(ccdnum)
-    _download(f"{API}/retrieve/{e['image']}/?hdus=0,{idx}", img)
+    _download(f"{API}/retrieve/{e[key]}/?hdus=0,{idx}", img)
     got = _file_ccdnum(img)
     if got == ccdnum:
         return True
     img.unlink(missing_ok=True)
     if got > 0 and 0 < idx - (got - ccdnum) != idx:
-        _download(f"{API}/retrieve/{e['image']}/?hdus=0,{idx - (got - ccdnum)}", img)
+        _download(f"{API}/retrieve/{e[key]}/?hdus=0,{idx - (got - ccdnum)}", img)
         if _file_ccdnum(img) == ccdnum:
             return True
         img.unlink(missing_ok=True)
-    raise ValueError(f"CCD {ccdnum} not found in {e['name']} (extension {idx} holds CCDNUM {got})")
+    raise ValueError(f"CCD {ccdnum} not found in the {key} of {e['name']} (extension {idx} holds CCDNUM {got})")
 
 
 def fetch(exposures, ccdnum, log=print):
@@ -201,7 +237,9 @@ def fetch(exposures, ccdnum, log=print):
     jobs = []
     for e in exposures:
         img = night_dir(e) / f"{e['name'].replace('.fits.fz', '')}.ccd{ccdnum:02d}.fits"
-        msk = night_dir(e) / f"{e['image']}.mask_{e['mask']}.fits.fz"
+        msk = night_dir(e) / f"{e['image']}.mask_{e['mask']}.fits.fz"     # whole mask file (older downloads)
+        if not msk.exists():                                                  # else: only our CCD of it
+            msk = night_dir(e) / f"{e['image']}.mask_{e['mask']}.ccd{ccdnum:02d}.fits"
         jobs.append((e, img, msk))
     todo = sum((not i.exists()) + (not m.exists()) for _, i, m in jobs)
     log(f"DECam fetch: {len(jobs)} exposures, {todo} files to download (cached: {2 * len(jobs) - todo}); "
@@ -213,7 +251,15 @@ def fetch(exposures, ccdnum, log=print):
         e, img, msk = job
         try:
             _fetch_ccd(e, ccdnum, img)
-            _download(f"{API}/retrieve/{e['mask']}/", msk)
+            if not msk.name.endswith(".fits.fz"):
+                try:
+                    _fetch_ccd(e, ccdnum, msk, key="mask")
+                except ArchiveDown:
+                    raise
+                except (ValueError, RuntimeError) as ex:    # fall back to the whole mask file
+                    log(f"  one-CCD mask of {e['name']} failed ({ex}); fetching the whole mask file")
+                    msk = night_dir(e) / f"{e['image']}.mask_{e['mask']}.fits.fz"
+                    _download(f"{API}/retrieve/{e['mask']}/", msk)
             return img, msk
         except ArchiveDown:
             raise

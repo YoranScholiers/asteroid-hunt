@@ -176,5 +176,32 @@ class TestAutopilotRank(unittest.TestCase):
         self.assertEqual([r["n"] for r in c["rows"] if r["night"] == "2020-01-01"], [120])
 
 
+
+class TestArchiveBackoff(unittest.TestCase):
+    def test_slow_and_failing_requests_back_off(self):
+        from unittest import mock
+        from hunt import decam as D
+        saved = dict(D._state)
+        try:
+            D._state.update(last=0.0, fails=0, slow=0, gap=D.MIN_INTERVAL_S)
+            ok = mock.Mock(status_code=200, content=b"x" * 10)
+            clock = iter([0, 0, 0, 100, 100, 100, 100, 101, 101, 101, 101, 102] + list(range(200, 400)))
+            with mock.patch.object(D.requests, "request", return_value=ok), \
+                 mock.patch.object(D.time, "time", side_effect=lambda: next(clock)), \
+                 mock.patch.object(D.time, "sleep"):
+                D._request("GET", "u")                    # took 100 s: strained
+                self.assertGreaterEqual(D._state["gap"], 10)
+                self.assertEqual(D._state["slow"], 1)
+                g = D._state["gap"]
+                D._request("GET", "u")                    # fast: relax
+                self.assertLess(D._state["gap"], g)
+                self.assertEqual(D._state["slow"], 0)
+            D._state.update(slow=D.SLOW_STOP)
+            with self.assertRaises(D.ArchiveDown):
+                D._request("GET", "u")
+        finally:
+            D._state.clear()
+            D._state.update(saved)
+
 if __name__ == "__main__":
     unittest.main()
