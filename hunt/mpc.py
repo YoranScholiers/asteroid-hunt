@@ -136,6 +136,32 @@ def obs80(desig, mjd, ra, dec, mag, band, code):
     return line
 
 
+def cnd_lines(lines, time_separation_s=60, angle_arcsec=5, log=print):
+    """MPC duplicate check (CND) of MPC1992 lines, in small spaced chunks, cached: {line index: [designations of
+    published observations within the time/angle window]}. Raises if the service fails."""
+    out, hit_all = {}, True
+    for k in range(0, len(lines), CND_CHUNK):
+        body = {"obs": lines[k:k + CND_CHUNK], "time_separation_s": time_separation_s,
+                "angle_separation_arcsec": angle_arcsec}
+
+        def fetch():
+            time.sleep(2 if k else 0)
+            r = requests.get(CND, json=body, headers=UA, timeout=300)
+            if not r.ok:
+                raise requests.HTTPError(f"{r.status_code} {r.reason}: {r.text[:300]}")
+            return r.json()
+        j, hit = _cached("cnd", body, fetch)
+        hit_all &= hit
+        res = j.get("results", {})
+        for i, ln in enumerate(body["obs"]):
+            m = res.get(ln) or res.get(ln.rstrip()) or []
+            if m:
+                out[k + i] = sorted({d.get("obs80", "")[5:12].strip() or d.get("obs80", "")[:5].strip() for d in m})
+    log(f"MPC CND: {len(lines)} positions checked; {len(out)} with published observations nearby"
+        + (" (cached answer)" if hit_all else ""))
+    return out
+
+
 def check_run(run, max_cands=200, log=print):
     run = Path(run if str(run).startswith("/") else RUNS / run)
     info = json.loads((run / "run.json").read_text())

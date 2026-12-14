@@ -200,9 +200,9 @@ class TestArchiveBackoff(unittest.TestCase):
                 D._request("GET", "u")                    # fast: relax
                 self.assertLess(D._state["gap"], g)
                 self.assertEqual(D._state["slow"], 0)
-            D._state.update(slow=D.SLOW_STOP)
-            with self.assertRaises(D.ArchiveDown):
-                D._request("GET", "u")
+                D._state.update(slow=D.SLOW_STOP)     # inside the patch: never wait for the real archive lock
+                with self.assertRaises(D.ArchiveDown):
+                    D._request("GET", "u")
         finally:
             D._state.clear()
             D._state.update(saved)

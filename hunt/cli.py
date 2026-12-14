@@ -922,6 +922,31 @@ def cmd_colour_image(a):
     K.colour_image(a.run, a.id, night=a.night, table=a.table, max_exp=a.max_exp)
 
 
+def cmd_decam_autofollow(a):
+    """Automatic two-stage follow-up (hunt/followup.py auto) of one or more runs; a run that fails is recorded
+    (run.json followup_auto.error) so the autopilot does not retry it forever; the job then fails (escalation)."""
+    from . import followup as F
+    from .decam import ArchiveDown
+    failed = []
+    for run in a.runs:
+        log = _log_to(RUNS / run / "followup_log.txt")
+        try:
+            F.auto(run, log=log, notify=not a.no_notify)
+        except ArchiveDown as e:
+            print(f"!! NOIRLab unavailable ({e}); stopping (not marked, retried later)", flush=True)
+            sys.exit(3)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            failed.append(run)
+            p = RUNS / run / "run.json"
+            info = json.loads(p.read_text())
+            info["followup_auto"] = dict(time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), error=repr(e)[:300])
+            p.write_text(json.dumps(info, indent=1, default=str))
+    if failed:
+        raise SystemExit(f"auto follow-up failed for {failed}")
+
+
 def cmd_cfht_index(a):
     from . import cfht as C
     C.fetch_index(years=[int(y) for y in a.years] or None, refresh=a.refresh)
@@ -1026,6 +1051,11 @@ def main(argv=None):
     fu.add_argument("--min-lh", type=float, default=0.0)
     fu.add_argument("--no-known", action="store_true", help="skip the known-asteroid controls")
     fu.set_defaults(func=cmd_decam_followup)
+    af = sub.add_parser("decam-autofollow", help="automatic follow-up of runs' unknown leads: other nights +-3 d; "
+                                                 "for leads found again also +-7 d, other filters, colours, MPC check")
+    af.add_argument("runs", nargs="+")
+    af.add_argument("--no-notify", action="store_true")
+    af.set_defaults(func=cmd_decam_autofollow)
 
     ci = sub.add_parser("cfht-index", help="CFHT MegaCam: cache the CADC image metadata (one query per year)")
     ci.add_argument("years", nargs="*")

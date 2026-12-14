@@ -159,7 +159,8 @@ MIN_MOVE_FWHM = 4.0            # the object must move this many FWHM over those 
 
 
 def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_control=200, log=print, seed=1,
-            filters=None, max_exp=None, self_test=False, fetch_only=False, own_template=False, out_name=None):
+            filters=None, max_exp=None, self_test=False, fetch_only=False, own_template=False, out_name=None,
+            only=None):
     """fetch_only: only download what the recovery needs (no GPU/memory-heavy work), so the caller can
     take the GPU lock afterwards for the computation alone."""
     run = Path(run if str(run).startswith("/") else RUNS / run)
@@ -183,6 +184,8 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
     groups = _groups(info["night"], filt, nights, filters)
     if self_test:      # check of the same-night method: the discovery filter itself, with its own template
         groups = [(info["night"], filt)]
+    if only:           # explicit (night, filter) pairs (decam-followup on another CCD)
+        groups = [tuple(x) for x in only]
     log(f"== recovery for {run.name}: {len(cands)} candidates, CCD {ccdnum}, looking at "
         + ", ".join(f"{n} {f}" for n, f in groups))
 

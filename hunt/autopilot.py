@@ -6,6 +6,8 @@ Each tick:
   2. does nothing else while a job is queued or a DECam download/search job is running (the queue runs two
      jobs side by side, so e.g. a manual recovery or a ZTF job doesn't hold the autopilot up);
   3. re-runs mpc-check once for runs whose JPL/MPC check failed (>= 6 h later);
+  3b. queues decam-autofollow for finished searches with unknown leads (other nights, filters, colours), at most
+     `followups_per_day` runs per day (archive politeness), before any new field;
   4. queues the next field(s) of the ranked plan as a decam-batch job, up to `nights_per_day` nights per day.
 Never submits anything to the MPC. Archive politeness: only queues work; the download limits in decam.py apply,
 and an archive outage (batch exit code 3) pauses the autopilot for a day.
@@ -28,12 +30,12 @@ DATA = Path("/data")
 STATE = DATA / "autopilot" / "state.json"
 CONFIG = DATA / "autopilot" / "config.json"
 PLAN = DATA / "plans" / "autopilot_tno.ecsv"
-BUSY_CMDS = {"decam-batch", "decam-run", "decam-recover", "mpc-check"}   # running one of these: don't queue more
+BUSY_CMDS = {"decam-batch", "decam-run", "decam-recover", "mpc-check", "decam-followup", "decam-autofollow"}   # running one of these: don't queue more
 SEQUENCES = DATA / "decam" / "sequences.json"
 API = "http://127.0.0.1:8890/api"
 
 DEFAULTS = dict(enabled=False, nights_per_day=3, max_nights_per_field=3, ccds="28", ntfy_url="", ntfy_token="",
-                min_n=30, max_beta=15.0, min_gal_b=15.0, max_gap_days=4, min_free_gb=50)
+                min_n=30, max_beta=15.0, min_gal_b=15.0, max_gap_days=4, min_free_gb=50, followups_per_day=6)
 # max_gap_days 4: with one CCD (9x18 arcmin) a TNO at ~3"/h drifts ~5 arcmin in 4 days and stays on the chip;
 # main-belt asteroids (~30"/h) leave it within a day, so only consecutive nights can link those.
 # depth/usefulness bonus per filter for TNOs (mag-like): VR widest, TNOs are red (r/i better than g)
@@ -479,6 +481,23 @@ def _tick(log, dry):
             submit("mpc-check", todo[:10], f"retry identity check of {len(todo[:10])} run(s)")
         state["mpc_retried"] = sorted(retried | set(todo[:10]))
         log(f"queued mpc-check retry: {todo[:10]}")
+        _save(STATE, state)
+        return
+
+    # 3b. follow up the unknown leads of finished searches before starting new fields (confirmation first)
+    from . import followup as F
+    fu_used = state.setdefault("followups_queued", {}).get(today, 0)
+    fu_left = min(4, cfg.get("followups_per_day", 6) - fu_used)
+    # newest runs first: a fresh lead is worth more than the backlog
+    todo = [d.name for d in sorted((DATA / "runs").glob("decam_*"), key=lambda d: -d.stat().st_mtime)
+            if F.needs_auto(d)] if fu_left > 0 else []
+    if todo:
+        take = todo[:fu_left]
+        if not dry:
+            submit("decam-autofollow", take, f"follow-up of the leads of {len(take)} run(s)")
+        state["followups_queued"][today] = fu_used + len(take)
+        state["followups_queued"] = dict(sorted(state["followups_queued"].items())[-30:])
+        log(f"queued decam-autofollow: {take}" + (f" (+{len(todo) - len(take)} later)" if len(todo) > len(take) else ""))
         _save(STATE, state)
         return
 

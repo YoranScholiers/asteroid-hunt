@@ -154,7 +154,8 @@ def colour_image(run, cid, night=None, table="recovery_colours.ecsv", half=30, m
     mags, col = colours(rows)
     stamps, n = {}, {}
     for r in rows:
-        stamps[str(r["filter"])], n[str(r["filter"])] = _stamp(info, c, r, int(info["ccdnum"]), half, max_exp, log)
+        ccd = int(r["ccd"]) if "ccd" in r.colnames and np.isfinite(r["ccd"]) else int(info["ccdnum"])
+        stamps[str(r["filter"])], n[str(r["filter"])] = _stamp(info, c, r, ccd, half, max_exp, log)
     have = [f for f in RGB if stamps.get(f) is not None]
     span_h = float(np.ptp([float(r["mjd_rec"]) for r in rows]) * 24) if len(rows) > 1 else 0.0
     from scipy.ndimage import gaussian_filter
