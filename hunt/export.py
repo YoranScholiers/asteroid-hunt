@@ -59,7 +59,8 @@ h3{font-size:18px;font-weight:600;margin:0 0 10px}
 p{margin:0 0 14px}.mute{color:#777}.small{font-size:14px}.red{color:#c8102e}
 .find{display:grid;grid-template-columns:120px 1fr;gap:24px;padding:22px 0;border-top:1px solid #e5e5e5}
 .finds .find:last-child{border-bottom:1px solid #e5e5e5}.find h3{margin-bottom:4px}.find p{margin:0 0 8px;color:#333}
-.st{font-size:14px;color:#777}.dim{opacity:.45}
+.st{font-size:14px;color:#777}.dim{opacity:.45}a.plain{text-decoration:none}a.plain:hover{text-decoration:underline}
+.thumbs a:target{outline:2px solid #c8102e;outline-offset:4px;color:#111}
 img.px{image-rendering:pixelated;display:block;background:#111}
 .find img.px{width:120px;height:120px}
 .nums{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
@@ -203,13 +204,33 @@ def _load_runs():
                                                if s_ == "KNOWN" and str(k) not in ("", "--", "None")})
         real.append(i)
     # the same night + detector + kind searched more than once (reruns with other settings): keep the newest
-    seen, keep = set(), []
+    seen, keep, alias = {}, [], {}
     for i in real:                    # newest first
         k = (i.get("survey"), _night(i), i.get("ccdnum") or (i.get("field"), i.get("ccd"), i.get("qid")), _kind(i))
         if k not in seen:
-            seen.add(k)
+            seen[k] = i
             keep.append(i)
-    return keep, calib
+        else:
+            alias[i["_dir"].name] = seen[k]     # an older run of the same search -> the one that is shown
+    return keep, calib, alias
+
+
+def _shown(run, cid, alias):
+    """(run, id) of a candidate as shown on the night pages: older reruns map to the shown run's candidate at the
+    same position (within 2"), since the night page only shows the newest run of each search."""
+    if run not in alias:
+        return run, cid
+    k = alias[run]
+    try:
+        a = Table.read(RUNS / run / "candidates.ecsv")
+        b = k["_cands"]
+        r = a[a["id"] == cid][0]
+        d = np.hypot((np.asarray(b["ra_mid"], float) - float(r["ra_mid"])) * np.cos(np.radians(float(r["dec_mid"]))),
+                     np.asarray(b["dec_mid"], float) - float(r["dec_mid"])) * 3600
+        j = int(np.argmin(d))
+        return (k["_dir"].name, int(b["id"][j])) if d[j] < 2.0 else (None, None)
+    except Exception:
+        return None, None
 
 
 def _search_block(i, outdir):
@@ -228,7 +249,7 @@ def _search_block(i, outdir):
     warn = [f for f in i.get("flags") or [] if f["level"] == "warn"]
     notes = "".join(f'<p class=small><span class=red>{_e(NOTES[f["code"]][0] if f["code"] in NOTES else f["code"])}.</span> '
                     f'{_e(NOTES[f["code"]][1] if f["code"] in NOTES else f.get("msg", ""))}</p>' for f in warn)
-    parts = [f'<div class=search><h3>{_e(_detector(i))} · {_e(_kind(i))}</h3>',
+    parts = [f'<div class=search id="{_e(d.name)}"><h3>{_e(_detector(i))} · {_e(_kind(i))}</h3>',
              "<dl>" + "".join(f"<dt>{_e(k)}</dt><dd>{_e(v)}</dd>" for k, v in dl) + "</dl>", notes]
     if c is None:
         return "".join(parts) + "</div>"
@@ -263,16 +284,16 @@ def _search_block(i, outdir):
                 if not full.exists() or full.stat().st_mtime < png.stat().st_mtime:
                     shutil.copy2(png, full)
                 img = f'<img class=px loading=lazy alt="" src="img/{small.name}">' if _stamp(png, small) else ""
-                th.append(f'<a href="img/{full.name}">{img}{cap}</a>')
+                th.append(f'<a id="{_e(d.name)}-{cid}" href="img/{full.name}">{img}{cap}</a>')
             else:
-                th.append(f"<a>{cap}</a>")
+                th.append(f'<a id="{_e(d.name)}-{cid}">{cap}</a>')
         parts.append('<p class="small mute" style="margin-top:22px">Leads: unconfirmed, positions withheld. Each image '
                      'is all exposures added up along the detected motion; click one to see every exposure.</p>'
                      f'<div class=thumbs>{"".join(th)}</div>')
     return "".join(parts) + "</div>"
 
 
-def _finds_html(out):
+def _finds_html(out, alias):
     if not FINDS.exists():
         return "", []
     try:
@@ -282,18 +303,27 @@ def _finds_html(out):
     (out / "img").mkdir(parents=True, exist_ok=True)
     rows = []
     for f in finds:
-        im = "<div></div>"
+        im, href = "<div></div>", ""
         if f.get("image"):
             run, cid = f["image"]["run"], int(f["image"]["id"])
+            try:
+                night = _night(json.loads((RUNS / run / "run.json").read_text()))
+                srun, scid = _shown(run, cid, alias)
+                href = f"nights/{night}.html" + (f"#{srun}-{scid}" if srun else "")
+            except (OSError, ValueError):
+                href = ""
             src = RUNS / run / "cands" / f"{cid:04d}.png"
             dst = out / "img" / f"find_{run}_{cid:04d}.png"
             if src.exists() and _stamp(src, dst):
                 im = f'<img class=px alt="" src="img/{dst.name}">'
+                if href:
+                    im = f'<a href="{_e(href)}">{im}</a>'
         st = [_e(x) for x in (f.get("status_text") or "").split(" · ") if x]
         if f.get("status") in ("reported", "confirmed") and st:
             st[0] = f"<span class=red>{st[0]}</span>"
         rows.append(f'<div class="find{" dim" if f.get("status") == "dropped" else ""}">{im}<div>'
-                    f'<h3>{_e(f.get("title"))}</h3><p>{_e(f.get("text"))}</p>'
+                    + (f'<h3><a class=plain href="{_e(href)}">{_e(f.get("title"))}</a></h3>' if href
+                       else f'<h3>{_e(f.get("title"))}</h3>') + f'<p>{_e(f.get("text"))}</p>'
                     + (f"<div class=st>{' · '.join(st)}</div>" if st else "") + "</div></div>")
     return f'<h2>Finds</h2><div class=finds>{"".join(rows)}</div>', finds
 
@@ -430,7 +460,7 @@ def export(out="/data/site", log=print):
         raise SystemExit(f"{out} is not empty and was not created by export-site; refusing to write there")
     (out / MARKER).write_text("written by python -m hunt export-site\n")
     (out / "style.css").write_text(CSS)
-    real, calib = _load_runs()
+    real, calib, alias = _load_runs()
 
     by = {}
     for i in real:
@@ -452,7 +482,7 @@ def export(out="/data/site", log=print):
                       len({k for i in rs for k in (i.get("known_recovered") or [])}),
                       sum(i.get("n_pass") or 0 for i in rs), _e(", ".join(notes))])
 
-    finds_html, finds = _finds_html(out)
+    finds_html, finds = _finds_html(out, alias)
     known = {k for i in real for k in (i.get("known_recovered") or [])}
     fields = {(_night(i), i.get("ccdnum") or (i.get("field"), i.get("ccd"), i.get("qid"))) for i in real}
     depth = max((float(i.get("maglim_median") or 0) for i in real), default=0)
