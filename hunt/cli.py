@@ -7,7 +7,7 @@
   decam-pointings / decam-run   DECam sequences from the NOIRLab archive (single-night search)
   decam-plan / decam-batch      DECam campaigns: plan from the sequence list, resumable batch over CCDs
   link                          link candidates of different nights
-  decam-recover                 forced search for a run's candidates on other nights
+  decam-recover                 forced search for a run's candidates on other nights / in other filters
   mpc-check                     JPL sb_ident + MPC near-duplicate check (automatic after real searches)
   export-site                   read-only static website of the results (positions of unconfirmed candidates withheld)
   flags                         sanity flags: plain-language warnings about suspicious runs (automatic)
@@ -767,7 +767,8 @@ def cmd_decam_recover(a):
     run = a.run
     log = _log_to(RUNS / run / "recover_log.txt")
     with gpu_lock(f"recover {run}", log):
-        R.recover(run, ids=a.ids or None, nights=a.nights or None, days=a.days, ccd=a.ccd, log=log)
+        R.recover(run, ids=a.ids or None, nights=a.nights or None, days=a.days, ccd=a.ccd, log=log,
+                  filters=a.filters or None, max_exp=a.max_exp)
 
 
 def cmd_flags(a):
@@ -969,6 +970,10 @@ def main(argv=None):
     rc.add_argument("--nights", nargs="*", help="caldat YYYY-MM-DD (default: +-DAYS around the run's night)")
     rc.add_argument("--days", type=int, default=2)
     rc.add_argument("--ccd", type=int)
+    rc.add_argument("--filters", nargs="*", help="also look in these filters (e.g. r i), on the discovery night "
+                    "and the --nights given; colour + independent detection")
+    rc.add_argument("--max-exp", type=int, help="at most this many exposures per night and filter, spread in "
+                    "time (limits downloads)")
     rc.set_defaults(func=cmd_decam_recover)
 
     mc = sub.add_parser("mpc-check", help="JPL catalogue + MPC published-observation check of a run's candidates")

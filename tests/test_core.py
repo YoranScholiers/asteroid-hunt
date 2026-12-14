@@ -204,5 +204,23 @@ class TestArchiveBackoff(unittest.TestCase):
             D._state.clear()
             D._state.update(saved)
 
+
+class TestRecoverFilters(unittest.TestCase):
+    def test_groups_other_filters_include_the_discovery_night(self):
+        from hunt import recover as R
+        g = R._groups("2019-08-31", "g", ["2019-08-31"], ["r", "i", "g"])
+        self.assertEqual(g, [("2019-08-31", "r"), ("2019-08-31", "i")])     # no g: that is the discovery itself
+        g = R._groups("2019-08-31", "g", ["2019-09-01"], None)
+        self.assertEqual(g, [("2019-09-01", "g")])                          # old behaviour unchanged
+
+    def test_spread_keeps_first_last_and_limits_count(self):
+        from hunt import recover as R
+        ex = list(range(100))
+        s = R._spread(ex, 30)
+        self.assertEqual(len(s), 30)
+        self.assertEqual((s[0], s[-1]), (0, 99))
+        self.assertEqual(R._spread(ex[:5], 30), ex[:5])
+        self.assertEqual(R._spread(ex, None), ex)
+
 if __name__ == "__main__":
     unittest.main()

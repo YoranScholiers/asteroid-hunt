@@ -13,6 +13,14 @@ place the candidate must be. For each other night:
 
 Verdicts: 'recovered' (peak well above the control boxes, brightness consistent), 'not seen'
 (expected S/N >= 5 but nothing there: the candidate is in trouble), 'too shallow' (expected S/N < 4).
+
+Other filters (--filters r i): the same night (or others) seen through another colour filter is
+independent data, and the brightness ratio gives the object's colour. The template is then the median
+of that filter's own exposures of that night (a g template cannot be subtracted from an r image); this
+only removes the moving object if it moves well over its own size during those exposures, which is
+checked per candidate ('too slow for a same-night template' otherwise). A colour difference changes the
+brightness, so the flux window for 'recovered' is wider (0.3-4) and the measured magnitude in that filter
+is reported (mag).
 """
 import json
 import time
@@ -103,7 +111,30 @@ def _load_on(ref_hdr, shape, paths, ccdnum, n_jobs=8):
     return res
 
 
-def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_control=200, log=print, seed=1):
+def _spread(ex, n):
+    """At most n exposures, evenly spread in time (ex is sorted by time)."""
+    if not n or len(ex) <= n:
+        return list(ex)
+    return [ex[i] for i in np.unique(np.linspace(0, len(ex) - 1, n).round().astype(int))]
+
+
+def _groups(night0, filt0, nights, filters):
+    """(night, filter) pairs to look at: other nights in the discovery filter, and every night (including
+    the discovery night itself) in the extra filters."""
+    out = [(n, filt0) for n in nights if n != night0]
+    for f in filters or []:
+        if f == filt0:
+            continue
+        out += [(n, f) for n in dict.fromkeys([night0] + list(nights))]
+    return out
+
+
+MIN_SELF_TEMPLATE = 5          # exposures needed for a same-filter, same-night median template
+MIN_MOVE_FWHM = 4.0            # the object must move this many FWHM over those exposures
+
+
+def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_control=200, log=print, seed=1,
+            filters=None, max_exp=None):
     run = Path(run if str(run).startswith("/") else RUNS / run)
     info = json.loads((run / "run.json").read_text())
     if info.get("survey") != "decam":
@@ -121,20 +152,28 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
     if len(cands) == 0:
         log("no candidates to recover")
         return None
-    nights = nights or _nights_around(info["night"], days)
-    log(f"== recovery for {run.name}: {len(cands)} candidates, nights {', '.join(nights)}, CCD {ccdnum}")
+    nights = nights if nights is not None else _nights_around(info["night"], days)
+    groups = _groups(info["night"], filt, nights, filters)
+    log(f"== recovery for {run.name}: {len(cands)} candidates, CCD {ccdnum}, looking at "
+        + ", ".join(f"{n} {f}" for n, f in groups))
 
-    # template: the discovery night's median (cached files, no new downloads)
-    sel = [disc[i] for i in np.unique(np.linspace(0, len(disc) - 1, min(n_template, len(disc))).astype(int))]
-    tpaths = [p for p in D.fetch(sel, ccdnum, log=log) if p is not None]
+    tpaths = None
     rows = []
     rng = np.random.default_rng(seed)
-    for night in nights:
+    for night, f in groups:
         ex = [e for e in D.find_exposures(night, info.get("proposal"), info["ra"], info["dec"])
-              if e["filter"] == filt]
+              if e["filter"] == f]
         if not ex:
-            log(f"{night}: no {filt} exposures of this field")
+            log(f"{night}: no {f} exposures of this field")
             continue
+        own = f != filt                  # other filter: template from this filter's own exposures
+        if own and len(ex) < MIN_SELF_TEMPLATE:
+            log(f"{night} {f}: only {len(ex)} exposures, too few for a same-night template")
+            continue
+        ex = _spread(ex, max_exp)
+        if not own and tpaths is None:   # discovery night's median (cached files, no new downloads)
+            sel = [disc[i] for i in np.unique(np.linspace(0, len(disc) - 1, min(n_template, len(disc))).astype(int))]
+            tpaths = [p for p in D.fetch(sel, ccdnum, log=log) if p is not None]
         paths = D.fetch(ex, ccdnum, log=log)
         okp = [(e, p) for e, p in zip(ex, paths) if p is not None]
         if not okp:
@@ -145,14 +184,14 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             ref_hdr = WCS(ext.header).to_header(relax=True)
             shape = ext.data.shape
         wcs = WCS(ref_hdr)
-        tl = [r for r in _load_on(ref_hdr, shape, tpaths, ccdnum) if np.isfinite(r[4])]
+        rl = _load_on(ref_hdr, shape, [p for _, p in okp], ccdnum)
+        tl = rl if own else [r for r in _load_on(ref_hdr, shape, tpaths, ccdnum) if np.isfinite(r[4])]
         tcube = np.stack([r[0] for r in tl])
         tmpl = D._nanmedian_rows(tcube)
         s_t = float(np.median([r[2] for r in tl])) / 2.355
         del tcube, tl
         # static sources as in the search (their residuals would dominate both the box and the controls)
         bright = D.template_source_mask(tmpl, s_t * 2.355, nsig=3.0)
-        rl = _load_on(ref_hdr, shape, [p for _, p in okp], ccdnum)
         psis, phis, mjds = [], [], []
         for img, mjd, fwhm, _, zp in rl:
             s_i = fwhm / 2.355
@@ -205,12 +244,18 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             on = (x > half) & (x < W - half) & (y > half) & (y < H - half)
             kn = str(c["known"]) if "known" in c.colnames else ""
             row = dict(id=int(c["id"]), status=str(c["status"]), known="" if kn in ("--", "None") else kn,
-                       night=night, n_exp=len(mjds), dt_days=round(dt_d, 3), box_arcsec=round(half * D.PIXSCALE, 1),
+                       night=night, filter=f, n_exp=len(mjds), dt_days=round(dt_d, 3), box_arcsec=round(half * D.PIXSCALE, 1),
                        mag_disc=float(c["mag"]))
+            empty = dict(snr=np.nan, snr_exp=np.nan, flux_ratio=np.nan, mag=np.nan, offset_arcsec=np.nan,
+                         control_p99=np.nan, p_value=np.nan)
             if not on.any():
-                rows.append(dict(row, verdict="off CCD", snr=np.nan, snr_exp=np.nan, flux_ratio=np.nan,
-                                 offset_arcsec=np.nan, control_p99=np.nan, p_value=np.nan))
+                rows.append(dict(row, verdict="off CCD", **empty))
                 continue
+            if own:
+                move = rate * float(mjds.max() - mjds.min()) * 24
+                if move < MIN_MOVE_FWHM * 2.355 * s_t * D.PIXSCALE:
+                    rows.append(dict(row, verdict="too slow for a same-night template", **empty))
+                    continue
             snr, flux, F, E, _ = _box_stack(psis, phis, xy[on], half)
             # empirical noise scaling (reprojection correlates pixels) and look-elsewhere control:
             # the same box statistic at random places
@@ -236,7 +281,8 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             fr = float(flux[iy, ix] / f_disc)
             p99 = float(np.percentile(ctrl, 99)) if len(ctrl) else np.nan
             pval = float((np.sum(ctrl >= peak) + 1) / (len(ctrl) + 1)) if len(ctrl) else np.nan
-            if peak >= max(5.0, p99) and 0.4 <= fr <= 2.5:
+            lo, hi = (0.3, 4.0) if own else (0.4, 2.5)
+            if peak >= max(5.0, p99) and lo <= fr <= hi:
                 verdict = "recovered"
             elif snr_exp < 4:
                 verdict = "too shallow"
@@ -246,16 +292,19 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
                 verdict = "inconclusive"
             rows.append(dict(row, verdict=verdict, snr=round(peak, 2), snr_exp=round(snr_exp, 2),
                              flux_ratio=round(fr, 2),
+                             mag=round(float(c["mag"]) - 2.5 * np.log10(fr), 2) if fr > 0 else np.nan,
                              offset_arcsec=round(float(np.hypot(ix - half, iy - half) * D.PIXSCALE), 2),
                              control_p99=round(p99, 2), p_value=round(pval, 4)))
-            _plot(run / "recovery" / f"{int(c['id']):04d}_{night}.png", psis, phis, xy[on], half, ix - half,
-                  iy - half, snr_n, f"#{int(c['id'])} {night}: {verdict}  S/N {peak:.1f} (expected {snr_exp:.1f}, "
+            _plot(run / "recovery" / (f"{int(c['id']):04d}_{night}" + (f"_{f}" if own else "") + ".png"), psis, phis,
+                  xy[on], half, ix - half, iy - half, snr_n, f"#{int(c['id'])} {night} {f}: {verdict}  S/N {peak:.1f} (expected {snr_exp:.1f}, "
                                      f"control 99% {p99:.1f})  flux ratio {fr:.2f}")
         del psis, phis
     t = Table(rows=rows) if rows else Table()
     if rows:
         (run / "recovery").mkdir(exist_ok=True)
-        t.write(run / "recovery.ecsv", overwrite=True)
+        # other-filter results go to their own file, so the night-to-night table keeps its meaning
+        name = "recovery_filters.ecsv" if filters and not any(r["filter"] == filt for r in rows) else "recovery.ecsv"
+        t.write(run / name, overwrite=True)
         t.pprint(max_lines=80, max_width=200)
     log(f"recovery done; archive usage {D.usage()}")
     return t
