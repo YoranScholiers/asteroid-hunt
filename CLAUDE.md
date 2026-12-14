@@ -37,6 +37,11 @@ to operate the project and the rules that are not in the README. Private/infra n
   `decam-batch`) gives each object seen on >= 2 nights a PRELIMINARY orbit from its track fits (hunt/orbit.py;
   links.ecsv orbit_* columns, /data/links/orbits/). Class ends in "?" when Find_Orb's U >= 9 (barely constrained).
   Measured astrometry: `python -m hunt orbit <ades.psv> [...]`. Orbits of unconfirmed objects are never published.
+- Dashboard **Reports** page (`#/reports`): ADES drafts (multi-night from `ades-link` in /data/ades_drafts, single-night
+  in runs/*/ades) with copy buttons and orbit; registered submissions (`hunt/submissions.py`, /data/submissions.json)
+  with MPC WAMO status, looked up read-only at most once per 20 h (cache /data/mpc_cache/wamo.json; the button forces
+  at most 1/h). New unidentified multi-night links auto-queue `ades-link` (draft only, never submitted).
+- Archiving a run (dashboard) asks for a reason, stored in `runs/<run>/ARCHIVED` as `archived <time> (<reason>)`.
 - `revet <run>` re-applies the cuts from `search_results.npz` (no search, no download). Use it after changing
   vetting code. Re-run injection/scramble runs too, to check that the change doesn't hurt completeness or false positives.
 
