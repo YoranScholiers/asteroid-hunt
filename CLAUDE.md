@@ -124,7 +124,9 @@ to operate the project and the rules that are not in the README. Private/infra n
 - `decam.stack_from_res` (generic loader tail shared with CFHT) validated 2026-12-14: `decam_c28_mba_bin4_refactor`
   is identical to `decam_c28_mba_bkg` (all 367 candidates, every number).
 - CFHT (`cfht-run`, 2026-12-14): end-to-end on CLASSY 2022-08-22 ccd13 (49 x r, seeing 0.97", single-epoch depth 25.2,
-  6.5 min). CLASSY runs are archived (validation only). Known-TNO check: 2001 OK108 on ccd03 (job queued).
+  6.5 min). CLASSY runs are archived (validation only). Known TNO 2001 OK108 (JPL V 23.3, 3.0"/h) on ccd03:
+  found (r 23.5, 2.98"/h, lh 87), 1/1 known, 0 unknown candidates (ccd13: 3 unknown, 2 impossible-motion, 2 weak).
+  CCD download ~6 min per 49 cutouts. Next: a non-CLASSY field (M67 18BH33, CFHTLS D2/D4).
   MegaCam header-only request: `<id>.fits.fz?fhead=true` (image size in ZNAXIS1/2, not NAXIS).
 - DEEP comparison (2026-12-13): the 2022-08-23 field is DEEP's own (2019A-0337), a 2022 follow-up pointing (not in
   DEEP VI, which covers only the B1 field 2019-2021, arXiv 2310.03678).
