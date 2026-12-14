@@ -13,7 +13,8 @@ everything that is private or could be misused:
   * review notes, logs, settings, file paths, job queue, archived runs.
 
 The "Finds" section comes from $DATA_DIR/finds.json, written by hand: a list of {title, text, status
-(reported|confirmed|candidate|dropped), status_text, image: {run, id}}. Never put positions in it.
+(reported|confirmed|candidate|dropped), status_text, image: {run, id}, optional checks_text and
+checks: [{run, file (a runs/<run>/recovery/*.png), caption}]}. Never put positions in it.
 Without the file the section is left out.
 
 Only writes inside --out, and only deletes files inside it if it carries this exporter's marker file.
@@ -66,6 +67,8 @@ p{margin:0 0 14px}.mute{color:#777}.small{font-size:14px}.red{color:#c8102e}
 .thumbs a:target{outline:2px solid #c8102e;outline-offset:4px;color:#111}
 img.px{image-rendering:pixelated;display:block;background:#111}
 .find img.px{width:120px;height:120px}
+.checks{display:flex;gap:14px;flex-wrap:wrap;margin:4px 0 10px}.checks figure{margin:0;width:84px}
+.checks img.px{width:84px;height:84px}.checks figcaption{font-size:12px;color:#777;line-height:1.3;margin-top:4px}
 .nums{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
 .nums div{font-size:14px;color:#777}.nums b{display:block;font-size:34px;font-weight:500;color:#111;letter-spacing:-.02em;
  font-variant-numeric:tabular-nums}
@@ -296,6 +299,40 @@ def _search_block(i, outdir):
     return "".join(parts) + "</div>"
 
 
+def _recovery_stamp(src, dst):
+    """Crop the stacked image (left panel, inside its axes frame) out of a recovery PNG (recover._plot)."""
+    from PIL import Image, ImageOps
+    import numpy as np
+    if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
+        return True
+    try:
+        im = Image.open(src).convert("L")
+        a = np.asarray(im)[:, : im.size[0] // 2] < 60
+        cols = np.where(a.sum(0) > 0.5 * a.shape[0] * 0.6)[0]
+        rows = np.where(a.sum(1) > 0.5 * a.shape[1] * 0.6)[0]
+        if len(cols) < 2 or len(rows) < 2:
+            return False
+        box = (cols.min() + 2, rows.min() + 2, cols.max() - 1, rows.max() - 1)
+        ImageOps.autocontrast(im.crop(box), cutoff=1).resize((120, 120)).save(dst)
+        return True
+    except Exception:
+        return False
+
+
+def _checks_html(f, out):
+    figs = []
+    for c in f.get("checks") or []:
+        src = RUNS / str(c.get("run", "")) / "recovery" / Path(str(c.get("file", ""))).name
+        dst = out / "img" / f"check_{c.get('run')}_{Path(str(c.get('file'))).stem}.png"
+        if src.exists() and _recovery_stamp(src, dst):
+            figs.append(f'<figure><img class=px alt="" src="img/{_e(dst.name)}"><figcaption>{_e(c.get("caption"))}'
+                        f'</figcaption></figure>')
+    if not figs:
+        return ""
+    return (f'<p class=small>{_e(f.get("checks_text") or "")}</p>' if f.get("checks_text") else "") + \
+        f'<div class=checks>{"".join(figs)}</div>'
+
+
 def _finds_html(out, alias):
     if not FINDS.exists():
         return "", []
@@ -326,7 +363,7 @@ def _finds_html(out, alias):
             st[0] = f"<span class=red>{st[0]}</span>"
         rows.append(f'<div class="find{" dim" if f.get("status") == "dropped" else ""}">{im}<div>'
                     + (f'<h3><a class=plain href="{_e(href)}">{_e(f.get("title"))}</a></h3>' if href
-                       else f'<h3>{_e(f.get("title"))}</h3>') + f'<p>{_e(f.get("text"))}</p>'
+                       else f'<h3>{_e(f.get("title"))}</h3>') + f'<p>{_e(f.get("text"))}</p>' + _checks_html(f, out)
                     + (f"<div class=st>{' · '.join(st)}</div>" if st else "") + "</div></div>")
     return f'<h2>Finds</h2><div class=finds>{"".join(rows)}</div>', finds
 
