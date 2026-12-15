@@ -85,6 +85,10 @@ for the server. Run the work server on another machine (`deploy/workserver/compo
 `docker compose --profile worker up -d --no-deps worker`, or run both on one PC with
 `docker compose --profile server --profile worker up -d --no-deps workserver worker`. See `deploy/README.md`.
 
+**Updating a machine:** `scripts/update.sh`. It pulls the code, rebuilds only the images whose inputs changed, waits
+until the dashboard has no running job, restarts it and re-creates the worker (which shares the dashboard's network).
+`--check` only says what it would do. RTX 50 cards (CUDA_ARCH 120) get a PyTorch build with CUDA 12.8 automatically.
+
 ## Being polite to the archives
 
 The archives are shared, free and often slow. Downloads use at most 2 connections and at least 1 s between requests,

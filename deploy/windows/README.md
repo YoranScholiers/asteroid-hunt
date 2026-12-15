@@ -57,6 +57,14 @@ Open the local dashboard (this machine only) with `scripts/open-dashboard.sh`: i
 already logged in; after that, `http://127.0.0.1:8890` keeps working (login cookie, one year).
 The work server must be reachable from the laptop (same home network, or the VPN).
 
+## Updating
+
+```bash
+cd ~/asteroid-hunt && git pull && scripts/update.sh
+```
+It rebuilds only what changed, waits for running jobs, then restarts the dashboard and the worker in the right order
+(restarting only the dashboard cuts the worker off: "Network unreachable").
+
 ## Checks before trusting it
 
 A new GPU or CUDA version is a new setup: before its results count, run one search on a field with known objects
