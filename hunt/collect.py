@@ -106,3 +106,20 @@ def collect(cfg, log=print, plan_failed=None):
     st["since"] = since
     STATE.write_text(json.dumps(st))
     return sorted(set(new))
+
+
+def enroll_code(cfg, name):
+    """Ask the work server for a one-time sign-up code for a new worker (scripts/join.sh on that machine)."""
+    return _post(_cfg(cfg), "enroll-code", {"name": name})
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="work server client of the home PC")
+    ap.add_argument("--enroll-code", metavar="NAME", help="one-time sign-up code for a new worker called NAME")
+    a = ap.parse_args()
+    if a.enroll_code:
+        c = json.loads((DATA / "autopilot" / "config.json").read_text())
+        r = enroll_code(c, a.enroll_code)
+        print(f"code for '{a.enroll_code}': {r['code']} (valid {r['expires_s'] // 60} min, once). On that machine: "
+              f"scripts/join.sh {c['workserver']['url']} {r['code']}")

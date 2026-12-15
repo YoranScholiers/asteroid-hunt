@@ -25,18 +25,18 @@ Any distribution works; Ubuntu has the smoothest Docker Desktop integration.
    Open Ubuntu from the Start menu or with `wsl -d Ubuntu-24.04`: the prompt ends in `$` (a `#` prompt
    named after `docker-desktop` is the wrong one).
    Check the GPU works: `docker run --rm --gpus all nvidia/cuda:12.8.1-base-ubuntu24.04 nvidia-smi`.
-4. **The code**, inside Ubuntu (faster than a Windows folder):
+4. **The code and sign-up**, inside Ubuntu. Ask the server's owner for a one-time code (valid 30 minutes, once):
    ```bash
    git clone https://github.com/YoranScholiers/asteroid-hunt.git ~/asteroid-hunt
-   mkdir -p ~/asteroid-data/runs ~/.config/asteroid-hunt
-   ```
-5. **Settings**: `~/asteroid-hunt/.env` (from the main PC's owner: JUPYTER_TOKEN, DATA_DIR, WORKER_CONFIG, and for an
-   RTX 50xx `CUDA_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04`, `CUDA_ARCH=120`), and the worker's config at
-   `~/.config/asteroid-hunt/worker.json` with its own worker token (`chmod 600` it). The worker config's
-   `dashboard_token` must equal JUPYTER_TOKEN in `.env`.
-6. **Build** (20-40 min the first time; KBMOD is compiled for this GPU):
-   ```bash
    cd ~/asteroid-hunt
+   scripts/join.sh http://<server address>:8891 <one-time code>
+   ```
+   It writes `.env` (a new local dashboard password, data in `~/asteroid-data`, the right CUDA settings for this
+   GPU, e.g. CUDA 12.8 + chip family 120 for an RTX 50xx) and `~/.config/asteroid-hunt/worker.json` (chmod 600)
+   with the worker token the server hands out. Nothing needs to be copied between machines.
+   (The owner makes a code on the home PC: `docker compose exec dashboard python -m hunt.collect --enroll-code <name>`.)
+5. **Build** (20-40 min the first time; KBMOD is compiled for this GPU):
+   ```bash
    docker compose -f docker-compose.yml -f deploy/windows/compose.windows.yaml build dashboard
    docker build --target server -t asteroid-hunt/server:latest .
    ```

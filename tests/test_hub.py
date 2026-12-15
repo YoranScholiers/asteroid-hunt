@@ -153,5 +153,43 @@ class TestHub(unittest.TestCase):
         self.assertEqual(unit["worker"], "pc1")
 
 
+class TestEnroll(unittest.TestCase):
+    def test_one_time_code(self):
+        from hunt.ledger import Ledger
+        from hunt.server import make_handler
+        with tempfile.TemporaryDirectory() as t:
+            tp = Path(t) / "tokens.json"
+            tokens = {ADMIN: {"name": "home", "admin": True}, TOK1: "pc1"}
+            tp.write_text(json.dumps(tokens))
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Ledger(Path(t) / "l.sqlite"), tokens,
+                                                                     tokens_path=tp))
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            url = f"http://127.0.0.1:{srv.server_address[1]}"
+
+            def call(path, body, token=""):
+                r = urllib.request.Request(url + path, data=json.dumps(body).encode(),
+                                           headers={"X-Token": token, "Content-Type": "application/json"})
+                try:
+                    with urllib.request.urlopen(r, timeout=10) as f:
+                        return f.status, json.loads(f.read())
+                except urllib.error.HTTPError as e:
+                    return e.code, json.loads(e.read())
+            try:
+                self.assertEqual(call("/api/enroll-code", {"name": "laptop"}, TOK1)[0], 403)     # admins only
+                self.assertEqual(call("/api/enroll-code", {"name": "pc1"}, ADMIN)[0], 400)       # name taken
+                self.assertEqual(call("/api/enroll-code", {"name": "../x"}, ADMIN)[0], 400)
+                code = call("/api/enroll-code", {"name": "laptop"}, ADMIN)[1]["code"]
+                self.assertEqual(call("/api/enroll", {"code": "AAAA-BBBB-CCCC"})[0], 403)
+                code2, out = call("/api/enroll", {"code": code.lower()})
+                self.assertEqual((code2, out["name"]), (200, "laptop"))
+                self.assertEqual(call("/api/enroll", {"code": code})[0], 403)                   # once only
+                self.assertEqual(call("/api/summary", {}, out["token"])[0], 200)                 # the token works
+                self.assertEqual(json.loads(tp.read_text())[out["token"]], "laptop")              # and is kept
+                self.assertEqual(tp.stat().st_mode & 0o777, 0o600)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

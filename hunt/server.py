@@ -20,6 +20,11 @@ Admin tokens only (the home PC that plans the work and collects the results):
   /api/results   {since}                      -> {results: [{id, key, worker, run, size, added}], failed: [...]}
   /api/result    {id}                         -> the bundle (application/zip)
 
+  /api/enroll-code {name}                     -> {code, expires_s}: a one-time code for a new worker
+Without a token:
+  /api/enroll    {code}                       -> {name, token}: a new worker signs itself up with the code (valid
+                 30 min, once; wrong codes cost a second). The token is added to tokens.json.
+
 tokens.json values: "<worker name>" or {"name": "<name>", "admin": true}.
 Nothing here runs commands: the server only hands out unit descriptions; each worker maps the fixed set of kinds
 (ledger.KINDS) to its own command builders.
@@ -46,9 +51,47 @@ def _who(v):
     return (v, False) if isinstance(v, str) else (str(v["name"]), bool(v.get("admin")))
 
 
-def make_handler(ledger, tokens, results_dir=None):
+CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"        # no 0/O, 1/I/L: easy to read out or type
+CODE_S = 1800
+WORKER_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{1,29}$")
+
+
+def make_handler(ledger, tokens, results_dir=None, tokens_path=None):
+    import hashlib
+    import secrets
+    import threading
+    import time
     results_dir = Path(results_dir or Path(ledger.path).parent / "results")
     results_dir.mkdir(parents=True, exist_ok=True)
+    codes, lock = {}, threading.Lock()          # sha256(code) -> (worker name, expires); in memory only
+
+    def new_code(name):
+        if not WORKER_NAME.match(name):
+            raise ValueError("name: 2-30 lower-case letters, digits, '-'")
+        if any(_who(v)[0] == name for v in tokens.values()):
+            raise ValueError("a worker with that name exists")
+        code = "-".join("".join(secrets.choice(CODE_CHARS) for _ in range(4)) for _ in range(3))
+        with lock:
+            now = time.time()
+            for k in [k for k, (_, exp) in codes.items() if exp < now]:
+                del codes[k]
+            codes[hashlib.sha256(code.encode()).hexdigest()] = (name, now + CODE_S)
+        return code
+
+    def enroll(code):
+        h = hashlib.sha256(str(code).strip().upper().encode()).hexdigest()
+        with lock:
+            name, exp = codes.pop(h, (None, 0))
+            if name is None or exp < time.time():
+                return None
+            tok = secrets.token_hex(24)
+            tokens[tok] = name
+            if tokens_path:                       # keep it over restarts (atomic replace, owner-only)
+                tmp = Path(str(tokens_path) + ".new")
+                tmp.write_text(json.dumps(tokens))
+                tmp.chmod(0o600)
+                tmp.replace(tokens_path)
+        return name, tok
 
     def worker_for(token):
         for t, v in tokens.items():
@@ -112,10 +155,21 @@ def make_handler(ledger, tokens, results_dir=None):
                 shutil.copyfileobj(f, self.wfile, CHUNK)
 
         def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if self.path.split("?")[0] == "/api/enroll":
+                if n > 1024:
+                    return self._send(413, {"error": "too large"})
+                try:
+                    r = enroll(json.loads(self.rfile.read(n) or b"{}").get("code", ""))
+                except (ValueError, AttributeError):
+                    r = None
+                if r is None:
+                    time.sleep(1)                 # slows guessing (12 chars of 31: ~10^18 codes anyway)
+                    return self._send(403, {"error": "unknown or expired code"})
+                return self._send(200, {"name": r[0], "token": r[1]})
             w, admin = worker_for(self.headers.get("X-Token", ""))
             if w is None:
                 return self._send(401, {"error": "unauthorised"})
-            n = int(self.headers.get("Content-Length") or 0)
             if self.path.split("?")[0] == "/api/upload":
                 return self._upload(w, n)
             if n > MAX_BODY:
@@ -145,8 +199,10 @@ def make_handler(ledger, tokens, results_dir=None):
                     out = {}
                 elif path == "/api/summary":
                     out = ledger.summary()
-                elif path in ("/api/add", "/api/results", "/api/result") and not admin:
+                elif path in ("/api/add", "/api/results", "/api/result", "/api/enroll-code") and not admin:
                     return self._send(403, {"error": "admin token needed"})
+                elif path == "/api/enroll-code":
+                    out = {"code": new_code(str(body.get("name", ""))), "expires_s": CODE_S}
                 elif path == "/api/add":
                     if not isinstance(body.get("units"), list):
                         raise ValueError("units must be a list")
@@ -170,7 +226,7 @@ def serve(db, tokens_path, host="127.0.0.1", port=8891):
     tokens = json.loads(Path(tokens_path).read_text())
     if not tokens or any(len(t) < 32 for t in tokens) or not all(isinstance(v, (str, dict)) for v in tokens.values()):
         raise SystemExit("tokens.json needs at least one token of >= 32 characters")
-    srv = ThreadingHTTPServer((host, port), make_handler(Ledger(db), tokens))
+    srv = ThreadingHTTPServer((host, port), make_handler(Ledger(db), tokens, tokens_path=tokens_path))
     print(f"work server on {host}:{port}", flush=True)
     srv.serve_forever()
 
