@@ -53,7 +53,8 @@ docker logs -f asteroid-hunt-worker        # what the worker is doing
 docker compose -f docker-compose.yml -f deploy/windows/compose.windows.yaml --profile worker stop
 ```
 
-The local dashboard is at `http://127.0.0.1:8890/?token=<JUPYTER_TOKEN>` (this laptop only).
+Open the local dashboard (this machine only) with `scripts/open-dashboard.sh`: it opens the Windows browser
+already logged in; after that, `http://127.0.0.1:8890` keeps working (login cookie, one year).
 The work server must be reachable from the laptop (same home network, or the VPN).
 
 ## Checks before trusting it

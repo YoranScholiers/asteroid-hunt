@@ -64,4 +64,5 @@ Next (20-40 min the first time):
   docker build --target server -t asteroid-hunt/server:latest .
   docker compose -f docker-compose.yml -f deploy/windows/compose.windows.yaml --profile worker up -d dashboard worker
 (On Linux with the host-library GPU setup of docker-compose.yml, leave out the -f ... lines.)
+Then open the dashboard (logged in): scripts/open-dashboard.sh
 EOF
