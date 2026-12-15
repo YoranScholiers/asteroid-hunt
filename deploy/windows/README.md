@@ -24,6 +24,9 @@ Any distribution works; Ubuntu has the smoothest Docker Desktop integration.
    Settings > Resources > WSL integration turn on Ubuntu-24.04 (Apply & restart).
    Open Ubuntu from the Start menu or with `wsl -d Ubuntu-24.04`: the prompt ends in `$` (a `#` prompt
    named after `docker-desktop` is the wrong one).
+   If `docker` says "permission denied while trying to connect to the docker API": run
+   `sudo usermod -aG docker $USER`, close Ubuntu, run `wsl --shutdown` in PowerShell and open Ubuntu again
+   (`docker ps` must then work without sudo).
    Check the GPU works: `docker run --rm --gpus all nvidia/cuda:12.8.1-base-ubuntu24.04 nvidia-smi`.
 4. **The code and sign-up**, inside Ubuntu. Ask the server's owner for a one-time code (valid 30 minutes, once):
    ```bash
