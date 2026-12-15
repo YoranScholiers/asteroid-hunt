@@ -52,6 +52,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   in runs/*/ades) with copy buttons and orbit; registered submissions (`hunt/submissions.py`, /data/submissions.json)
   with MPC WAMO status, looked up read-only at most once per 20 h (cache /data/mpc_cache/wamo.json; the button forces
   at most 1/h). New unidentified multi-night links auto-queue `ades-link` (draft only, never submitted).
+- Dashboard **Needs you** (2026-12-15): each unknown multi-night object can be put "on hold" with a reason
+  (/data/on_hold.json, key = its sorted members): it moves to a folded "On hold" line and comes back by itself when
+  the link changes (new sighting). The 6 objects of 2019-08-31/09-01 are on hold: "waiting for SARC".
 - Dashboard **Automation** page (`#/automation`, 2026-12-14): autopilot state (on/paused, nights today, last check) with
   "Run check now" (queues `autopilot tick` as a job) and Pause/Resume (state.json `pause_until`); the follow-up
   FIFO with "Do next piece now" (`fuqueue.kick(force=True)`: skips the gap only, still one piece at a time, budget

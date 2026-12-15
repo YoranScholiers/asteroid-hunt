@@ -338,13 +338,14 @@ def needs_you():
     (Single-night candidates and sanity checks are information, not to-dos.)"""
     lf = DATA / "links" / "links.ecsv"
     if not lf.exists():
-        return dict(links=[], submitted=[])
+        return dict(links=[], submitted=[], on_hold=[])
     try:
         sub = json.loads(SUBMITTED.read_text()) if SUBMITTED.exists() else {}
     except Exception:
         sub = {}
     rows = clean(read_table(lf)[0])
-    out, done = [], []
+    out, done, hold = [], [], []
+    held = _held()
     for lid in sorted({r["link"] for r in rows}):
         g = [r for r in rows if r["link"] == lid]
         if any(str(r.get("known") or "").strip() not in ("", "--", "None") for r in g):
@@ -358,8 +359,43 @@ def needs_you():
         elif "REPORTED" in {r["status"] for r in g} or not any(r["status"] in ("PASS", "UNCHECKED") for r in g):
             continue                      # already reported by someone else
         else:
-            out.append(item)
-    return dict(links=out, submitted=done)
+            item["key"] = hold_key(keys)
+            if item["key"] in held:       # put on hold by the user: listed apart, back when the link changes
+                item["hold"] = held[item["key"]]
+                hold.append(item)
+            else:
+                out.append(item)
+    return dict(links=out, submitted=done, on_hold=hold)
+
+
+ON_HOLD = DATA / "on_hold.json"        # "Needs you" items the user put aside: {key: {"reason", "since"}} (2026-12-15)
+
+
+def hold_key(keys):
+    """One link = its members; a new night or member gives a new key, so the item comes back by itself."""
+    return "+".join(sorted(keys))
+
+
+def _held():
+    try:
+        return json.loads(ON_HOLD.read_text()) if ON_HOLD.exists() else {}
+    except Exception:
+        return {}
+
+
+def set_hold(keys, on, reason=""):
+    if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and 0 < len(k) < 2000 for k in keys):
+        raise ValueError("keys must be a list of item keys")
+    h = _held()
+    for k in keys:
+        if on:
+            h[k] = dict(reason=str(reason or "on hold")[:200], since=time.time())
+        else:
+            h.pop(k, None)
+    tmp = ON_HOLD.with_suffix(".tmp")
+    tmp.write_text(json.dumps(h, indent=1))
+    tmp.replace(ON_HOLD)
+    return dict(on_hold=len(h))
 
 
 def review_queue():
@@ -763,6 +799,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, JOBQ.cancel(path.split("/")[3]))
             if path.startswith("/api/jobs/") and path.endswith("/front"):
                 return self._send(200, JOBQ.front(path.split("/")[3]))
+            if path == "/api/needs/hold":
+                return self._send(200, set_hold(body.get("keys"), bool(body.get("on", True)), body.get("reason", "")))
             if path.startswith("/api/automation/"):
                 return self._send(200, automation_action(path.split("/")[3], body))
             if path == "/api/reports/submitted":

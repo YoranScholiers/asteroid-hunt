@@ -165,12 +165,18 @@ pages.overview = async (app) => {
     const holder = g.holder ? `in use: <b>${esc(g.holder.what)}</b> <span class="mute">(${ago(g.holder.since)})</span>`
       : (+g.util > 30 ? `<span class="warnc">busy</span> <span class="mute">(a run started outside the GPU lock, or another program)</span>` : `<span class="okc">free</span>`);
     const usedPct = d ? Math.round(100 * d.used / d.total) : 0;
-    const nd = o.needs || {links:[], submitted:[]};
-    const needsHtml = nd.links.length
+    const nd = o.needs || {links:[], submitted:[], on_hold:[]};
+    const held = nd.on_hold || [];
+    const memb = l => l.members.map(m => `<a href="#/run/${encodeURIComponent(m.run)}?c=${m.id}">${esc(m.night)} #${m.id}</a> (mag ${fmt(m.mag,1)})`).join(" + ");
+    const needsHtml = (nd.links.length
       ? nd.links.map(l => `<div style="margin:6px 0"><b class="warnc">Unknown object seen on ${l.nights} nights</b> · ` +
-          l.members.map(m => `<a href="#/run/${encodeURIComponent(m.run)}?c=${m.id}">${esc(m.night)} #${m.id}</a> (mag ${fmt(m.mag,1)})`).join(" + ") +
-          ` <span class="mute small">→ ask Claude to check it and draft an MPC report</span></div>`).join("")
-      : `<div class="okc">Nothing. The search runs by itself; you get a phone notification when something needs you.</div>`;
+          memb(l) + ` <span class="mute small">→ ask Claude to check it and draft an MPC report</span> ` +
+          `<button class="hold" data-k="${esc(l.key)}" title="Move it out of this list until the object gets a new sighting">Put on hold</button></div>`).join("") +
+          (nd.links.length > 1 ? `<div style="margin-top:6px"><button id="holdall">Put all on hold</button></div>` : "")
+      : `<div class="okc">Nothing. The search runs by itself; you get a phone notification when something needs you.</div>`) +
+      (held.length ? `<details style="margin-top:8px"><summary class="small mute">On hold: ${held.length} object(s)</summary>` +
+          held.map(l => `<div class="small" style="margin:4px 0">${memb(l)} <span class="mute">· ${esc(l.hold.reason)}, ${ago(l.hold.since)}</span> ` +
+          `<button class="unhold" data-k="${esc(l.key)}">Back to the list</button></div>`).join("") + `</details>` : "");
     const subHtml = nd.submitted.length ? `<div class="small mute" style="margin-top:8px">Reported by you: ` +
         nd.submitted.map(l => `${l.members.map(m => `${esc(m.night)} #${m.id}`).join(" + ")} (${esc(l.note)})`).join("; ") + `</div>` : "";
     setHTML(app, `
@@ -203,6 +209,14 @@ pages.overview = async (app) => {
     <h3>Latest runs</h3><div id="lat"></div>`);
     $("#probe").onclick = async (e) => { e.target.disabled = true; e.target.textContent = "checking…";
       try { await api("/api/irsa_probe", {}); } catch(err) { alert(err.message); } draw(); };
+    const hold = async (keys, on) => {
+      let reason = "";
+      if (on) { reason = prompt("Why on hold? (it comes back by itself when the object gets a new sighting)", "waiting for SARC");
+                if (reason === null) return; }
+      try { await api("/api/needs/hold", {keys, on, reason}); } catch(err) { alert(err.message); } draw(); };
+    app.querySelectorAll("button.hold").forEach(b => b.onclick = () => hold([b.dataset.k], true));
+    app.querySelectorAll("button.unhold").forEach(b => b.onclick = () => hold([b.dataset.k], false));
+    if ($("#holdall")) $("#holdall").onclick = () => hold(nd.links.map(l => l.key), true);
     const rv = o.review;
     setHTML($("#rev"), table(rv, [{t:"run",k:"run"},{t:"#",k:"id",num:1},{t:"status",f:r=>badge(r.status)},
       {t:"score",k:"lh",num:1},{t:"mag",k:"mag",num:1,d:2}], {click:1, empty:"Nothing to review."}));
