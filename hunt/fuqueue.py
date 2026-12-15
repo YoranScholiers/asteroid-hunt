@@ -140,7 +140,38 @@ def run_next(log=print):
         stage = q["runs"].get(item["run"], {}).get("state")
     if not left:
         _finish_stage(item["run"], stage, log)
+        item["finished_stage"] = True
     return item
+
+
+def run_chain(minutes=20, log=print, usage=None, stop=None):
+    """Do queued items back to back while they need nothing from the archive (user, 2026-12-15: a cached piece
+    takes ~10 s and then the queue sat idle for the 10-minute gap). Stops after a piece that downloaded something
+    (the next one waits for the gap, as before), after a piece that finished a stage (that one asks MPC/JPL),
+    when `stop()` says so (pause), when the queue is empty, or after `minutes`. Returns the items done."""
+    if usage is None:
+        from .decam import usage
+    done, t_end = [], time.time() + 60 * minutes
+    while True:
+        before = usage()["requests"]
+        item = run_next(log=log)
+        if item is None:
+            break
+        done.append(item)
+        if usage()["requests"] > before:
+            log("   this piece used the archive: the next one waits for the gap")
+            break
+        if item.get("finished_stage"):
+            log("   a follow-up stage finished: the next piece waits for the gap")
+            break
+        if time.time() > t_end:
+            log(f"   {minutes} min of cached pieces done: the rest waits for the next job")
+            break
+        if stop and stop():
+            log("   paused: stopping here")
+            break
+        log("   images were already on disk: going straight on with the next piece")
+    return done
 
 
 def _do(item, log):

@@ -578,7 +578,7 @@ JOBQ = None
 
 
 # ------------------------------------------------------------------ automation (autopilot + follow-up queue)
-AUTOPILOT_SHOWN = ("enabled", "nights_per_day", "followup_gap_min", "followup_items_per_day")   # never the ntfy token
+AUTOPILOT_SHOWN = ("enabled", "nights_per_day", "followup_gap_min", "followup_items_per_day", "followup_chain_min")   # never the ntfy token
 
 
 def gpu_state():

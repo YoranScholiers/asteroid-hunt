@@ -209,7 +209,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   lower priority, #247 of 2019-08-31 at lh 11.3 was real), no per-run cap. Items: plan A -> one `group` per
   (night, filter, CCD) + `slow`; stage end -> MPC CND at other-night positions, plan B for found-again unknowns,
   colour pictures, notify. Worker: notify_tick -> `kick` queues ONE `followup-next` job at a time, >= followup_gap_min
-  (10) apart, <= followup_items_per_day (48), not while paused. Failed item: retried once, then 'failed'.
+  (10) apart, <= followup_items_per_day (48), not while paused. Failed item: retried once, then 'failed'. Since 2026-12-15 one followup-next job does pieces back to back while they
+  download nothing (`fuqueue.run_chain`, config `followup_chain_min`=20); a piece that downloaded or finished a stage
+  ends the job, and the gap applies again.
   `decam-autofollow` stays for manual use. Since 2026-12-15 (user: too many notifications) finished jobs, tests and follow-up results are NOT pushed: they go to /data/autopilot/digest.jsonl and ONE quiet 'daily summary' after 08:00 (config `timezone`); pushed at once are only failures, multi-night objects, MPC status changes, disk full and Claude's reports. Notifications have ntfy priorities: URGENT only for a two-night object with
   every check answered (not our own submission), HIGH for incomplete checks / links / MPC status, QUIET for routine
   results (controls, leads identified on the other night = validation). Discovery-night rows in other filters never

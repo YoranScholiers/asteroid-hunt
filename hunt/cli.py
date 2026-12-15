@@ -1070,8 +1070,23 @@ def cmd_followup_next(a):
     """FIFO follow-up worker: do the oldest item of /data/followup/queue.json (hunt/fuqueue.py)."""
     from . import fuqueue as Q
     from .decam import ArchiveDown
+    from . import autopilot as A
+    from .gpulock import paused
+    cfg = A.config()
+
+    def stop():
+        """Pause GPU on this machine, or the autopilot paused/off: stop after the current piece."""
+        from datetime import datetime, timezone
+        if paused() or not A.config().get("enabled", True):
+            return True
+        try:
+            until = json.loads(A.STATE.read_text()).get("pause_until")
+            return bool(until) and datetime.now(timezone.utc) < datetime.fromisoformat(until)
+        except (OSError, ValueError):
+            return False
     try:
-        Q.run_next(log=print)
+        # pieces whose images are already on disk run back to back (followup_chain_min); one that downloads ends the job
+        Q.run_chain(minutes=float(cfg.get("followup_chain_min", 20)), log=print, stop=stop)
     except ArchiveDown as e:
         print(f"!! NOIRLab unavailable ({e}); item stays queued", flush=True)
         sys.exit(3)
