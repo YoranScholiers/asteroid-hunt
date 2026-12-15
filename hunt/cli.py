@@ -370,7 +370,7 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
         opts.coarse_bin = 4 if opts.vmin_arcsec_h >= 6 else 2   # candidates, depth, 0 FP); TNO rates keep 2
     with gpu_lock(name, log=log):
         t = time.time()
-        st = D.load_sequence(ex, paths, ccdnum, log=log, max_epochs=opts.max_epochs_decam)
+        st = D.load_sequence(ex, paths, ccdnum, log=log, max_epochs=opts.max_epochs_decam, **_loader_opts(opts))
         timing["stack"] = time.time() - t
         jd = [Time(ex[0]["date"]).jd, Time(ex[-1]["date"]).jd]
         ident = dict(survey="decam", night=night, ra=ra, dec=dec, ccdnum=ccdnum, proposal=ex[0]["proposal"],
@@ -492,7 +492,8 @@ def _ades_decam(a, run, log):
     paths = D.fetch(ex, int(info["ccdnum"]), log=log)          # cached from the run
     with gpu_lock(f"ades {run.name}", log=log):
         st = D.load_sequence(ex, paths, int(info["ccdnum"]), log=log,
-                             max_epochs=info["settings"].get("max_epochs_decam", 40))
+                             max_epochs=info["settings"].get("max_epochs_decam", 40),
+                             **_loader_opts(argparse.Namespace(**info["settings"])))
     hpath = a.header if a.header != "/work/config/ades_header.yaml" else "/work/config/ades_header_decam.yaml"
     try:
         header = AD.load_header(hpath, default=AD.DECAM_HEADER)
@@ -1031,6 +1032,18 @@ def cmd_mpc_check(a):
         mpc.check_run(r, log=log)
 
 
+def _loader_opts(o):
+    """Image-cleaning options (A/B tests, 2026-12-15); only what differs from the default is passed."""
+    out = {}
+    if getattr(o, "bkg_mesh", None) is not None:
+        out["bkg_mesh"] = int(o.bkg_mesh)
+    if getattr(o, "mask_grow", 0):
+        out["mask_grow"] = int(o.mask_grow)
+    if getattr(o, "drop_noisy", 0):
+        out["drop_noisy"] = float(o.drop_noisy)
+    return out
+
+
 def _search_opts(p):
     g = p.add_argument_group("search")
     g.add_argument("--dmin", type=float, default=30.0, help="TNO: min distance hypothesis (AU)")
@@ -1052,6 +1065,9 @@ def _search_opts(p):
                    help="max fraction of epochs with masked pixels within 4 px (default 0.25; DECam tracks above it can pass with S/N>=5 away from masks)")
     g.add_argument("--min-obs-frac", type=float, default=0.5)
     g.add_argument("--max-seeing", type=float, default=3.5)
+    g.add_argument("--bkg-mesh", type=int, default=None, help="DECam: background-fit cell size in px (default 64, 0 = off)")
+    g.add_argument("--mask-grow", type=int, default=0, help="DECam: widen static-source masks by this many px")
+    g.add_argument("--drop-noisy", type=float, default=0.0, help="DECam: leave out this fraction of the noisiest exposures")
     g.add_argument("--max-epochs", type=int, default=0)
     g.add_argument("--inject", type=int, default=0, help="inject N synthetic objects (recovery test)")
     g.add_argument("--inject-mag", type=float, nargs=2, default=[18.5, 22.5])

@@ -174,3 +174,35 @@ class TestTestsFirst(unittest.TestCase):
             idle.kick({}, {}, jobs, lambda c, a, l: sub.append(c), log=lambda *a: None, runs_dir=root,
                       cache_check=lambda t, r: True, ignore_followup=True)
         self.assertEqual(sub, ["decam-run"])
+
+
+class TestAB(unittest.TestCase):
+    """Cleaning A/B tests (2026-12-15): only for real searches flagged search_limit; 5 variants x 3 kinds each."""
+    def test_ab_tasks(self):
+        from hunt import idle
+        root = Path(tempfile.mkdtemp())
+        d = make_run(root, "decam_a_c28", n_pass=3)
+        make_run(root, "decam_b_c28", night="2019-09-01", n_pass=9)                    # not flagged: no A/B
+        rj = json.loads((d / "run.json").read_text())
+        rj["flags"] = [dict(level="warn", code="search_limit", msg="...")]
+        (d / "run.json").write_text(json.dumps(rj))
+        t = idle.ab_tasks(root)
+        self.assertEqual(len(t), len(idle.AB_VARIANTS) * 3)
+        self.assertEqual({x["base"] for x in t}, {"decam_a_c28"})
+        lim = next(x for x in t if x["key"] == "ab:limit:decam_a_c28")
+        self.assertIn("10000", lim["args"])
+        self.assertIn("--prototype", lim["args"])
+        self.assertIn("--offline", lim["args"])
+        (root / "decam_a_c28_ab-base").mkdir()
+        (root / "decam_a_c28_ab-base" / "run.json").write_text("{}")
+        self.assertEqual(len(idle.ab_tasks(root)), len(idle.AB_VARIANTS) * 3 - 1)   # done ones drop out
+
+
+class TestLoaderOpts(unittest.TestCase):
+    def test_only_changed_options_passed(self):
+        import argparse
+        from hunt.cli import _loader_opts
+        self.assertEqual(_loader_opts(argparse.Namespace(bkg_mesh=None, mask_grow=0, drop_noisy=0.0)), {})
+        self.assertEqual(_loader_opts(argparse.Namespace()), {})               # old runs' settings
+        self.assertEqual(_loader_opts(argparse.Namespace(bkg_mesh=32, mask_grow=3, drop_noisy=0.2)),
+                         dict(bkg_mesh=32, mask_grow=3, drop_noisy=0.2))

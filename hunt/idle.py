@@ -42,7 +42,9 @@ WHAT = {"scramble": "false-alarm test (scrambled times)", "inject": "depth test 
         "multi": "multi-night distant-object search (prototype)",
         "multi-scramble": "multi-night false-alarm test (prototype)", "multi-inject": "multi-night depth test (prototype)",
         "fast": "fast-mover search (prototype)", "fast-scramble": "fast-mover false-alarm test (prototype)",
-        "fast-inject": "fast-mover depth test, trailed fakes (prototype)"}
+        "fast-inject": "fast-mover depth test, trailed fakes (prototype)",
+        "ab": "cleaning A/B test: search", "ab-scramble": "cleaning A/B test: false alarms",
+        "ab-inject": "cleaning A/B test: depth"}
 
 
 def is_idle_job(j):
@@ -210,6 +212,59 @@ def prototype_tasks(runs_dir=RUNS):
     return out
 
 
+# A/B tests of image-cleaning options on fields where the search hit its result limit (user, 2026-12-15). Each
+# variant runs as search + false-alarm test + depth test on the same cached images, written ARCHIVED, so the
+# variants can be compared on: known objects found, unknown leads, scrambled false alarms, depth, and whether the
+# limit is still hit. "base" reruns today's standard settings as the reference.
+AB_VARIANTS = {"base": [], "limit": ["--n-refine", "10000"], "bkg32": ["--bkg-mesh", "32"],
+               "mask": ["--mask-grow", "3"], "drop": ["--drop-noisy", "0.2"]}
+AB_MAX_RUNS = 2
+
+
+def _flagged(i, code):
+    return any(isinstance(f, dict) and f.get("code") == code for f in (i.get("flags") or []))
+
+
+def ab_tasks(runs_dir=RUNS):
+    """A/B variants for up to AB_MAX_RUNS real searches flagged search_limit (one TNO-speed, one asteroid-speed
+    first; most leads first)."""
+    cands = [i for i in list(_real(runs_dir, 1.0, 6.0).values()) + list(_real(runs_dir, 6.0, 60.0).values())
+             if _flagged(i, "search_limit")]
+    cands.sort(key=lambda i: (-(i.get("n_pass") or 0), i["_dir"].name))
+    pick, speeds = [], set()
+    for i in cands:                                   # one per speed range first
+        sp = float(i["settings"].get("vmin_arcsec_h") or 0)
+        if sp not in speeds:
+            pick.append(i)
+            speeds.add(sp)
+    pick += [i for i in cands if i not in pick]
+    out = []
+    for i in pick[:AB_MAX_RUNS]:
+        s = i["settings"]
+        base = i["_dir"].name
+        args = ["--night", str(i["night"]), "--ra", str(i["ra"]), "--dec", str(i["dec"]), "--ccd", str(i["ccdnum"])]
+        if _proposal(i):
+            args += ["--proposal", str(_proposal(i))]
+        for c in COPIED:
+            if s.get(c) is not None:
+                args += ["--" + c.replace("_", "-"), str(s[c])]
+        args += ["--offline", "--no-mpc-check", "--prototype", "--seed", "1"]
+        lo = round(float(i["maglim_median"]) - 0.5, 1)
+        kinds = (("ab", [], "", ""), ("ab-scramble", ["--scramble"], "_scramble", "_scramble_scrambled"),
+                 ("ab-inject", ["--inject", str(INJECT_N), "--inject-mag", f"{lo:.1f}", f"{lo + 3.0:.1f}"],
+                  "_inj", "_inj_inj300"))
+        for kind, extra, suf, fsuf in kinds:          # every variant's search first: early feedback per option
+            for v, vargs in AB_VARIANTS.items():
+                stem = f"{base}_ab-{v}"
+                name, final = stem + suf, stem + fsuf
+                if _done(runs_dir, final):
+                    continue
+                out.append(dict(kind=kind, cmd="decam-run", base=base, bases=[base], name=name, variant=v,
+                                args=args + vargs + ["--name", name] + extra, key=f"{kind}:{v}:{base}",
+                                night=str(i["night"]), ccd=int(i["ccdnum"]), proposal=_proposal(i)))
+    return out
+
+
 def cached(task, runs_dir=RUNS):
     """True if the task's images and image list are all on disk (so `--offline` will not stop it)."""
     from . import decam as D
@@ -230,7 +285,7 @@ def pending(state, runs_dir=RUNS):
     """True while idle tests are left that can run (cached, not failed twice)."""
     attempts = state.get("idle_attempts", {})
     return any(attempts.get(t["key"], 0) < MAX_ATTEMPTS and cached(t, runs_dir)
-               for t in prototype_tasks(runs_dir) + tasks(runs_dir))
+               for t in ab_tasks(runs_dir) + prototype_tasks(runs_dir) + tasks(runs_dir))
 
 
 def kick(cfg, state, jobs, submit, log=print, runs_dir=RUNS, cache_check=cached, ignore_followup=False):
@@ -263,10 +318,10 @@ def kick(cfg, state, jobs, submit, log=print, runs_dir=RUNS, cache_check=cached,
     used = state.setdefault("idle_jobs", {}).get(today, 0)
     if used >= cfg.get("idle_per_day", 48):
         return "today's idle budget is used"
-    for t in prototype_tasks(runs_dir) + tasks(runs_dir):
+    for t in ab_tasks(runs_dir) + prototype_tasks(runs_dir) + tasks(runs_dir):
         if attempts.get(t["key"], 0) >= MAX_ATTEMPTS or not cache_check(t, runs_dir):
             continue
-        what = WHAT.get(t["kind"], t["kind"])
+        what = WHAT.get(t["kind"], t["kind"]) + (f" ({t['variant']})" if t.get("variant") else "")
         submit(t.get("cmd", "decam-run"), t["args"], f"{TAG} {what} {t['base']} key={t['key']}")
         state["idle_jobs"][today] = used + 1
         state["idle_jobs"] = dict(sorted(state["idle_jobs"].items())[-30:])

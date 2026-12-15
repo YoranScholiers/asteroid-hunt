@@ -402,7 +402,7 @@ def _nanmedian_rows(cube, rows=128):
     return out
 
 
-def template_source_mask(tmpl, fwhm_px, nsig=3.0):
+def template_source_mask(tmpl, fwhm_px, nsig=3.0, grow=0):
     """Static sources (stars, galaxies) detected in the deep nightly median. Without PSF matching their
     residuals in single exposures change sign with the seeing and add up along slow tracks, so they are
     masked in every epoch. A moving object only loses the few epochs in which it crosses one."""
@@ -415,7 +415,7 @@ def template_source_mask(tmpl, fwhm_px, nsig=3.0):
     sep.set_sub_object_limit(4096)
     _, seg = sep.extract(t, nsig, err=bkg.globalrms, mask=bad, minarea=5, segmentation_map=True)
     m = seg > 0
-    return binary_dilation(m, iterations=max(2, int(round(fwhm_px))))
+    return binary_dilation(m, iterations=max(2, int(round(fwhm_px))) + int(grow))
 
 
 def relative_scale(img, tmpl, bright=None, s_i=None, s_t=None, min_stars=20):
@@ -624,13 +624,20 @@ def subtract_background(d, mesh=BKG_MESH):
 
 
 def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_frac=0.5, bkg_mesh=BKG_MESH,
-                   label="DECam", unit="", pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam",
+                   mask_grow=0, drop_noisy=0.0, label="DECam", unit="", pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam",
                    t0=None, info=None):
     """Instrument-independent part of a single-night sequence: res = [(img on the reference grid, mjd, fwhm px,
     exptime, zp)], images already scaled to ZP_COMMON. Difference against the night's median, mask static sources,
     group consecutive exposures into epochs, remove a smooth background -> Stack."""
     t0 = t0 or time.time()
     ok_names = list(ok_names)
+    if drop_noisy and len(res) >= 10:       # A/B option (2026-12-15): leave out the noisiest exposures of the night
+        noise = np.array([1.4826 * np.nanmedian(np.abs(r[0][::8, ::8] - np.nanmedian(r[0][::8, ::8]))) for r in res])
+        keep = noise <= np.quantile(noise, 1.0 - float(drop_noisy))
+        log(f"{label}: --drop-noisy {drop_noisy}: leaving out {int((~keep).sum())} of {len(res)} exposures "
+            f"(noise > {np.quantile(noise, 1.0 - float(drop_noisy)):.3g})")
+        res = [r for r, k in zip(res, keep) if k]
+        ok_names = [n for n, k in zip(ok_names, keep) if k]
     cube = np.stack([r[0] for r in res])
     mjd = np.array([r[1] for r in res])
     fwhm = np.array([r[2] for r in res])
@@ -640,7 +647,7 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
 
     # template = median of the night; difference in place
     tmpl = _nanmedian_rows(cube)
-    srcmask = template_source_mask(tmpl, float(np.median(fwhm)))
+    srcmask = template_source_mask(tmpl, float(np.median(fwhm)), grow=mask_grow)
     cube -= tmpl[None]
     del tmpl
     cube[:, srcmask] = np.nan
@@ -708,7 +715,7 @@ def reference_grid(img_path):
 
 
 def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, static_frac=0.5, bkg_mesh=BKG_MESH,
-                  ref=None):
+                  ref=None, mask_grow=0, drop_noisy=0.0):
     """Align, difference against the night's median, group consecutive exposures, mask -> Stack.
     ref: (wcs header, shape) of the grid to align to (multi-night searches: one grid for every night); default
     the night's middle exposure."""
@@ -730,6 +737,7 @@ def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, 
         ok = [x for k, x in enumerate(ok) if k not in set(bad_zp)]
         res = [r for k, r in enumerate(res) if k not in set(bad_zp)]
     return stack_from_res([e["name"] for e, _ in ok], res, ref_hdr, shape, log, max_epochs=max_epochs,
-                          static_frac=static_frac, bkg_mesh=bkg_mesh, label="DECam", unit=f"CCD {ccdnum}",
+                          static_frac=static_frac, bkg_mesh=bkg_mesh, mask_grow=mask_grow, drop_noisy=drop_noisy,
+                          label="DECam", unit=f"CCD {ccdnum}",
                           pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam", t0=t0,
                           info=dict(exposures_listed=n_listed, exposures_rescued=n_nozp - len(bad_zp)))
