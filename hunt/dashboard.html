@@ -57,6 +57,7 @@ white-space:pre-wrap;word-break:break-all;max-height:520px;overflow:auto;margin:
     <a href="#/automation">Automation</a><a href="#/plans">Plans</a><a href="#/links">Links</a><a href="#/reports">Reports</a><a href="#/sky">Sky</a><a href="#/help">Help</a>
   </nav>
   <label class="mute small" style="margin-left:auto" title="Pause the automatic page refresh"><input type="checkbox" id="autoref"> auto-refresh</label>
+  <button id="gpubtn" class="small" style="margin-left:12px" title="Pause: the search in progress finishes, then this machine starts no new GPU work (and takes no work from the work server) until Resume. Downloads already running go on.">Pause GPU</button>
   <span id="clock" class="mute small" style="margin-left:12px"></span>
 </header>
 <main id="app">Loading…</main>
@@ -736,6 +737,18 @@ window.addEventListener("hashchange", route);
 $("#autoref").checked = autoOn();
 $("#autoref").onchange = e => localStorage.setItem("autorefresh", e.target.checked ? "on" : "off");
 setInterval(() => $("#clock").textContent = new Date().toLocaleTimeString(), 1000);
+// "Pause GPU" for this machine (e.g. to play a game): read every 10 s, toggled by the button
+async function gpuState(set) {
+  try {
+    const g = await api("/api/gpu", set);
+    const b = $("#gpubtn");
+    b.textContent = g.paused ? (g.busy ? "Pausing… (finishing a search)" : "GPU paused · Resume") : "Pause GPU";
+    b.dataset.paused = g.paused ? "1" : "";
+    b.style.background = g.paused ? "#f3d9a4" : "";
+  } catch (e) { /* older dashboard or offline: leave the button as is */ }
+}
+$("#gpubtn").onclick = () => gpuState({paused: !$("#gpubtn").dataset.paused});
+gpuState(); setInterval(() => gpuState(), 10000);
 route();
 </script>
 </body>

@@ -581,6 +581,15 @@ JOBQ = None
 AUTOPILOT_SHOWN = ("enabled", "nights_per_day", "followup_gap_min", "followup_items_per_day")   # never the ntfy token
 
 
+def gpu_state():
+    """'Pause GPU' (this machine): no new GPU work, the search in progress finishes; also read by the worker agent,
+    which then takes no new work from the work server."""
+    from .gpulock import holder, paused
+    p = paused()
+    h = holder() or {}
+    return dict(paused=bool(p is not None), until=(p or {}).get("until"), busy=h.get("what"))
+
+
 def automation():
     """What the autopilot and the follow-up worker are doing (read-only)."""
     from . import autopilot as A, fuqueue as Q
@@ -755,6 +764,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, reports())
         if path == "/api/automation":
             return self._send(200, automation())
+        if path == "/api/gpu":
+            return self._send(200, gpu_state())
         if path == "/api/plans":
             return self._send(200, list_plans())
         if path == "/api/log":
@@ -801,6 +812,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, JOBQ.front(path.split("/")[3]))
             if path == "/api/needs/hold":
                 return self._send(200, set_hold(body.get("keys"), bool(body.get("on", True)), body.get("reason", "")))
+            if path == "/api/gpu":
+                from .gpulock import set_paused
+                h = body.get("hours")
+                if h is not None and not 0 < float(h) <= 24 * 14:
+                    raise ValueError("hours must be between 0 and 336")
+                set_paused(bool(body.get("paused")), h)
+                return self._send(200, gpu_state())
             if path.startswith("/api/automation/"):
                 return self._send(200, automation_action(path.split("/")[3], body))
             if path == "/api/reports/submitted":

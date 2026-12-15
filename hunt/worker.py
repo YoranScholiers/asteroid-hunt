@@ -146,6 +146,15 @@ class Dashboard:
     def submit(self, cmd, args, label):
         return _post(f"{self.url}/api/jobs", dict(cmd=cmd, args=args, label=label), self.token)["id"]
 
+    def paused(self):
+        """The owner pressed 'Pause GPU' on this machine's dashboard (older dashboards: never paused)."""
+        try:
+            return bool(_get(f"{self.url}/api/gpu", self.token).get("paused"))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return False
+            raise
+
     def status(self, jid):
         for j in _get(f"{self.url}/api/jobs", self.token):
             if j["id"] == jid:
@@ -264,6 +273,15 @@ class Worker:
 
     def step(self):
         """Claim and run at most one unit. Returns the unit's final status, or None if there was no work."""
+        if getattr(self.dash, "paused", lambda: False)():
+            if self.state != "paused":
+                self.log("GPU paused on this machine: taking no new work until Resume")
+            self.state = "paused"
+            self.beat()
+            return None
+        if self.state == "paused":
+            self.log("resumed: taking work again")
+            self.state = "idle"
         self.beat()
         unit = self.server("claim", dict(kinds=sorted(self.kinds))).get("unit")
         if not unit:

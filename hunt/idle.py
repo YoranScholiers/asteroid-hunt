@@ -311,7 +311,9 @@ def kick(cfg, state, jobs, submit, log=print, runs_dir=RUNS, cache_check=cached,
         return "other jobs are waiting"
     if sum(j["status"] == "running" for j in jobs) >= 2:
         return "both lanes are busy"
-    from .gpulock import holder
+    from .gpulock import holder, paused
+    if paused():
+        return "the GPU is paused on this machine"
     if holder() and not (ignore_followup and any(fu(j) and j["status"] == "running" for j in jobs)):
         return "the GPU is in use"
     today = time.strftime("%Y-%m-%d", time.gmtime())
