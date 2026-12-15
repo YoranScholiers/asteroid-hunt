@@ -78,6 +78,13 @@ RUN git clone https://github.com/dirac-institute/kbmod.git /opt/kbmod \
     && sed -i "s/CUDA_ARCHITECTURES \"all\"/CUDA_ARCHITECTURES \"${CUDA_ARCH}\"/" /opt/kbmod/CMakeLists.txt \
     && pip install "/opt/kbmod[analysis]"
 
+# KBMOD allows torch <= 2.7.1, and that version's default (CUDA 12.6) build has no code for RTX 50 cards (sm_120:
+# "no kernel image is available"). For those cards swap in the same torch version built with CUDA 12.8.
+RUN if [ "${CUDA_ARCH}" -ge 100 ]; then \
+      pip install "torch==2.7.1+cu128" "torchvision==0.22.1+cu128" --extra-index-url https://download.pytorch.org/whl/cu128 \
+      && python -c "import torch; a = torch._C._cuda_getArchFlags(); print(a); assert 'sm_120' in a"; \
+    fi
+
 # Astro + notebook tooling
 RUN pip install astropy astroquery sep jupyterlab
 

@@ -27,24 +27,33 @@ else
 fi
 version=$(git describe --always --dirty 2>/dev/null || echo dev)
 
-# true if the image was built after the last commit that changed these paths
+# Each image remembers (in .git/, per clone) the last commit of its inputs it was built from; without that note,
+# the image's creation time is compared with the commit time (a cached rebuild keeps the old time).
+state=.git/update-state; touch "$state"
+inputs_server=(Dockerfile hunt/__init__.py hunt/ledger.py hunt/server.py hunt/worker.py hunt/bundle.py)
+inputs_big=(Dockerfile $(git ls-files 'requirements*.txt' pyproject.toml))
 current() {
   local img=$1; shift
+  local last; last=$(git log -1 --format=%H -- "$@")
+  [ -z "$last" ] && return 0
+  local noted; noted=$(grep "^$img " "$state" | cut -d' ' -f2)
+  if [ -n "$noted" ]; then git merge-base --is-ancestor "$last" "$noted" 2>/dev/null; return; fi
   local created; created=$(docker image inspect "$img" --format '{{.Created}}' 2>/dev/null) || return 1
-  local last; last=$(git log -1 --format=%ct -- "$@")
-  [ -z "$last" ] || [ "$(date -d "$created" +%s)" -ge "$last" ]
+  [ "$(date -d "$created" +%s)" -ge "$(git log -1 --format=%ct "$last")" ]
 }
+note() { [ "$check" = 1 ] && return; grep -v "^$1 " "$state" > "$state.new" || true; echo "$1 $(git rev-parse HEAD)" >> "$state.new"; mv "$state.new" "$state"; }
 
-if ! current asteroid-hunt/server:latest Dockerfile hunt/__init__.py hunt/ledger.py hunt/server.py \
-     hunt/worker.py hunt/bundle.py; then
+if ! current asteroid-hunt/server:latest "${inputs_server[@]}"; then
   echo "== small image (worker agent) -> $version"
   docker build -q --target server --build-arg VERSION="$version" \
     -t "asteroid-hunt/server:$version" -t asteroid-hunt/server:latest . >/dev/null
+  note asteroid-hunt/server:latest
 fi
 big=0
-if ! current asteroid-hunt/kbmod:latest Dockerfile $(git ls-files 'requirements*.txt' pyproject.toml); then
+if ! current asteroid-hunt/kbmod:latest "${inputs_big[@]}"; then
   echo "== big image (GPU, astronomy) -> $version: this takes a while"
   dc build --build-arg VERSION="$version" dashboard
+  note asteroid-hunt/kbmod:latest
   big=1
 fi
 
