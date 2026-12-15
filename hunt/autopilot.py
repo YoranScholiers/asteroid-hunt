@@ -550,16 +550,20 @@ def _tick(log, dry):
         return
     t = write_plan(camps)
     # decam-batch runs the first --top rows that are not done: take whole campaigns that fit the budget
+    # only nights that still need files from the archive count (user, 2026-12-15): a cached night costs nothing
     top, n = 0, 0
     for c in camps:
-        if n and n + c["nights"] > budget:
+        cost = sum(_needs_download(r, cfg["ccds"]) for r in c["rows"])
+        if n and n + cost > budget:
             break
+        if top and top + c["nights"] > 2 * cfg["nights_per_day"]:
+            break                      # cached nights are free, but one batch stays a normal size
         top += c["nights"]
-        n += c["nights"]
+        n += cost
         if n >= budget:
             break
     first = camps[0]
-    label = (f"{n} night(s): field RA {first['ra']:.1f} Dec {first['dec']:+.1f}, {first['nights']} night(s) "
+    label = (f"{top} night(s) ({n} to download): field RA {first['ra']:.1f} Dec {first['dec']:+.1f}, {first['nights']} night(s) "
              f"{first['filter']}, score {first['score']}")
     if not dry:
         submit("decam-batch", [str(PLAN), "--top", str(top), "--ccds", str(cfg["ccds"])], label)
@@ -567,6 +571,24 @@ def _tick(log, dry):
     state["nights_queued"] = dict(sorted(state["nights_queued"].items())[-30:])
     log(f"queued decam-batch --top {top}: {label}")
     _save(STATE, state)
+
+
+def _needs_download(row, ccds):
+    """True if a night (plan row) would fetch anything from NOIRLab: its exposure query or any image/mask of the
+    CCDs is not cached. When unsure (errors, 'all' CCDs), True: it counts against the daily budget."""
+    try:
+        from . import decam
+        if str(ccds).strip() == "all" or not decam.query_cached(row["night"], row.get("proposal")):
+            return True
+        ex = decam.find_exposures(row["night"], row.get("proposal"), row["ra"], row["dec"])
+        ex = decam.usable(ex, 6.0, log=lambda *a: None)       # as run_decam picks them (TNO speeds: the widest set)
+        if not ex:
+            return True
+        f = max({e["filter"] for e in ex}, key=lambda f: sum(e["filter"] == f for e in ex))
+        ex = [e for e in ex if e["filter"] == f]
+        return any(decam.missing_files(ex, int(k)) for k in str(ccds).split(","))
+    except Exception:
+        return True
 
 
 def status(log=print):
