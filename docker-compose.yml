@@ -1,6 +1,8 @@
 # Shared settings for every service (GPU access, volumes). Services below add ports/commands.
 x-hunt: &hunt
-    build: .
+    build:
+      context: .
+      target: worker                   # the big image (GPU, astronomy); `server` is the small one
     image: asteroid-hunt/kbmod:latest
     environment:
       - JUPYTER_TOKEN=${JUPYTER_TOKEN:?set JUPYTER_TOKEN in .env}
@@ -59,4 +61,48 @@ services:
     command: ["python", "-m", "hunt.dashboard"]
     ports:
       - "127.0.0.1:8890:8890"          # localhost only
+    restart: unless-stopped
+
+  # --- Work server + worker agent (both from the small `server` image; build with scripts/build_images.sh) ---
+  # Off by default (profiles). Two setups:
+  #   server on another machine (NAS):  docker compose --profile worker up -d worker
+  #   everything on this PC:            docker compose --profile server --profile worker up -d workserver worker
+  #     (then the worker config's "server" is http://workserver:8891)
+  workserver:
+    profiles: ["server"]
+    build:
+      context: .
+      target: server
+    image: asteroid-hunt/server:latest
+    container_name: asteroid-hunt-workserver
+    volumes:
+      - type: bind                     # ledger.sqlite + tokens.json (chmod 600)
+        source: ${DATA_DIR:?set DATA_DIR in .env}/workserver
+        target: /data
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:8891:8891"          # this PC only; the worker reaches it inside docker
+    mem_limit: 128m
+    cpus: 0.5
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    restart: unless-stopped
+
+  worker:                              # asks the work server for work and queues it on this PC's dashboard
+    profiles: ["worker"]
+    image: asteroid-hunt/server:latest
+    container_name: asteroid-hunt-worker
+    command: ["python", "-m", "hunt.worker", "--config", "/config/worker.json", "--exit-after", "5"]
+    # shares the dashboard's network, so its "dashboard": "http://127.0.0.1:8890" works unchanged; nothing listens
+    network_mode: "service:dashboard"
+    depends_on: [dashboard]
+    volumes:
+      - ${WORKER_CONFIG:-~/.config/asteroid-hunt/worker.json}:/config/worker.json:ro
+    mem_limit: 64m
+    cpus: 0.25
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     restart: unless-stopped

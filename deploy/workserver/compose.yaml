@@ -1,17 +1,15 @@
-# Work server (hunt/server.py): standard library only, so a plain Python image is enough.
-# Put the stack's folder on fast storage (an SSD), copy hunt/ledger.py, hunt/server.py and hunt/__init__.py into
-# ./app/hunt/, create ./data/tokens.json ({"<token of >= 32 chars>": "<worker name>"}, chmod 600) and start it.
+# Work server (hunt/server.py) from the small `server` image (scripts/build_images.sh; no GPU, no astronomy
+# libraries). A machine without the repo gets it as a file: scripts/save_server_image.sh, copy, `docker load`.
+# Put the stack's folder on fast storage (an SSD) and create ./data/tokens.json
+# ({"<token of >= 32 chars>": "<worker name>"}, chmod 600; folder owned by uid 1000).
 # Workers connect TO this server; it never connects to them. Bind it to a LAN/VPN address only, never the internet.
+# Running everything on one PC instead: see the `workserver` and `worker` services in docker-compose.yml.
 services:
   workserver:
-    image: python:3.13-alpine
+    image: asteroid-hunt/server:latest      # or pin the version tag the PC's worker image was built with
     restart: unless-stopped
     user: "1000:1000"
-    working_dir: /app
-    command: ["python", "-m", "hunt.server", "--db", "/data/ledger.sqlite", "--tokens", "/data/tokens.json",
-              "--host", "0.0.0.0", "--port", "8891"]
     volumes:
-      - ./app:/app:ro
       - ./data:/data
     ports:
       - "LAN_IP:8891:8891"          # replace LAN_IP with the server's LAN/VPN address

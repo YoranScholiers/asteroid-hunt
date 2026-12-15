@@ -135,6 +135,11 @@ to operate the project and the rules that are not in the README. Private/infra n
   permit for download kinds (not with --offline), sends back fixed fields only (job id, status, rc, seconds), never
   log text. Validated end-to-end on 2026-12-15 with real cached jobs (photcal, colour-image; a refused unit ran
   nothing). Templates: deploy/workserver/ (container ~14 MB RAM, capped 128 MB). Deploying it needs the user's OK.
+  Two images (user, 2026-12-15): Dockerfile targets `server` (python:3.13-alpine, stdlib: server + worker agent,
+  asteroid-hunt/server) and `worker` (default, asteroid-hunt/kbmod); `scripts/build_images.sh` tags both with the
+  git version. docker-compose.yml services `workserver` / `worker` (profiles, off by default); the worker container
+  uses `network_mode: service:dashboard` (dashboard on 127.0.0.1, Host check unchanged) and `--exit-after 5`.
+  Tested locally 2026-12-15: server image + worker image ran a real photcal unit (job 20261215-092348-069, done).
 
 - Autopilot (`hunt/autopilot.py`, 2026-12-12): host user timer `asteroid-autopilot.timer` runs
   `python -m hunt autopilot tick` hourly in the dashboard container. Config `/data/autopilot/config.json`

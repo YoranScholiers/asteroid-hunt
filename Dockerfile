@@ -26,10 +26,29 @@ RUN mkdir -p $P/de440 && curl -fsSL -A "asteroid-hunt/0.1 (python-requests)" \
     && sed -i "s#^LINUX_JPL_FILENAME=.*#LINUX_JPL_FILENAME=$P/de440/linux_p1550p2650.440#" $P/share/findorb/data/environ.def \
     && grep -q "^LINUX_JPL_FILENAME=$P/de440/" $P/share/findorb/data/environ.def
 
+# ---------------------------------------------------------------------------------------------------------------
+# SERVER image (target `server`, ~60 MB): the work server (hunt/server.py + hunt/ledger.py) and the small worker
+# agent (hunt/worker.py) need only the Python standard library. No GPU, no astronomy libraries: it fits a NAS with
+# little memory. Build both images together with scripts/build_images.sh (same version tag on both).
+FROM python:3.13-alpine AS server
+ARG UID=1000
+ARG GID=1000
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="asteroid-hunt server" org.opencontainers.image.version="${VERSION}"
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 ASTEROID_HUNT_VERSION=${VERSION}
+COPY hunt/__init__.py hunt/ledger.py hunt/server.py hunt/worker.py /app/hunt/
+WORKDIR /app
+USER ${UID}:${GID}
+EXPOSE 8891
+CMD ["python", "-m", "hunt.server", "--db", "/data/ledger.sqlite", "--tokens", "/data/tokens.json", \
+     "--host", "0.0.0.0", "--port", "8891"]
+
+# ---------------------------------------------------------------------------------------------------------------
+# WORKER image (target `worker`, the default: last stage): everything that searches images.
 # KBMOD (GPU shift-and-stack) + astro tooling + JupyterLab
 # CUDA 12.6 devel image: provides nvcc for building KBMOD's kernels.
 # Host driver (620.x / CUDA 13.5) is backward compatible with 12.x.
-FROM nvidia/cuda:12.6.3-devel-ubuntu24.04
+FROM nvidia/cuda:12.6.3-devel-ubuntu24.04 AS worker
 
 # KBMOD's tagged releases are old; development happens on main. Pin a main commit.
 ARG KBMOD_REF=7949ef1eb1df5ef23ad4b4ce2b604cf8334c217f
@@ -71,6 +90,9 @@ ENV PATH=/opt/findorb/bin:$PATH
 RUN (getent group ${GID} || groupadd -g ${GID} astro) \
     && (id -u ${UID} >/dev/null 2>&1 && usermod -l astro -d /home/astro -m $(id -nu ${UID}) || useradd -m -u ${UID} -g ${GID} astro) \
     && mkdir -p /work /data && chown ${UID}:${GID} /work /data
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="asteroid-hunt worker" org.opencontainers.image.version="${VERSION}"
+ENV ASTEROID_HUNT_VERSION=${VERSION}
 USER ${UID}:${GID}
 WORKDIR /work
 

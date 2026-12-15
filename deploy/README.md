@@ -21,3 +21,18 @@ capped at 128 MB) for a home server. `workserver/worker.service`: the PC side (`
 outward. The server hands out work descriptions and download permits (one download per archive over all PCs); the
 worker checks every unit against its own rules (fixed list of kinds, plain-word arguments, no output-file flags),
 queues it in the local dashboard and reports fixed fields back (status, exit code, duration), never log text.
+
+Two images from one Dockerfile, built and tagged together by `scripts/build_images.sh` (tag = git version):
+- `asteroid-hunt/server` (target `server`, ~17 MB compressed, Python standard library only): the work server and
+  the small worker agent. No GPU or astronomy libraries, so it suits a NAS with little memory.
+- `asteroid-hunt/kbmod` (target `worker`, the default): the dashboard and everything that searches images (GPU).
+
+Setups:
+- Server on a NAS, worker on the PC: `scripts/save_server_image.sh` -> copy the file -> `docker load` on the NAS,
+  start `workserver/compose.yaml` there; on the PC `docker compose --profile worker up -d worker`
+  (worker config: `"server": "http://<NAS LAN address>:8891"`).
+- Everything on one PC: `docker compose --profile server --profile worker up -d workserver worker`
+  (needs `$DATA_DIR/workserver/tokens.json`; worker config `"server": "http://workserver:8891"`).
+The worker container shares the dashboard's network (`network_mode: service:dashboard`), so it reaches the
+dashboard on 127.0.0.1 and nothing listens for it. After a dashboard restart it stops after 5 failed steps and
+docker restarts it into the new network. Running the worker on the host (`workserver/worker.service`) still works.

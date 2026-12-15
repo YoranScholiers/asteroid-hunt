@@ -194,18 +194,26 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--config", default=os.path.expanduser("~/.config/asteroid-hunt/worker.json"))
     ap.add_argument("--once", action="store_true", help="run at most one unit, then stop")
+    ap.add_argument("--exit-after", type=int, default=0,
+                    help="stop (exit code 1) after this many failed steps in a row, so a container restart policy "
+                         "can rejoin a restarted dashboard's network (0 = never)")
     a = ap.parse_args(argv)
     c = load_config(a.config)
     w = Worker(Server(c["server"], c["token"]),
                Dashboard(c.get("dashboard", "http://127.0.0.1:8890"), c["dashboard_token"]),
                kinds=set(c.get("kinds") or KINDS) & KINDS, log=lambda m: print(m, flush=True))
     poll = max(30, int(c.get("poll_s", 60)))
+    fails = 0
     while True:
         try:
             st = w.step()
+            fails = 0
         except (OSError, ValueError) as e:            # server or dashboard unreachable: try again later
             print(f"step failed: {e.__class__.__name__}: {e}", flush=True)
             st = None
+            fails += 1
+            if a.exit_after and fails >= a.exit_after:
+                raise SystemExit(f"{fails} failed steps in a row: stopping (the container restarts)")
         if a.once:
             return
         if st is None:

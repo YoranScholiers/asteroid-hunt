@@ -1,0 +1,10 @@
+# Build context: only what the images need. Never send secrets or data to the builder.
+.git
+.env
+*.env
+deploy/local
+notebooks
+**/__pycache__
+*.sqlite*
+tokens.json
+worker.json
