@@ -105,4 +105,4 @@ def collect(cfg, log=print, plan_failed=None):
         since = max(since, float(f.get("ended") or 0))
     st["since"] = since
     STATE.write_text(json.dumps(st))
-    return new
+    return sorted(set(new))
