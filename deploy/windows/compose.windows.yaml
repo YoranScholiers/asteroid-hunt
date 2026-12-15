@@ -1,0 +1,44 @@
+# Windows (Docker Desktop, WSL 2) / any machine with GPU support in Docker: use Docker's own GPU access instead of
+# the Linux host-library mounts in docker-compose.yml. Use it as an extra file:
+#   docker compose -f docker-compose.yml -f deploy/windows/compose.windows.yaml --profile worker up -d dashboard worker
+# Needs Docker Compose >= 2.24 (for !override / !reset; Docker Desktop has it).
+x-gpu: &gpu
+  build:
+    context: .
+    target: worker
+    args:                       # RTX 50xx (Blackwell): CUDA >= 12.8, chip family 120. RTX 30xx: 12.6.3 + 86.
+      CUDA_IMAGE: ${CUDA_IMAGE:-nvidia/cuda:12.8.1-devel-ubuntu24.04}
+      CUDA_ARCH: ${CUDA_ARCH:-120}
+  environment: !override
+    - JUPYTER_TOKEN=${JUPYTER_TOKEN:?set JUPYTER_TOKEN in .env}
+    - PYTHONPATH=/work
+    - PYTHONUNBUFFERED=1
+  volumes: !override
+    - ./notebooks:/work/notebooks
+    - ./scripts:/work/scripts
+    - ./hunt:/work/hunt
+    - ./config:/work/config
+    - type: bind
+      source: ${DATA_DIR:?set DATA_DIR in .env}
+      target: /data
+  devices: !reset []
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+services:
+  kbmod:
+    <<: *gpu
+  dashboard:
+    <<: *gpu
+  worker:
+    volumes: !override
+      - ${WORKER_CONFIG:?set WORKER_CONFIG in .env (path of worker.json)}:/config/worker.json:ro
+      - type: bind
+        source: ${DATA_DIR:?set DATA_DIR in .env}/runs
+        target: /runs
+        read_only: true
