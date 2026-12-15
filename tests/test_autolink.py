@@ -47,9 +47,24 @@ class TestAutoLink(unittest.TestCase):
             with mock.patch.object(autopilot, "DATA", root):
                 out = autopilot._new_links({})
             self.assertEqual([o[0] for o in out], ["decam_a_c28_mba#8+decam_b_c28#6"])   # link 1 has an archived run
+            # a run that searched two reductions of the same exposure: its links wait for the redo
+            (root / "runs" / "decam_a_c28_mba" / "exposures.json").write_text(json.dumps([{"date": "x"}, {"date": "x"}]))
+            Table(rows).write(root / "links" / "links.ecsv", overwrite=True)
+            with mock.patch.object(autopilot, "DATA", root):
+                self.assertEqual(autopilot._new_links({}), [])
         key = "decam_b_c28#22+multi_2019-08-31+1n_348.7_-6.0_c28#326"
         self.assertEqual(autopilot.link_members(key),
                          ["decam_b_c28#22", "multi_2019-08-31+1n_348.7_-6.0_c28#326"])
+
+
+    def test_one_message_for_many_links(self):
+        links = [("decam_2019-07-06_308.8_-19.2_c29_mba#5+decam_2019-07-07_308.8_-19.2_c29_mba#6", 2, 22.5, 28.9),
+                 ("decam_2019-07-06_308.8_-19.2_c40_mba#22+decam_2019-07-07_308.8_-19.2_c40_mba#6", 2, 23.4, 27.3)]
+        m = autopilot._links_message(links, True)
+        self.assertIn("2 unknown objects", m)
+        self.assertIn("2019-07-06_308.8_-19.2", m)
+        self.assertNotIn("#", m)                       # no candidate ids in the grouped message
+        self.assertIn("c29_mba#5", autopilot._links_message(links[:1], True))
 
 
 if __name__ == "__main__":

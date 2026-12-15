@@ -279,10 +279,37 @@ def _new_links(state):
         seen.add(key)
         if any((DATA / "runs" / str(r) / "ARCHIVED").exists() for r in g["run"]):
             continue          # an archived run (prototype search) in it: not a result to act on
+        if any(_doubled_exposures(str(r)) for r in g["run"]):
+            continue          # searched before the one-reduction-per-exposure fix: redone later, judged then
         out.append((key, int(g["n_nights"][0]), float(np.median(g["mag"])),
                     float(np.median(np.hypot(g["ra_rate"], g["dec_rate"])))))
     state["links_notified"] = sorted(seen)
     return out
+
+
+def _doubled_exposures(run):
+    """A DECam run that searched two reductions of the same exposure (before 2026-12-15): its leads are unreliable."""
+    try:
+        ex = json.loads((DATA / "runs" / run / "exposures.json").read_text())
+    except (OSError, ValueError):
+        return False
+    dates = [e.get("date") for e in ex]
+    return len(dates) != len(set(dates))
+
+
+def _links_message(links, queued_ok):
+    """ONE message for all new multi-night links of a check (user, 2026-12-15: 12 separate pushes in one go)."""
+    if len(links) == 1:
+        key, nn, mag, rate = links[0]
+        return (f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}."
+                + (" An ADES draft + orbit job is queued (Reports page when done)." if queued_ok else "")
+                + " Check the dashboard / Links page.")
+    fields = sorted({k.split("#")[0].rsplit("_c", 1)[0].replace("decam_", "") for k, *_ in links})
+    mags = [m for _, _, m, _ in links]
+    return (f"{len(links)} unknown objects linked over several nights (mag {min(mags):.1f}-{max(mags):.1f}), "
+            f"field(s): {', '.join(fields)}."
+            + (" ADES drafts + orbits are queued (Reports page when done)." if queued_ok else "")
+            + " Check the dashboard / Links page.")
 
 
 def _job_summary(j, limit=350):
@@ -453,17 +480,18 @@ def _notify_tick(log):
         push_escalation_reports(cfg, state, log)
     except Exception as e:
         log(f"escalation reports: {e!r}")
-    for key, nn, mag, rate in _new_links(state):
-        queued = ""
+    links = _new_links(state)
+    queued_ok = True
+    for key, nn, mag, rate in links:
         try:     # measured astrometry (ADES draft, never submitted) + orbit, as a normal queued job
             members = link_members(key)
             submit("ades-link", members, f"ADES draft + orbit, object over {nn} nights")
-            queued = " An ADES draft + orbit job is queued (Reports page when done)."
         except Exception as e:
+            queued_ok = False
             log(f"could not queue ades-link: {e!r}")
-        notify(cfg, "asteroid-hunt: object on several nights",
-               f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}.{queued} "
-               "Check the dashboard / Links page.", log, HIGH)
+    if links:
+        notify(cfg, "asteroid-hunt: object on several nights" if len(links) == 1 else
+               f"asteroid-hunt: {len(links)} objects on several nights", _links_message(links, queued_ok), log, HIGH)
     try:                                      # what the MPC did with our reports (one cached lookup per day)
         from . import submissions
         _, changes = submissions.check(log=log)
@@ -519,10 +547,10 @@ def _tick(log, dry):
     today = now.date().isoformat()
 
     # 1. notifications
-    for key, nn, mag, rate in _new_links(state):
-        notify(cfg, "asteroid-hunt: object on several nights",
-               f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}. "
-               "Check the dashboard / Links page.", log, HIGH)
+    links = _new_links(state)
+    if links:
+        notify(cfg, "asteroid-hunt: object on several nights" if len(links) == 1 else
+               f"asteroid-hunt: {len(links)} objects on several nights", _links_message(links, False), log, HIGH)
     try:
         jobs = _api("/jobs")
     except Exception as e:
