@@ -153,7 +153,7 @@ def find_exposures(night, proposal=None, ra=None, dec=None, radius=0.15, min_exp
     masks = {}
     for r in rows:
         if r["prod_type"] == "dqmask":
-            masks[(stem(r), (r["ifilter"] or "")[:2])] = r
+            masks[(stem(r), (r["ifilter"] or "")[:2], _version(r["archive_filename"]))] = r
     out = []
     for r in rows:
         if r["prod_type"] != "image" or (r["exposure"] or 0) < min_exptime or r["ra_center"] is None:
@@ -163,14 +163,36 @@ def find_exposures(night, proposal=None, ra=None, dec=None, radius=0.15, min_exp
         if ra is not None and SkyCoord(r["ra_center"], r["dec_center"], unit="deg").separation(
                 SkyCoord(ra, dec, unit="deg")).deg > radius:
             continue
-        m = masks.get((stem(r), (r["ifilter"] or "")[:2]))
+        m = masks.get((stem(r), (r["ifilter"] or "")[:2], _version(r["archive_filename"])))
         if m is None:
             continue
         out.append(dict(image=r["md5sum"], mask=m["md5sum"], name=Path(r["archive_filename"]).name,
                         date=r["dateobs_center"], exptime=r["exposure"], filter=(r["ifilter"] or "")[:2].strip(),
                         ra=r["ra_center"], dec=r["dec_center"], proposal=r["proposal"]))
-    out.sort(key=lambda x: x["date"])
+    # The archive often holds one exposure in several reductions (community pipeline v1/v2, Legacy Surveys ls9/ls10,
+    # ...). Searching two of them counts the same photons twice (single-exposure noise peaks then look like 2
+    # detections, and a real object's track is weighed wrongly): keep ONE product per exposure, with its own mask.
+    best = {}
+    for e in out:
+        k = (e["name"].split("_")[1], e["name"].split("_")[2])          # YYMMDD, HHMMSS
+        if k not in best or _version_rank(e["name"]) > _version_rank(best[k]["name"]):
+            best[k] = e
+    out = sorted(best.values(), key=lambda x: x["date"])
     return out
+
+
+def _version(filename):
+    """Processing version of an archive file name: c4d_160311_005952_ooi_z_v1.fits.fz -> 'v1'."""
+    return Path(filename).name.split(".")[0].split("_")[-1]
+
+
+def _version_rank(filename):
+    """Which reduction of an exposure to use: the DECam community pipeline (vN, newest first), then other
+    NOIRLab reductions (aN, ...), then Legacy Surveys reprocessings (lsN). The searches were validated on vN."""
+    v = _version(filename)
+    num = int("".join(ch for ch in v if ch.isdigit()) or 0)
+    kind = 3 if v[:1] == "v" and v[1:].isdigit() else 0 if v.startswith("ls") else 2 if v[1:].isdigit() else 1
+    return kind, num
 
 
 def ccd_boxes(e):

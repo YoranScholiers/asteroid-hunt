@@ -31,6 +31,7 @@ def gpu_lock(what, log=print):
         f.flush()
         yield
     finally:
+        _release_gpu_memory()
         try:
             f.seek(0)
             f.truncate()
@@ -39,6 +40,22 @@ def gpu_lock(what, log=print):
             pass
         fcntl.flock(f, fcntl.LOCK_UN)
         f.close()
+
+
+def _release_gpu_memory():
+    """Hand the GPU memory PyTorch keeps cached back to the card before the next job gets the lock. A long batch
+    otherwise kept ~6 GB between its searches (while downloading), and the next job ran out of memory."""
+    import gc
+    import sys
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return
+    try:
+        if torch.cuda.is_initialized():
+            gc.collect()
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 
 def holder():
