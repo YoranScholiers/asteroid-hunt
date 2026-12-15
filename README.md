@@ -130,6 +130,8 @@ Please ask the archive before running anything large.
 **Later**
 - A one-step installer for new worker machines (Windows: checks WSL, Docker and the GPU, fixes permissions, signs
   up with the code, builds and starts), learned from setting up the first laptop.
+- A shared image cache on the work server, so a night downloaded once serves every machine; peer-to-peer
+  sharing between machines only if they end up in different places.
 - Longer arcs: find two-night objects again weeks later via images covering the predicted path (CADC SSOIS).
 - Faster-motion searches (60–150″/h) and a streak search for near-Earth objects.
 - More CCDs per field once the archive agrees to more traffic.
