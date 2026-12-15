@@ -58,6 +58,37 @@ def stamps(stack, track, r=STAMP_R):
     return out
 
 
+TRAIL_MIN_PX = 1.5          # below this the point-source PSF is already a good match
+
+
+def _motion_px_day(stack, track):
+    zt = np.asarray(stack.zt, float)
+    if len(zt) < 2 or zt[-1] - zt[0] <= 0:
+        return np.zeros(2)
+    return (np.asarray(track[-1], float) - np.asarray(track[0], float)) / (zt[-1] - zt[0])
+
+
+def trail_length(stack, track):
+    """Pixels the object moves during one exposure (its streak length)."""
+    return float(np.hypot(*_motion_px_day(stack, track)) * float(getattr(stack, "exptime", 0.0) or 0.0) / 86400.0)
+
+
+def trail_corr(med, sig, track, stack, r=STAMP_R):
+    """Correlation of the median stamp with a PSF smeared along the motion (window grows with the trail)."""
+    v = _motion_px_day(stack, track)
+    d = v * float(stack.exptime) / 86400.0
+    L = float(np.hypot(*d))
+    rr = int(min(r, max(3, np.ceil(L / 2 + 2.5 * sig))))
+    yy, xx = np.mgrid[-rr:rr + 1, -rr:rr + 1]
+    k = max(2, int(np.ceil(L / 0.5)))
+    tpl = sum(np.exp(-0.5 * ((xx - a * d[0]) ** 2 + (yy - a * d[1]) ** 2) / sig ** 2) for a in np.linspace(-0.5, 0.5, k))
+    core = med[r - rr:r + rr + 1, r - rr:r + rr + 1]
+    ok = np.isfinite(core)
+    if ok.sum() <= 20 or np.nanstd(core) <= 0:
+        return 0.0
+    return float(np.corrcoef(core[ok], tpl[ok])[0, 1])
+
+
 def metrics(stack, c):
     st = stamps(stack, c["track"])
     r = STAMP_R
@@ -70,6 +101,14 @@ def metrics(stack, c):
     g = np.exp(-0.5 * (xx ** 2 + yy ** 2) / sig ** 2)
     ok = np.isfinite(core)
     psf_corr = float(np.corrcoef(core[ok], g[ok])[0, 1]) if ok.sum() > 20 and np.nanstd(core) > 0 else 0.0
+    # fast movers are streaks, not points (2026-12-15): also compare with the PSF smeared along the track's own
+    # motion during one exposure; the better of the two counts. Same direction and length as the track only, so
+    # a static elongated source (galaxy, bleed) or a streak in another direction gains nothing.
+    trail_px = trail_length(stack, c["track"])
+    psf_corr_trail = None
+    if trail_px >= TRAIL_MIN_PX:
+        psf_corr_trail = trail_corr(med, sig, c["track"], stack)
+        psf_corr = max(psf_corr, psf_corr_trail)
     cen = st[:, r - 1:r + 2, r - 1:r + 2]
     with np.errstate(all="ignore"):
         per_epoch = np.nansum(cen, axis=(1, 2))
@@ -97,7 +136,7 @@ def metrics(stack, c):
         far_ratio = mf / ma if ma > 0 else 0.0
     else:
         far_snr, far_ratio = 0.0, 0.0
-    return dict(psf_corr=psf_corr, frac_pos=frac_pos, mean_med_ratio=mm, mag=float(mag), near_mask=near_mask,
+    return dict(psf_corr=psf_corr, trail_px=float(trail_px), frac_pos=frac_pos, mean_med_ratio=mm, mag=float(mag), near_mask=near_mask,
                 far_epochs=nf, far_snr=float(far_snr), far_ratio=float(far_ratio)), st, mean, med
 
 
@@ -398,7 +437,7 @@ def write_outputs(outdir, stack, cands, meta_info, log=print, max_plots=60):
                          mjd_mid=round(float(stack.times[imid]), 6), ra_rate=round(ra_rate, 3), dec_rate=round(dec_rate, 3),
                          lh_half1=round(c["lh_a"], 2), lh_half2=round(c["lh_b"], 2),
                          exp_half1=round(c["exp_a"], 2), exp_half2=round(c["exp_b"], 2),
-                         psf_corr=round(c["psf_corr"], 3), frac_pos=round(c["frac_pos"], 3),
+                         psf_corr=round(c["psf_corr"], 3), trail_px=round(c.get("trail_px", 0.0), 1), frac_pos=round(c["frac_pos"], 3),
                          near_mask=round(c["near_mask"], 3), far_epochs=c.get("far_epochs", 0),
                          far_snr=round(c.get("far_snr", 0.0), 2), far_ratio=round(c.get("far_ratio", 0.0), 2),
                          mean_med=round(c["mean_med_ratio"], 3)))

@@ -486,7 +486,7 @@ def _notify(run, rec, log):
              f"identified on the other night (pipeline works): {'; '.join(rec['identified_again'])}"
              if rec["identified_again"] else "",
              f"no follow-up image for {nn(rec['not_followed'])}" if rec["not_followed"] else ""]
-    A.notify(cfg, f"asteroid-hunt: follow-up done: {run}"[:120], ". ".join(p for p in parts if p) + ".", log, A.QUIET)
+    A.digest(f"follow-up done: {run}: " + ". ".join(p for p in parts if p), "followup", log)   # routine: daily summary
 
 
 def _colour_images(run, t, ids, log):

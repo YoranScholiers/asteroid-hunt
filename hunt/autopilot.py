@@ -211,6 +211,48 @@ def notify(cfg, title, msg, log=print, priority=NORMAL):
         log(f"ntfy failed: {e!r}")
 
 
+# Daily digest (user, 2026-12-15: "too many useless notifs"): routine results (finished jobs, tests, follow-up
+# pieces) are NOT pushed one by one; they are collected here and sent as ONE quiet message a day. Pushed at once
+# are only things to act on: failures, objects on several nights, MPC status changes, disk full, Claude's reports.
+DIGEST = DATA / "autopilot" / "digest.jsonl"
+DIGEST_HOUR = 8                 # local time of the daily summary
+DIGEST_LINES = 15
+
+
+def digest(line, kind="job", log=print):
+    log(f"digest: {line}")
+    try:
+        DIGEST.parent.mkdir(parents=True, exist_ok=True)
+        with DIGEST.open("a") as f:
+            f.write(json.dumps(dict(t=time.time(), kind=kind, line=line[:300])) + "\n")
+    except OSError as e:
+        log(f"digest write failed: {e!r}")
+
+
+def send_digest(cfg, state, log=print, now=None):
+    """Once a day after DIGEST_HOUR (local time): one quiet message with what finished since the last one."""
+    from zoneinfo import ZoneInfo
+    now = time.time() if now is None else now
+    lt = datetime.fromtimestamp(now, ZoneInfo(cfg.get("timezone") or "UTC"))     # config: e.g. "Europe/Paris"
+    today = lt.strftime("%Y-%m-%d")
+    if lt.hour < DIGEST_HOUR or state.get("digest_sent") == today or not DIGEST.exists():
+        return False
+    items = [json.loads(ln) for ln in DIGEST.read_text().splitlines() if ln.strip()]
+    state["digest_sent"] = today
+    if not items:
+        return False
+    counts = {}
+    for i in items:
+        counts[i["kind"]] = counts.get(i["kind"], 0) + 1
+    names = dict(job="jobs finished", test="tests finished", followup="follow-up results", other="other notes")
+    head = ", ".join(f"{n} {names.get(k, k)}" for k, n in sorted(counts.items()))
+    lines = [i["line"] for i in items if i["kind"] != "test"][-DIGEST_LINES:]
+    msg = head + ". Details on the dashboard." + ("\n- " + "\n- ".join(lines) if lines else "")
+    notify(cfg, "asteroid-hunt: daily summary", msg[:3500], log, QUIET)
+    DIGEST.write_text("")
+    return True
+
+
 def link_members(key):
     """'runA#1+runB#2' -> ['runA#1', 'runB#2']; run names may themselves hold '+' (multi_<night>+2n_...)."""
     return re.findall(r"(?:^|\+)(.+?#\d+)(?=\+|$)", key)
@@ -336,9 +378,14 @@ def notify_jobs(cfg, state, jobs, log=print):
             continue
         seen.add(j["id"])
         dur = ((j.get("ended") or now) - (j.get("started") or now)) / 60
-        title = f"asteroid-hunt: {'done' if j['status'] == 'done' else 'FAILED'}: {j.get('label') or j['cmd']}"
-        notify(cfg, title[:120], f"{dur:.0f} min. " + (_job_summary(j) or "(no summary)"), log,
-               QUIET if j["status"] == "done" else NORMAL)
+        what = j.get("label") or j["cmd"]
+        if j["status"] == "done":                 # routine: daily summary only
+            kind = "test" if any(w in what.lower() for w in ("test", "[worker]", "validation")) else "job"
+            first = (_job_summary(j) or "").split("\n")[0]
+            digest(f"{what}: {first}" if first else what, kind, log)
+        else:
+            notify(cfg, f"asteroid-hunt: FAILED: {what}"[:120], f"{dur:.0f} min. " + (_job_summary(j) or "(no summary)"),
+                   log, NORMAL)
         if j["status"] == "failed" and j.get("rc") != 3 and not j.get("cancel_requested"):
             request_escalation(j, "job failed", log)
     state["manual_jobs_notified"] = sorted(seen)[-500:]
@@ -423,6 +470,7 @@ def _notify_tick(log):
     try:
         jobs = _api("/jobs")
         notify_jobs(cfg, state, jobs, log)
+        send_digest(cfg, state, log)
         refresh_site(jobs, log)
         from . import idle
         tests_first = cfg.get("tests_first") and idle.pending(state)

@@ -175,7 +175,7 @@ to operate the project and the rules that are not in the README. Private/infra n
   (night, filter, CCD) + `slow`; stage end -> MPC CND at other-night positions, plan B for found-again unknowns,
   colour pictures, notify. Worker: notify_tick -> `kick` queues ONE `followup-next` job at a time, >= followup_gap_min
   (10) apart, <= followup_items_per_day (48), not while paused. Failed item: retried once, then 'failed'.
-  `decam-autofollow` stays for manual use. Notifications have ntfy priorities: URGENT only for a two-night object with
+  `decam-autofollow` stays for manual use. Since 2026-12-15 (user: too many notifications) finished jobs, tests and follow-up results are NOT pushed: they go to /data/autopilot/digest.jsonl and ONE quiet 'daily summary' after 08:00 (config `timezone`); pushed at once are only failures, multi-night objects, MPC status changes, disk full and Claude's reports. Notifications have ntfy priorities: URGENT only for a two-night object with
   every check answered (not our own submission), HIGH for incomplete checks / links / MPC status, QUIET for routine
   results (controls, leads identified on the other night = validation). Discovery-night rows in other filters never
   count as a second night (new_two_night night0).

@@ -41,8 +41,12 @@ check, until they are validated:
   (4x4 binned coarse search, ~590k velocities, ~9 min per CCD), each with a false-alarm test and a depth test with
   TRAILED fakes (`--inject-trailed`: a fake is smeared along its motion during each exposure; at 150"/h a 120-s
   image trails 5"). First field (DEEP 2022-08-23 c28): 50% of trailed fakes pass at ~25.3, 0 false alarms. The
-  PSF-shape cuts reject part of the trailed fakes (found 83% vs passed 61% at 25.0-25.5): a trailed-PSF vetting is
-  a possible improvement. The point-source depth of the 6-60"/h search also ignores trailing (2" at 60"/h).
+  PSF-shape cuts rejected part of the trailed fakes (found 83% vs passed 61% at 25.0-25.5). Since 2026-12-15 the
+  shape check also compares with the PSF smeared along the track's own motion during one exposure (`vet.trail_corr`,
+  column `trail_px`): re-vetted on 3 fast-mover fields, passed fakes rose by 2-10 points per magnitude bin (DEEP
+  25.0-25.5: 61% -> 69%; 2019-08-31 c28: now every found fake passes), scrambled false alarms 0/7/6 -> 0/7/7, real
+  runs 22/40 -> 22/42 passing; asteroid-speed runs unchanged (DEEP c28 depth, known 3/3, 0 false alarms; 2019-09-01).
+  What is left is the search itself: it scores a point-source PSF, so a faint streak loses S/N before vetting. The point-source depth of the 6-60"/h search also ignores trailing (2" at 60"/h).
 - **Multi-night distant objects** (`decam-multinight RUN1 RUN2 ...`, `hunt/multinight.py`): the cached images of
   single-night TNO runs of one field and CCD within 4 days, aligned to one grid, each night differenced against its
   own median, all epochs (20 per night) in one stack, searched in `tno` mode (parallax correction at trial
