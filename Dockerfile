@@ -1,3 +1,4 @@
+ARG CUDA_IMAGE=nvidia/cuda:12.6.3-devel-ubuntu24.04
 # Find_Orb (Bill Gray, projectpluto.com): orbit fitting for linked objects. Built in its own stage from
 # pinned commits; `fo` (non-interactive) and `find_orb` (terminal UI) end up in /opt/findorb/bin.
 FROM ubuntu:24.04 AS findorb
@@ -48,7 +49,9 @@ CMD ["python", "-m", "hunt.server", "--db", "/data/ledger.sqlite", "--tokens", "
 # KBMOD (GPU shift-and-stack) + astro tooling + JupyterLab
 # CUDA 12.6 devel image: provides nvcc for building KBMOD's kernels.
 # Host driver (620.x / CUDA 13.5) is backward compatible with 12.x.
-FROM nvidia/cuda:12.6.3-devel-ubuntu24.04 AS worker
+# Other GPUs: RTX 50xx (Blackwell, sm_120) needs CUDA >= 12.8, e.g.
+#   docker build --build-arg CUDA_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04 --build-arg CUDA_ARCH=120 .
+FROM ${CUDA_IMAGE} AS worker
 
 # KBMOD's tagged releases are old; development happens on main. Pin a main commit.
 ARG KBMOD_REF=7949ef1eb1df5ef23ad4b4ce2b604cf8334c217f
