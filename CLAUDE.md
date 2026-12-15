@@ -83,6 +83,20 @@ to operate the project and the rules that are not in the README. Private/infra n
 - `revet <run>` re-applies the cuts from `search_results.npz` (no search, no download). Use it after changing
   vetting code. Re-run injection/scramble runs too, to check that the change doesn't hurt completeness or false positives.
 
+- **DECam reductions** (2026-12-15): NOIRLab often holds several reductions of one exposure (file-name suffix v1/a1/vx/ls10...;
+  the API has no version field). `decam.find_exposures` keeps ONE product per exposure (`_version_rank`: vN > aN > other > lsN);
+  before this, some nights stacked every exposure twice (two images at the same time -> ~100 junk leads per night).
+  Guards: `stack_from_res` refuses two epochs < 1 s apart; sanity flag `doubled_exposures`; autopilot skips links
+  that involve such runs. Affected runs were redone; the old ones are in $DATA_DIR/runs_superseded/.
+- **Pause GPU** (2026-12-15): dashboard header button / `POST /api/gpu {paused, hours}` writes /data/.gpu.pause;
+  gpu_lock waits while it exists, the worker takes no new units, idle tests don't start. Running work finishes its
+  current step. `gpu_lock` also frees torch's cached GPU memory when released (two searches in one job hit OOM).
+- **Updating a machine**: `scripts/update.sh` (pull, rebuild only what changed, wait for an idle queue, restart the
+  dashboard, then recreate the worker: the worker shares the dashboard's network, so it must come after).
+  `--check` = dry run, `--now` = don't wait. RTX 50 cards get torch cu128 (sm_120) at build time.
+- `decam-night` skips CCD/mode runs that already finished (`--redo` forces). `ades-link` exits 4 when a night is too
+  faint to measure: that goes to the daily summary, not a FAILED push. New links are pushed as ONE grouped message.
+
 ## Validated numbers (don't regress)
 - ZTF: lh_min 10, 0 false positives, 50% depth ~21.8 mag, astrometry O−C ~0.04″.
 - DECam (2022-08-23 DEEP, CCD 28/40/47): known objects 3/3 MBA + 3/3 TNO. 50% depth ~25.9 (asteroid search)
