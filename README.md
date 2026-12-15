@@ -134,6 +134,8 @@ Please ask the archive before running anything large.
 **Later**
 - A one-step installer for new worker machines (Windows: checks WSL, Docker and the GPU, fixes permissions, signs
   up with the code, builds and starts), learned from setting up the first laptop.
+- Graphics-memory-aware work: every search records its peak graphics memory; each machine tells the work server
+  how much it has, and only gets jobs that fit (measured on test runs first).
 - A shared image cache on the work server, so a night downloaded once serves every machine; peer-to-peer
   sharing between machines only if they end up in different places.
 - Longer arcs: find two-night objects again weeks later via images covering the predicted path (CADC SSOIS).
