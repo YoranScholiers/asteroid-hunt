@@ -64,6 +64,9 @@ def _open_run(name, opts):
     return name, outdir, reuse, _log_to(outdir / ("revet_log.txt" if reuse else "log.txt"))
 
 
+NOT_MEASURABLE = 4   # ades-link: an object's positions are too faint on one of its nights (autopilot: no alarm)
+
+
 def _jd(s):
     return float(s) if s.replace(".", "").isdigit() else Time(s).jd
 
@@ -610,8 +613,10 @@ def cmd_ades_link(a):
         draft |= "DRAFT" in out[-1].name
         texts.append(out[-1].read_text())
         nights.append(json.loads((rdir / "run.json").read_text()).get("night", ""))
-    if len(texts) < 2:
-        raise SystemExit("fewer than two nights with measurable positions: no combined draft")
+    if len(texts) < 2:      # a normal outcome, not a failure: exit code NOT_MEASURABLE (no push, daily summary)
+        print("fewer than two nights with measurable positions: no combined draft "
+              "(a link that one night cannot confirm is probably not a real object)", flush=True)
+        sys.exit(NOT_MEASURABLE)
     dest = Path("/data/ades_drafts")
     dest.mkdir(parents=True, exist_ok=True)
     stem = f"{tsub}_{'+'.join(sorted(set(nights)))}" + ("_DRAFT_NOT_FOR_SUBMISSION" if draft else "")

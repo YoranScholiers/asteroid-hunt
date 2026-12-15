@@ -90,3 +90,21 @@ class TestBudgetCache(unittest.TestCase):
             self.assertTrue(autopilot._needs_download(row, "28"))
         with mock.patch.object(decam, "query_cached", side_effect=OSError):
             self.assertTrue(autopilot._needs_download(row, "28"))           # unsure -> counts
+
+
+class TestNotMeasurable(unittest.TestCase):
+    """An ADES draft that one night is too faint for is an answer, not an alarm (user, 2026-12-15)."""
+    def test_no_push_for_not_measurable(self):
+        pushed, digested = [], []
+        jobs = [dict(id="j1", cmd="ades-link", status="failed", rc=4, label="[autopilot] ADES draft + orbit",
+                     started=1.0, ended=2.0, log="jobs/j1.log"),
+                dict(id="j2", cmd="ades-link", status="failed", rc=1, label="[autopilot] ADES draft + orbit",
+                     started=1.0, ended=2.0, log="jobs/j2.log")]
+        with mock.patch.object(autopilot, "notify", lambda cfg, t, m, log, p=None: pushed.append(t)), \
+                mock.patch.object(autopilot, "digest", lambda m, k, log: digested.append(m)), \
+                mock.patch.object(autopilot, "request_escalation", lambda *a: None), \
+                mock.patch.object(autopilot, "_job_summary", lambda j: ""):
+            autopilot.notify_jobs({}, {"notify_jobs_since": 0}, jobs, log=lambda m: None)
+        self.assertEqual(len(pushed), 1)              # only the real failure (rc 1)
+        self.assertEqual(len(digested), 1)
+        self.assertIn("too faint", digested[0])

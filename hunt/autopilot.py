@@ -406,6 +406,10 @@ def notify_jobs(cfg, state, jobs, log=print):
         seen.add(j["id"])
         dur = ((j.get("ended") or now) - (j.get("started") or now)) / 60
         what = j.get("label") or j["cmd"]
+        if j["status"] == "failed" and j.get("cmd") == "ades-link" and j.get("rc") == NOT_MEASURABLE:
+            digest(f"{what}: one night too faint to measure (S/N < 5), no draft; the link is probably not real",
+                   "job", log)       # an answer, not a breakdown (user, 2026-12-15: a flood of FAILED pushes)
+            continue
         if j["status"] == "done":                 # routine: daily summary only
             kind = "test" if any(w in what.lower() for w in ("test", "[worker]", "validation")) else "job"
             first = (_job_summary(j) or "").split("\n")[0]
@@ -416,6 +420,9 @@ def notify_jobs(cfg, state, jobs, log=print):
         if j["status"] == "failed" and j.get("rc") != 3 and not j.get("cancel_requested"):
             request_escalation(j, "job failed", log)
     state["manual_jobs_notified"] = sorted(seen)[-500:]
+
+
+NOT_MEASURABLE = 4      # = cli.NOT_MEASURABLE (ades-link: too faint on one night)
 
 
 class _StateLock:
