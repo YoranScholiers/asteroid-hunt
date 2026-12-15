@@ -198,6 +198,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   found (r 23.5, 2.98"/h, lh 87), 1/1 known, 0 unknown candidates (ccd13: 3 unknown, 2 impossible-motion, 2 weak).
   CCD download ~6 min per 49 cutouts. Next: a non-CLASSY field (M67 18BH33, CFHTLS D2/D4).
   MegaCam header-only request: `<id>.fits.fz?fhead=true` (image size in ZNAXIS1/2, not NAXIS).
+  Linked across nights since 2026-12-15 (`link` surveys decam+cfht; orbit input uses station 568 for CFHT runs).
+  CFHT links notify but do not queue `ades-link` (ADES drafts are DECam/W84 only). M67 ccd13 12-07/08/09: 0 links,
+  expected (no known object on that CCD on 2 nights): no positive control yet.
 - DEEP comparison (2026-12-13): the 2022-08-23 field is DEEP's own (2019A-0337), a 2022 follow-up pointing (not in
   DEEP VI, which covers only the B1 field 2019-2021, arXiv 2310.03678).
   DEEP's designated TNOs are in the MPC catalogue, so SkyBoT/JPL compare against them: on c28/c40/c47 all 3 expected
