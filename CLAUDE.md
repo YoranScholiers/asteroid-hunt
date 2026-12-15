@@ -199,8 +199,16 @@ to operate the project and the rules that are not in the README. Private/infra n
   CCD download ~6 min per 49 cutouts. Next: a non-CLASSY field (M67 18BH33, CFHTLS D2/D4).
   MegaCam header-only request: `<id>.fits.fz?fhead=true` (image size in ZNAXIS1/2, not NAXIS).
   Linked across nights since 2026-12-15 (`link` surveys decam+cfht; orbit input uses station 568 for CFHT runs).
-  CFHT links notify but do not queue `ades-link` (ADES drafts are DECam/W84 only). M67 ccd13 12-07/08/09: 0 links,
-  expected (no known object on that CCD on 2 nights): no positive control yet.
+  M67 ccd13 12-07/08/09: 0 links, expected (no known object on that CCD on 2 nights): no positive control yet.
+  ADES drafts for CFHT (2026-12-15): `ades`/`ades-link` read CFHT runs (config/ades_header_cfht.yaml, station 568;
+  observers FILL_ME -> always a DRAFT file until filled by hand). Two fixes found on known objects:
+  (1) nights of separate visits hours apart: the search's straight line was ~100 px off in one visit (2010 KQ72),
+  so each segment first looks within 150 px for the same motion (`ades._refine_offset`: score = lower S/N of the two
+  halves of the visit, so smeared static residuals lose; moves only if clearly better; only on CFHT nights with a
+  > 1 h gap); (2) the CFHT reference WCS is refit on Gaia DR3 (`cfht.gaia_wcs`, VizieR I/355 cone cached in
+  /data/catalogs, run.json `astrometry`). O-C vs Horizons: 2010 KQ72 (M67, 123 stars, fit rms 0.03") -0.09"/-0.13"
+  (Elixir: -0.02"/-0.39"); 2001 OK108 (CLASSY, only 23 stars, rms 0.26") +0.15"/+0.32" (Elixir +0.08"/+0.45").
+  Sparse fields stay worse than DECam (0.10" median). DECam drafts unchanged (ah9j2ke5 re-measured: same positions).
 - DEEP comparison (2026-12-13): the 2022-08-23 field is DEEP's own (2019A-0337), a 2022 follow-up pointing (not in
   DEEP VI, which covers only the B1 field 2019-2021, arXiv 2310.03678).
   DEEP's designated TNOs are in the MPC catalogue, so SkyBoT/JPL compare against them: on c28/c40/c47 all 3 expected
