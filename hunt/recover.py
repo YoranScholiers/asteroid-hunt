@@ -11,7 +11,8 @@ place the candidate must be. For each other night:
                discovery night) over a small box of offsets (rate error, curvature) -> peak S/N
   control    = the same box statistic at random places on the CCD: how high a peak does noise give?
 
-Verdicts: 'recovered' (peak well above the control boxes, brightness consistent), 'not seen'
+Verdicts: 'recovered' (peak well above the control boxes, brightness consistent, not on the rim of the
+box: a peak there is the box catching something outside it), 'not seen'
 (expected S/N >= 5 but nothing there: the candidate is in trouble), 'too shallow' (expected S/N < 4).
 
 Other filters (--filters r i): the same night (or others) seen through another colour filter is
@@ -37,6 +38,8 @@ from scipy.ndimage import gaussian_filter
 
 from . import decam as D
 from . import photcal as P
+
+EDGE_PX = 2          # a peak this close to the rim of the search box is not called 'recovered'
 
 RUNS = Path("/data/runs")
 
@@ -331,7 +334,10 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             p99 = float(np.percentile(ctrl, 99)) if len(ctrl) else np.nan
             pval = float((np.sum(ctrl >= peak) + 1) / (len(ctrl) + 1)) if len(ctrl) else np.nan
             lo, hi = (0.3, 4.0) if own else (0.4, 2.5)
-            if peak >= max(5.0, p99) and lo <= fr <= hi:
+            # a best spot on the rim of the box is the box catching something outside it, not the object
+            # (2019-07-06 c28_mba #387: S/N 7 at 89.8" in a 90.5" box, not seen on the night in between)
+            at_edge = min(ix, iy, snr_n.shape[1] - 1 - ix, snr_n.shape[0] - 1 - iy) <= EDGE_PX
+            if peak >= max(5.0, p99) and lo <= fr <= hi and not at_edge:
                 verdict = "recovered"
             elif snr_exp < 4:
                 verdict = "too shallow"
@@ -348,7 +354,7 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
                              ra_rec=round(float(pos.ra.deg), 6), dec_rec=round(float(pos.dec.deg), 6),
                              mjd_rec=round(float(np.mean(mjds[on])), 5),
                              offset_arcsec=round(float(np.hypot(ix - half, iy - half) * D.PIXSCALE), 2),
-                             control_p99=round(p99, 2), p_value=round(pval, 4)))
+                             control_p99=round(p99, 2), p_value=round(pval, 4), at_edge=bool(at_edge)))
             _plot(run / "recovery" / (f"{int(c['id']):04d}_{night}" + (f"_{f}" if own else "") + ".png"), psis, phis,
                   xy[on], half, ix - half, iy - half, snr_n, f"#{int(c['id'])} {night} {f}: {verdict}  S/N {peak:.1f} (expected {snr_exp:.1f}, "
                                      f"control 99% {p99:.1f})  flux ratio {fr:.2f}")

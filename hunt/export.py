@@ -515,6 +515,8 @@ def _followups(d, leads_only=True):
                 [d / "recovery" / f"{cid:04d}_{night}.png"]
             v = str(r["verdict"])
             snr = float(r["snr"]) if "snr" in t.colnames and np.isfinite(r["snr"]) else 0.0
+            if v == "recovered" and _at_edge(r, t.colnames):   # the box caught something outside it
+                v = "inconclusive"
             if v == "inconclusive" and snr < 5:      # a 3-4 sigma bump in a big box is usually nothing
                 v = "unclear"
             fu = dict(night=night, filter=filt, verdict=v, snr=snr,
@@ -541,6 +543,21 @@ def _followups(d, leads_only=True):
                 seen[k] = len(lst)
                 lst.append(fu)
     return out
+
+
+EDGE_FRAC = 0.95     # older follow-up tables have no at_edge column: an offset this close to the box size
+
+
+def _at_edge(r, cols):
+    """True if a follow-up's best spot lies on the rim of its search box (recover.EDGE_PX). Tables written before
+    2026-12-15 lack the column; then an offset >= 95% of the box half-width counts (known asteroids found again
+    sit at <= 83%; lead 2019-07-06 c28_mba #387 sat at 99% and was not seen on the night in between)."""
+    if "at_edge" in cols:
+        return bool(r["at_edge"])
+    if "offset_arcsec" in cols and "box_arcsec" in cols:
+        off, box = float(r["offset_arcsec"]), float(r["box_arcsec"])
+        return bool(np.isfinite(off) and np.isfinite(box) and box > 0 and off >= EDGE_FRAC * box)
+    return False
 
 
 def _same_as(night, ccd, ra, dec, mjd, rate=None):

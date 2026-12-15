@@ -176,3 +176,22 @@ class TestEvidence(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFollowupAtEdge(unittest.TestCase):
+    """A follow-up whose best spot sits on the rim of its search box does not count as found again."""
+
+    def test_column_wins(self):
+        from hunt.export import _at_edge
+        self.assertTrue(_at_edge({"at_edge": True, "offset_arcsec": 1.0, "box_arcsec": 90.0},
+                                 ["at_edge", "offset_arcsec", "box_arcsec"]))
+        self.assertFalse(_at_edge({"at_edge": False, "offset_arcsec": 89.8, "box_arcsec": 90.5},
+                                  ["at_edge", "offset_arcsec", "box_arcsec"]))
+
+    def test_old_tables_use_the_offset(self):
+        from hunt.export import _at_edge
+        cols = ["offset_arcsec", "box_arcsec"]
+        self.assertTrue(_at_edge({"offset_arcsec": 89.8, "box_arcsec": 90.5}, cols))     # lead #387, 2019-07-08
+        self.assertFalse(_at_edge({"offset_arcsec": 46.4, "box_arcsec": 56.5}, cols))    # known 2023 SC92
+        self.assertFalse(_at_edge({"offset_arcsec": float("nan"), "box_arcsec": 9.0}, cols))
+        self.assertFalse(_at_edge({}, []))
