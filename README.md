@@ -136,8 +136,9 @@ Please ask the archive before running anything large.
   up with the code, builds and starts), learned from setting up the first laptop.
 - Graphics-memory-aware work: every search records its peak graphics memory; each machine tells the work server
   how much it has, and only gets jobs that fit (measured on test runs first).
-- A shared image cache on the work server, so a night downloaded once serves every machine; peer-to-peer
-  sharing between machines only if they end up in different places.
+- A shared image cache on the NAS (network folder on its NVMe, size cap with oldest-first cleanup, safe writes
+  from several machines: write to a temporary name, then rename), so a night downloaded once serves every machine
+  and follow-ups can run anywhere; peer-to-peer sharing only if machines end up in different places.
 - Longer arcs: find two-night objects again weeks later via images covering the predicted path (CADC SSOIS).
 - Faster-motion searches (60–150″/h) and a streak search for near-Earth objects.
 - More CCDs per field once the archive agrees to more traffic.
