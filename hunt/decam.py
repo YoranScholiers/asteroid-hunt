@@ -316,46 +316,64 @@ def query_cached(night, proposal=None):
     return (CACHE / "queries" / f"{night}_{proposal or 'any'}.json").exists()
 
 
+def _fetch_one(e, ccdnum, log):
+    """One exposure's CCD image + mask (cached). (img, mask) or None; ArchiveDown propagates."""
+    img, msk = _ccd_paths(e, ccdnum)
+    try:
+        _fetch_ccd(e, ccdnum, img)
+        if not msk.name.endswith(".fits.fz"):
+            try:
+                _fetch_ccd(e, ccdnum, msk, key="mask")
+            except ArchiveDown:
+                raise
+            except (ValueError, RuntimeError) as ex:    # fall back to the whole mask file
+                log(f"  one-CCD mask of {e['name']} failed ({ex}); fetching the whole mask file")
+                msk = CACHE / e["date"][:10] / f"{e['image']}.mask_{e['mask']}.fits.fz"
+                _download(f"{API}/retrieve/{e['mask']}/", msk)
+        return img, msk
+    except ArchiveDown:
+        raise
+    except Exception as ex:
+        log(f"  failed {e['name']} CCD {ccdnum}: {ex!r}")
+        return None
+
+
 def fetch(exposures, ccdnum, log=print):
     """Download one CCD of each image + each mask file (cached). Returns list of (img_path, mask_path) or None."""
-    night_dir = lambda e: CACHE / e["date"][:10]
-    jobs = [(e, *_ccd_paths(e, ccdnum)) for e in exposures]
-    todo = sum((not i.exists()) + (not m.exists()) for _, i, m in jobs)
-    log(f"DECam fetch: {len(jobs)} exposures, {todo} files to download (cached: {2 * len(jobs) - todo}); "
-        f"{MAX_CONNECTIONS} connections, >= {MIN_INTERVAL_S:.0f} s apart")
+    return fetch_ccds(exposures, [ccdnum], log=log)[int(ccdnum)]
+
+
+def fetch_ccds(exposures, ccds, log=print):
+    """Several CCDs of each exposure, EXPOSURE BY EXPOSURE (NOIRLab is tape-backed: once an exposure is staged its
+    other CCDs come quickly, so all wanted CCDs of one exposure are fetched before the next one). At most
+    MAX_CONNECTIONS requests at a time, the usual >= MIN_INTERVAL_S spacing (_request). Returns
+    {ccd: [(img, mask) or None per exposure]}."""
+    ccds = [int(c) for c in ccds]
+    jobs = [(e, c) for e in exposures for c in ccds]
+    todo = sum(missing_files(exposures, c) for c in ccds)
+    log(f"DECam fetch: {len(exposures)} exposures x {len(ccds)} CCD(s), {todo} files to download "
+        f"(cached: {2 * len(jobs) - todo}); {MAX_CONNECTIONS} connections, >= {MIN_INTERVAL_S:.0f} s apart")
     t0 = time.time()
     done = [0]
 
     def one(job):
-        e, img, msk = job
         try:
-            _fetch_ccd(e, ccdnum, img)
-            if not msk.name.endswith(".fits.fz"):
-                try:
-                    _fetch_ccd(e, ccdnum, msk, key="mask")
-                except ArchiveDown:
-                    raise
-                except (ValueError, RuntimeError) as ex:    # fall back to the whole mask file
-                    log(f"  one-CCD mask of {e['name']} failed ({ex}); fetching the whole mask file")
-                    msk = night_dir(e) / f"{e['image']}.mask_{e['mask']}.fits.fz"
-                    _download(f"{API}/retrieve/{e['mask']}/", msk)
-            return img, msk
-        except ArchiveDown:
-            raise
-        except Exception as ex:
-            log(f"  failed {e['name']}: {ex!r}")
-            return None
+            return _fetch_one(*job, log)
         finally:
             done[0] += 1
-            if done[0] % 10 == 0:
-                log(f"  {done[0]}/{len(jobs)} exposures ready ({time.time() - t0:.0f} s, {usage()})")
+            if done[0] % (10 * len(ccds)) == 0:
+                log(f"  {done[0] // len(ccds)}/{len(exposures)} exposures ready ({time.time() - t0:.0f} s, {usage()})")
 
     from .locks import named          # one downloading job at a time (jobs may run side by side)
-    with (named("noirlab", f"DECam download CCD {ccdnum}", log) if todo else contextlib.nullcontext()):
+    label = f"DECam download CCD {ccds[0]}" if len(ccds) == 1 else f"DECam download CCDs {','.join(map(str, ccds))}"
+    with (named("noirlab", label, log) if todo else contextlib.nullcontext()):
         with ThreadPoolExecutor(MAX_CONNECTIONS) as pool:
-            res = list(pool.map(one, jobs))
+            res = list(pool.map(one, jobs))          # pool.map keeps the exposure-major order of the requests
     log(f"DECam fetch done in {time.time() - t0:.0f} s; archive usage {usage()}")
-    return res
+    out = {c: [] for c in ccds}
+    for (e, c), r in zip(jobs, res):
+        out[c].append(r)
+    return out
 
 
 # ------------------------------------------------------------------ stack

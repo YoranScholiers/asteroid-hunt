@@ -111,7 +111,7 @@ class TestWorker(unittest.TestCase):
         w, _ = self.mk()
         self.assertEqual(w.step(), "queued")          # first try failed, one attempt left
         self.assertEqual(w.dash.jobs, [])
-        self.assertEqual(w.step(), "failed")
+        self.assertIsNone(w.step())                   # not back to the same machine for 6 h (another one may)
         self.assertEqual(w.dash.jobs, [])
 
     def test_failed_job(self):

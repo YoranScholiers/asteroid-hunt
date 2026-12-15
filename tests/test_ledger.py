@@ -58,6 +58,14 @@ class TestLedger(unittest.TestCase):
         L.claim("pc1")
         self.assertEqual(L.finish("pc1", "a", False, error="x"), "queued")
 
+    def test_failed_unit_goes_to_another_worker_first(self):
+        L = self.L
+        L.add("a", "decam-night", [])
+        L.claim("laptop")
+        L.finish("laptop", "a", False, error="GPU out of memory")
+        self.assertIsNone(L.claim("laptop"))                 # not straight back to the machine it failed on
+        self.assertEqual(L.claim("pc")["key"], "a")
+
     def test_download_budget_is_shared(self):
         L = self.L
         p1, wait = L.permit("pc1", "noirlab")

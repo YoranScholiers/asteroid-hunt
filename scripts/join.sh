@@ -48,7 +48,7 @@ except urllib.error.HTTPError as e:
 except OSError as e:
     sys.exit(f"!! cannot reach {os.environ['SERVER']}: {e}")
 cfg = {"server": os.environ["SERVER"], "token": r["token"], "dashboard": "http://127.0.0.1:8890",
-       "dashboard_token": env["JUPYTER_TOKEN"], "kinds": ["decam-run", "cfht-run"], "poll_s": 60, "runs_dir": "/runs"}
+       "dashboard_token": env["JUPYTER_TOKEN"], "kinds": ["decam-night", "decam-run", "cfht-run"], "poll_s": 60, "runs_dir": "/runs"}
 p = os.environ["CONF"]
 with open(p, "w") as f:
     json.dump(cfg, f, indent=1)

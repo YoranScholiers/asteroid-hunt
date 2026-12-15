@@ -5,7 +5,7 @@ linking, follow-up, notifications and the site see every machine's work.
 Only OUTWARD connections (to the server). Config in /data/autopilot/config.json (mode 600):
   "workserver": {"url": "http://<server>:8891", "admin_token": "<token marked admin in the server's tokens.json>",
                  "feed": true}
-feed: the autopilot adds new-field searches as units (one per night x CCD x speed range) instead of a local
+feed: the autopilot adds new-field searches as units (one per night: all CCDs, both speed ranges) instead of a local
 decam-batch job. Any worker (this PC's too) runs them; the download permit keeps one NOIRLab download at a time
 over all machines.
 """
@@ -17,7 +17,7 @@ from pathlib import Path
 DATA = Path("/data")
 STATE = DATA / "workserver_client.json"
 RUNS = DATA / "runs"
-UNIT_KEY = re.compile(r"^decam:(?P<kk>[0-9-]+_[0-9.]+_[+-][0-9.]+_c\d\d):(?P<mode>tno|mba)$")
+UNIT_KEY = re.compile(r"^night:(?P<nk>[0-9-]+_[0-9.]+_[+-][0-9.]+):(?P<ccds>[0-9,]+)$")
 
 
 def _cfg(cfg):
@@ -37,28 +37,20 @@ def feeding(cfg):
     return bool(w and w.get("feed"))
 
 
-def unit_name(row, ccd, mode):
-    return (f"decam_{row['night']}_{float(row['ra']):.1f}_{float(row['dec']):+.1f}_c{int(ccd):02d}"
-            + ("_mba" if mode == "mba" else ""))
-
-
-def units_for(rows, ccds, modes=("tno", "mba")):
-    """Work units for plan rows x CCDs x speed ranges: the same searches decam-batch runs (_decam_unit_opts
-    defaults), each a decam-run with an explicit --name so the worker knows which folder to send back."""
+def units_for(rows, ccds):
+    """One work unit per plan row (night): `decam-night` searches all the CCDs at both speed ranges, so one
+    machine downloads the night once, every CCD of an exposure in one pass (the archive is tape-backed)."""
     out = []
+    cc = ",".join(str(int(c)) for c in ccds)
     for i, row in enumerate(rows):
-        for ccd in ccds:
-            kk = f"{row['night']}_{float(row['ra']):.1f}_{float(row['dec']):+.1f}_c{int(ccd):02d}"
-            for mode in modes:
-                v = ("6.0", "60.0", "40") if mode == "mba" else ("1.0", "6.0", "0")
-                args = ["--night", str(row["night"]), "--ra", f"{float(row['ra'])}", "--dec", f"{float(row['dec'])}",
-                        "--ccd", str(int(ccd)), "--vmin-arcsec-h", v[0], "--vmax-arcsec-h", v[1],
-                        "--max-exposures", v[2], "--max-epochs-decam", "40", "--name", unit_name(row, ccd, mode)]
-                if row.get("proposal"):
-                    args += ["--proposal", str(row["proposal"])]
-                out.append(dict(key=f"decam:{kk}:{mode}", kind="decam-run", args=args,
-                                label=f"search {kk} ({'asteroid' if mode == 'mba' else 'TNO'} speeds)",
-                                priority=-i))           # first field first
+        nk = f"{row['night']}_{float(row['ra']):.1f}_{float(row['dec']):+.1f}"
+        args = ["--night", str(row["night"]), "--ra", f"{float(row['ra'])}", "--dec", f"{float(row['dec'])}",
+                "--ccds", cc]
+        if row.get("proposal"):
+            args += ["--proposal", str(row["proposal"])]
+        out.append(dict(key=f"night:{nk}:{cc}", kind="decam-night", args=args,
+                        label=f"search night {row['night']} RA {float(row['ra']):.1f} Dec {float(row['dec']):+.1f}, "
+                              f"CCDs {cc}", priority=-i))            # first field first
     return out
 
 
@@ -99,8 +91,9 @@ def collect(cfg, log=print, plan_failed=None):
         m = UNIT_KEY.match(f.get("key", ""))
         if m and plan_failed is not None:
             with open(plan_failed, "a") as fh:     # the server already tried it twice: count it twice (_failing)
-                for _ in range(2):
-                    fh.write(f"{m['kk']}\t{m['mode']}\twork server: {(f.get('error') or '')[:200]}\n")
+                for c in m["ccds"].split(","):
+                    for _ in range(2):
+                        fh.write(f"{m['nk']}_c{int(c):02d}\tnight\twork server: {(f.get('error') or '')[:200]}\n")
         log(f"work server: unit {f.get('key')} failed: {f.get('error')}")
         since = max(since, float(f.get("ended") or 0))
     st["since"] = since

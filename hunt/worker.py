@@ -43,10 +43,10 @@ from .ledger import KINDS
 SAFE_ARG = re.compile(r"^[A-Za-z0-9_.+:=,-]{1,120}$")
 REFUSED_FLAGS = {"--out", "--save", "--header", "--table", "--sequences"}     # flags that name files
 # kinds whose job writes a run folder (named by --name): its results go back to the server as a bundle
-RESULT_KINDS = {"decam-run", "cfht-run"}
+RESULT_KINDS = {"decam-run", "cfht-run", "decam-night"}
 MAX_ARGS = 60
 # kind -> archive it downloads from (None: no images fetched). '--offline' turns a DECam run into a local one.
-DOWNLOAD_ARCHIVE = {"decam-run": "noirlab", "followup-next": "noirlab", "colour-image": "noirlab", "cfht-run": "cadc"}
+DOWNLOAD_ARCHIVE = {"decam-run": "noirlab", "decam-night": "noirlab", "followup-next": "noirlab", "colour-image": "noirlab", "cfht-run": "cadc"}
 HEARTBEAT_S = 300
 JOB_POLL_S = 30
 LABEL_TAG = "[worker]"
@@ -99,6 +99,33 @@ class Server:
                                      headers={"Content-Type": "application/zip", "X-Token": self.token})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read() or b"{}")
+
+
+def _arg(a, flag, default=None):
+    for i, x in enumerate(a):
+        if x == flag and i + 1 < len(a):
+            return a[i + 1]
+        if x.startswith(flag + "="):
+            return x.split("=", 1)[1]
+    return default
+
+
+def run_names(unit):
+    """Run folders a unit writes: --name for decam-run/cfht-run; for decam-night the same names as
+    cli.night_run_names (decam_<night>_<ra>_<dec>_cNN[_mba]<suffix>)."""
+    a = unit.get("args") or []
+    if unit.get("kind") != "decam-night":
+        n = run_name(unit)
+        return [n] if n else []
+    try:
+        night, ra, dec = _arg(a, "--night"), float(_arg(a, "--ra")), float(_arg(a, "--dec"))
+        ccds = [int(c) for c in (_arg(a, "--ccds", "28")).split(",")]
+    except (TypeError, ValueError):
+        return []
+    modes = [m for m in (_arg(a, "--modes", "tno,mba")).split(",") if m]
+    sfx = _arg(a, "--suffix", "")
+    return [f"decam_{night}_{ra:.1f}_{dec:+.1f}_c{c:02d}" + ("_mba" if m == "mba" else "") + sfx
+            for c in ccds for m in modes]
 
 
 def run_name(unit):
@@ -198,30 +225,35 @@ class Worker:
             self.state = "idle"
 
     def _upload(self, unit):
-        """Send the run's results (bundle.make: result files only, never images or logs) to the server.
-        Returns the run name sent, '' if there was nothing to send (no run folder: e.g. too few exposures),
-        or None if the upload failed (the run stays here; the unit still counts as done)."""
+        """Send each run's results (bundle.make: result files only, never images or logs) to the server.
+        Returns the run names sent ('' if there was nothing to send, e.g. too few exposures), or None if an upload
+        failed (the run stays here; the unit still counts as done)."""
         from . import bundle
-        name = run_name(unit)
-        if unit["kind"] not in RESULT_KINDS or not name or self.runs_dir is None:
+        if unit["kind"] not in RESULT_KINDS or self.runs_dir is None:
             return ""
-        d = self.runs_dir / name
-        if not (d / "candidates.ecsv").is_file():
-            return ""
-        try:
-            data = bundle.make(d)
-        except bundle.BadBundle as e:
-            self.log(f"{unit['key']}: no bundle ({e})")
-            return None
-        for k in range(3):
+        sent, ok = [], True
+        for name in run_names(unit):
+            d = self.runs_dir / name
+            if not (d / "candidates.ecsv").is_file():
+                continue
             try:
-                self.server.upload(unit["key"], data)
-                self.log(f"{unit['key']}: results of {name} sent ({len(data) // 1024} kB)")
-                return name
-            except (OSError, ValueError) as e:
-                self.log(f"{unit['key']}: upload failed ({e.__class__.__name__}), try {k + 1}/3")
-                self.sleep(30)
-        return None
+                data = bundle.make(d)
+            except bundle.BadBundle as e:
+                self.log(f"{unit['key']}: no bundle for {name} ({e})")
+                ok = False
+                continue
+            for k in range(3):
+                try:
+                    self.server.upload(unit["key"], data)
+                    self.log(f"{unit['key']}: results of {name} sent ({len(data) // 1024} kB)")
+                    sent.append(name)
+                    break
+                except (OSError, ValueError) as e:
+                    self.log(f"{unit['key']}: upload of {name} failed ({e.__class__.__name__}), try {k + 1}/3")
+                    self.sleep(30)
+            else:
+                ok = False
+        return ",".join(sent) if ok else None
 
     def step(self):
         """Claim and run at most one unit. Returns the unit's final status, or None if there was no work."""

@@ -934,6 +934,48 @@ def cmd_decam_batch(a):
             print(f"!! export-site failed: {e!r}", flush=True)
 
 
+def night_run_names(night, ra, dec, ccds, modes=("tno", "mba"), suffix=""):
+    """Run folder names of a whole-night unit (same as decam-batch): decam_<night>_<ra>_<dec>_cNN[_mba]<suffix>."""
+    return [f"decam_{night}_{float(ra):.1f}_{float(dec):+.1f}_c{int(c):02d}" + ("_mba" if m == "mba" else "") + suffix
+            for c in ccds for m in modes]
+
+
+def cmd_decam_night(a):
+    """One night, several CCDs, both speed ranges: the work-server unit (user, 2026-12-15: one machine downloads a
+    night once, all CCDs of an exposure in one pass for the tape archive). Same searches as decam-batch."""
+    from . import decam as D
+    ccds = _parse_ccds(a.ccds)
+    modes = [m.strip() for m in a.modes.split(",") if m.strip()]
+    row = dict(night=a.night, ra=a.ra, dec=a.dec, proposal=a.proposal)
+    if not a.offline:              # all CCDs exposure by exposure, before the searches
+        try:
+            ex = D.usable(D.find_exposures(a.night, a.proposal, a.ra, a.dec))
+            if len(ex) >= 10:
+                f = max({e["filter"] for e in ex}, key=lambda f: sum(e["filter"] == f for e in ex))
+                D.fetch_ccds([e for e in ex if e["filter"] == f], ccds, log=lambda m: print(m, flush=True))
+        except D.ArchiveDown as e:
+            print(f"!! NOIRLab archive unavailable ({e}); stopping.", flush=True)
+            sys.exit(3)
+    failed = []
+    for ccd in ccds:
+        for mode in modes:
+            o = _decam_unit_opts(a, mode)
+            name = night_run_names(a.night, a.ra, a.dec, [ccd], [mode], a.suffix)[0]
+            print(f"=== {name}", flush=True)
+            try:
+                run_decam(a.night, a.ra, a.dec, ccd, o, a.proposal, name)
+            except D.ArchiveDown as e:
+                print(f"!! NOIRLab archive unavailable ({e}); stopping.", flush=True)
+                sys.exit(3)
+            except (Exception, SystemExit) as e:      # e.g. too few exposures on this CCD: the others go on
+                failed.append(name)
+                print(f"!! {name} failed: {e!r}", flush=True)
+    print(f"night done: {len(ccds) * len(modes) - len(failed)} of {len(ccds) * len(modes)} searches"
+          + (f"; failed: {failed}" if failed else ""), flush=True)
+    if failed and len(failed) == len(ccds) * len(modes):
+        sys.exit(1)
+
+
 def cmd_link(a):
     from . import link as L
     L.run_link(a.runs or None, lh_low=a.lh_low, out=a.out, max_gap_slow_d=a.max_gap_slow,
@@ -1258,6 +1300,24 @@ def main(argv=None):
     dpl.set_defaults(func=cmd_decam_plan)
 
     db = sub.add_parser("decam-batch", help="DECam: run (sequence x CCD) units of a plan, resumable")
+    dn = sub.add_parser("decam-night", help="DECam: one night, several CCDs, both speed ranges (work-server unit)")
+    dn.add_argument("--night", required=True)
+    dn.add_argument("--ra", type=float, required=True)
+    dn.add_argument("--dec", type=float, required=True)
+    dn.add_argument("--proposal")
+    dn.add_argument("--ccds", default="28")
+    dn.add_argument("--modes", default="tno,mba")
+    dn.add_argument("--suffix", default="", help="appended to every run name (tests)")
+    dn.add_argument("--prototype", action="store_true", help="write the runs ARCHIVED (tests)")
+    dn.add_argument("--vmin-arcsec-h", type=float, default=1.0)
+    dn.add_argument("--vmax-arcsec-h", type=float, default=6.0)
+    dn.add_argument("--mba-vmin", type=float, default=6.0)
+    dn.add_argument("--mba-vmax", type=float, default=60.0)
+    dn.add_argument("--mba-max-exposures", type=int, default=40)
+    dn.add_argument("--max-epochs-decam", type=int, default=40)
+    _search_opts(dn)
+    dn.set_defaults(func=cmd_decam_night)
+
     db.add_argument("plan")
     db.add_argument("--top", type=int, default=1, help="first N sequences of the plan")
     db.add_argument("--ccds", default="28", help="'all', or e.g. '28,35' or '25-36' (dead CCDs are skipped)")

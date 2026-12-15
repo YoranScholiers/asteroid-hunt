@@ -25,7 +25,7 @@ LOG_TAIL = 64 * 1024                       # bytes read from the end of a runnin
 
 # command -> what it does, in plain words (unknown commands: "other task")
 WHAT = {
-    "decam-run": "Search one night of DECam images", "decam-batch": "Search several DECam nights",
+    "decam-run": "Search one night of DECam images", "decam-night": "Search all detectors of one DECam night", "decam-batch": "Search several DECam nights",
     "cfht-run": "Search one night of CFHT images", "run": "Search ZTF images", "batch": "Search ZTF images",
     "decam-recover": "Look for candidates on other nights", "decam-followup": "Look for candidates on other nights",
     "decam-autofollow": "Follow up candidates on other nights", "followup-next": "Follow-up piece",
@@ -46,7 +46,7 @@ KINDS = {"download", "network", "local"}
 STEPS = [
     (r"^follow-up item \d+:", "starting a follow-up piece"),
     (r"^stage B ", "planning a wider follow-up"),
-    (r"^\s*(\[prefetch c\d+\]\s*)?DECam fetch: \d+ exposures, 0 files to download", "reading saved images"),
+    (r"^\s*(\[prefetch c\d+\]\s*)?DECam fetch: \d+ exposures(?: x \d+ CCD\(s\))?, 0 files to download", "reading saved images"),
     (r"^\s*(\[prefetch c\d+\]\s*)?DECam fetch:", "downloading images"),
     (r"^recovery downloads ready", "images ready"),
     (r"^=== linking ", "linking detections across nights"),

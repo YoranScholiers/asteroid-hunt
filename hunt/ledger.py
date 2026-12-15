@@ -19,10 +19,12 @@ import uuid
 from contextlib import contextmanager
 
 MAX_ATTEMPTS = 2
+OTHER_WORKER_S = 6 * 3600          # a unit that failed on a worker goes to another one first (e.g. too little GPU
+                                   # memory on a laptop); the same worker may take it again after this long
 CLAIM_S = 3 * 3600                 # a claim lasts this long unless the worker renews it (heartbeat)
 PERMIT_S = 1800                    # a download permit expires after this (a crashed worker frees it)
 # what a unit may be: the worker maps each kind to a fixed command line builder, nothing else runs
-KINDS = {"decam-run", "decam-multinight", "followup-next", "mpc-check", "revet", "link", "photcal",
+KINDS = {"decam-run", "decam-night", "decam-multinight", "followup-next", "mpc-check", "revet", "link", "photcal",
          "colour-image", "cfht-run"}
 # archive -> (max downloads at a time over all workers, seconds between two starts)
 ARCHIVES = {"noirlab": (1, 60), "cadc": (1, 60), "irsa": (1, 60)}
@@ -31,7 +33,8 @@ SCHEMA = """
 create table if not exists units (
   key text primary key, kind text not null, args text not null, label text default '',
   priority integer default 0, status text not null default 'queued', worker text, claimed_at real,
-  claim_expires real, attempts integer default 0, added real, ended real, result text, error text);
+  claim_expires real, attempts integer default 0, added real, ended real, result text, error text,
+  failed_by text);
 create table if not exists permits (
   id text primary key, archive text not null, worker text, granted real, expires real, returned real);
 create table if not exists workers (name text primary key, seen real, status text);
@@ -48,6 +51,8 @@ class Ledger:
         db = sqlite3.connect(self.path, timeout=30)
         try:
             db.executescript(SCHEMA)          # (executescript commits by itself: outside _db's transaction)
+            if "failed_by" not in {r[1] for r in db.execute("pragma table_info(units)")}:   # older ledgers
+                db.execute("alter table units add column failed_by text")
             db.execute("pragma journal_mode=wal")
         finally:
             db.close()
@@ -90,8 +95,8 @@ class Ledger:
         """The next unit for this worker (highest priority, then oldest), or None."""
         with self._db() as db:
             self._expire(db)
-            q = "select * from units where status='queued'"
-            p = []
+            q = "select * from units where status='queued' and not (failed_by is not null and failed_by=? and ended>?)"
+            p = [worker, self.now() - OTHER_WORKER_S]
             if kinds:
                 q += f" and kind in ({','.join('?' * len(kinds))})"
                 p += list(kinds)
@@ -111,9 +116,9 @@ class Ledger:
                 raise PermissionError(f"{key} is not claimed by {worker}")
             st = "done" if ok else ("queued" if r["attempts"] < MAX_ATTEMPTS else "failed")
             db.execute("update units set status=?, ended=?, result=?, error=?, worker=case when ?='queued' "
-                       "then null else worker end where key=?",
+                       "then null else worker end, failed_by=case when ? then failed_by else ? end where key=?",
                        (st, self.now(), json.dumps(result) if result is not None else None,
-                        (error or "")[:500] or None, st, key))
+                        (error or "")[:500] or None, st, bool(ok), worker, key))
             return st
 
     def retry(self, key):

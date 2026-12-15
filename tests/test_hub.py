@@ -102,13 +102,18 @@ class TestHub(unittest.TestCase):
 
     def test_upload_and_collect(self):
         from hunt import collect, worker as W
-        units = collect.units_for([dict(night="2019-08-31", ra=348.7, dec=-6.0, proposal="2019B-1014")], [28])
-        self.assertEqual(len(units), 2)
+        from hunt.cli import night_run_names
+        units = collect.units_for([dict(night="2019-08-31", ra=348.7, dec=-6.0, proposal="2019B-1014")], [27, 28])
+        self.assertEqual(len(units), 1)                                  # one unit per night
         for u in units:
             self.assertIsNone(W.check_unit(u), u)                     # what we feed passes the worker's rules
-        self.assertEqual(W.run_name(units[1]), "decam_2019-08-31_348.7_-6.0_c28_mba")
+        names = W.run_names(units[0])
+        self.assertIn("decam_2019-08-31_348.7_-6.0_c28_mba", names)
+        self.assertEqual(names, night_run_names("2019-08-31", 348.7, -6.0, [27, 28]))   # worker == cli naming
+        self.assertEqual(W.run_names(dict(units[0], args=units[0]["args"] + ["--suffix", "_t"]))[0],
+                         "decam_2019-08-31_348.7_-6.0_c27_t")
         self.call("/api/add", {"units": units}, token=ADMIN)
-        key = self.call("/api/claim", {"kinds": ["decam-run"]})[1]["unit"]["key"]
+        key = self.call("/api/claim", {"kinds": ["decam-night"]})[1]["unit"]["key"]
         with tempfile.TemporaryDirectory() as t:
             d = make_run(t)
             data = bundle.make(d)
