@@ -200,7 +200,7 @@ pages.overview = async (app) => {
     <h3>Running now</h3>
     ${o.jobs_running.length || o.running_runs.length || o.jobs_queued.length ? "" : `<p class="mute">Nothing running.</p>`}
     ${o.jobs_running.map(j => `<div class="card" style="margin-bottom:8px"><div class="row">${badge("running")}
-       <b>${esc(j.cmd)}</b> <span class="mute">${esc(j.args.join(" "))}</span>
+       ${jobWords(j)}
        <span class="mute small">${esc(j.kind||"")} · started ${ago(j.started)}</span><a href="#/job/${esc(j.id)}">log →</a></div></div>`).join("")}
     ${o.running_runs.map(r => `<div class="card" style="margin-bottom:8px"><div class="row">${badge("running")}
        run <b>${esc(r.name)}</b> <span class="mute small">log updated ${ago(r.mtime)}</span><a href="#/run/${encodeURIComponent(r.name)}">open →</a></div></div>`).join("")}
@@ -525,11 +525,16 @@ pages.jobs = async (app) => {
   };
   const load = async () => {
     const js = await api("/api/jobs");
-    setHTML($("#jobs"), table(js, [{t:"id",k:"id"},{t:"status",f:j=>badge(j.status)},{t:"command",f:j=>`<b>${esc(j.cmd)}</b> <span class="mute">${esc(j.args.join(" "))}</span>`},{t:"kind",f:j=>`<span class="mute">${esc(j.kind||"")}</span>`},
+    setHTML($("#jobs"), table(js, [{t:"id",k:"id"},{t:"status",f:j=>badge(j.status)},{t:"what",f:j=>jobWords(j)},{t:"kind",f:j=>`<span class="mute">${esc(j.kind||"")}</span>`},
       {t:"queued",f:j=>ago(j.created)},{t:"duration",f:j=>j.started?dur((j.ended||Date.now()/1000)-j.started):"–",num:1}], {click:1, empty:"No jobs yet."}));
     bindRows($("#jobs"), js, j => location.hash = `#/job/${j.id}`);
   };
   await load(); every(5000, load);
+};
+// plain-language title + detail of a job (hunt/jobwords.py); the raw command is on hover and on the job page
+const jobWords = j => {
+  const a = j.about || {title: j.cmd, detail: ""};
+  return `<span title="${esc("python -m hunt " + j.cmd + " " + j.args.join(" "))}"><b>${esc(a.title)}</b>${a.detail ? ` <span class="mute">${esc(a.detail)}</span>` : ""}</span>`;
 };
 pages.job = async (app, id) => {
   const draw = async () => {
@@ -541,7 +546,8 @@ pages.job = async (app, id) => {
   app.innerHTML = `<div class="row"><h2 style="margin:0">Job ${esc(j.id)}</h2><span id="st"></span><span style="flex:1"></span>
     <button id="front" title="put this job before the other waiting jobs (still at most 2 jobs at a time)">Start next</button>
     <button class="danger" id="cancel">Cancel</button><a class="btn" href="#/jobs">← all jobs</a></div>
-    <div class="cmd" style="margin:12px 0">python -m hunt ${esc(j.cmd)} ${esc(j.args.join(" "))}</div>
+    <div style="margin:12px 0">${jobWords(j)}${(j.about?.notes||[]).length ? `<ul class="small" style="margin:6px 0 0 0">${j.about.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}</div>
+    <details><summary class="mute small">exact command</summary><div class="cmd" style="margin:6px 0 12px">python -m hunt ${esc(j.cmd)} ${esc(j.args.join(" "))}</div></details>
     <div id="links" class="row" style="margin-bottom:8px"></div><pre class="log" id="log"></pre>`;
   const upd = async () => {
     const k = await draw(); if (!k) return;

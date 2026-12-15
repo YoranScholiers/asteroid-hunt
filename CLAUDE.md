@@ -94,6 +94,8 @@ to operate the project and the rules that are not in the README. Private/infra n
 - **Updating a machine**: `scripts/update.sh` (pull, rebuild only what changed, wait for an idle queue, restart the
   dashboard, then recreate the worker: the worker shares the dashboard's network, so it must come after).
   `--check` = dry run, `--now` = don't wait. RTX 50 cards get torch cu128 (sm_120) at build time.
+- Dashboard job lists show plain words (`hunt/jobwords.py`: title, where, one sentence per option; follow-up pieces
+  read from their first log lines); the exact command is on hover / under "exact command". New options: add words there.
 - `decam-night` skips CCD/mode runs that already finished (`--redo` forces). `ades-link` exits 4 when a night is too
   faint to measure: that goes to the daily summary, not a FAILED push. New links are pushed as ONE grouped message.
 

@@ -672,6 +672,24 @@ def reports():
 
 
 # ------------------------------------------------------------------ HTTP
+def with_about(job):
+    """A copy of a job with plain-language words (hunt/jobwords.py) for the dashboard. A follow-up piece only says
+    what it does in its first log lines, so those are read (2 KB) for that command only."""
+    from . import jobwords
+    head = ""
+    if job.get("cmd") == "followup-next" and job.get("log") and job.get("status") != "queued":
+        try:
+            with open(DATA / job["log"], "rb") as f:
+                head = f.read(2048).decode("utf-8", "replace")
+        except OSError:
+            pass
+    try:
+        about = jobwords.describe(job, head)
+    except Exception:              # words are a convenience: never break the job list over them
+        about = dict(title=job.get("cmd", ""), detail="", notes=[])
+    return dict(job, about=about)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "asteroid-hunt-dashboard"
 
@@ -748,8 +766,8 @@ class Handler(BaseHTTPRequestHandler):
                 irsa=dict(_irsa), gpu=gpu_status(), disk=disk_cached(), coverage=coverage_summary(),
                 running_runs=[r for r in runs if r["state"] == "running"],
                 latest_runs=[r for r in runs if not r["archived"]][:8],
-                jobs_running=[j for j in jobs if j["status"] == "running"],
-                jobs_queued=[j for j in jobs if j["status"] == "queued"],
+                jobs_running=[with_about(j) for j in jobs if j["status"] == "running"],
+                jobs_queued=[with_about(j) for j in jobs if j["status"] == "queued"],
                 review=review_queue()[:50], needs=needs_you(), now=time.time()))
         if path == "/api/runs":
             return self._send(200, list_runs())
@@ -759,7 +777,7 @@ class Handler(BaseHTTPRequestHandler):
             lf = DATA / "links" / "links.ecsv"
             return self._send(200, clean(read_table(lf)[0]) if lf.exists() else [])
         if path == "/api/jobs":
-            return self._send(200, list(reversed(JOBQ.all()))[:200])
+            return self._send(200, [with_about(j) for j in list(reversed(JOBQ.all()))[:200]])
         if path == "/api/reports":
             return self._send(200, reports())
         if path == "/api/automation":
