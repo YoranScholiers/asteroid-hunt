@@ -128,6 +128,8 @@ Please ask the archive before running anything large.
 - Health checks (heartbeats to an uptime monitor).
 
 **Later**
+- A one-step installer for new worker machines (Windows: checks WSL, Docker and the GPU, fixes permissions, signs
+  up with the code, builds and starts), learned from setting up the first laptop.
 - Longer arcs: find two-night objects again weeks later via images covering the predicted path (CADC SSOIS).
 - Faster-motion searches (60–150″/h) and a streak search for near-Earth objects.
 - More CCDs per field once the archive agrees to more traffic.
