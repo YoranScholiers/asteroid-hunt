@@ -25,7 +25,7 @@ def _from_astrometry(run, cid):
     return float(a["mjd"][i]), float(dra), float((a["dec"][-1] - a["dec"][0]) * 3600 / dt_h)
 
 
-def load_candidates(runs=None, lh_low=8.0, surveys=("decam",)):
+def load_candidates(runs=None, lh_low=8.0, surveys=("decam", "cfht")):      # CFHT since 2026-12-15
     """Candidates of real (not injection/scramble) runs. 'primary' = passed the cuts (or known);
     'secondary' = below the cuts but lh >= lh_low: allowed as the other half of a link."""
     tabs = []

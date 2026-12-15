@@ -117,22 +117,36 @@ def _band(run):
         return ""
 
 
+STATIONS = {"decam": "W84", "cfht": "568"}       # MPC observatory codes (CFHT on Mauna Kea: 568)
+
+
+def _station(run):
+    try:
+        return STATIONS.get(json.loads((RUNS / run / "run.json").read_text()).get("survey"), "W84")
+    except (OSError, ValueError):
+        return "W84"
+
+
 def track_psv(members, tsub="link", mags=None):
     """PSV text (Find_Orb input only, never for submission) from the track fits of one linked object.
     members: (run, id) pairs; mags: {(run, id): magnitude} (for H)."""
     from .ades import _fmt_time, to_psv
     recs = []
     for run, cid in members:
-        band, mag = _band(run), (mags or {}).get((run, cid))
+        band, mag, stn = _band(run), (mags or {}).get((run, cid)), _station(run)
         for mjd, ra, dec in _track_points(run, cid):
-            r = {"trkSub": tsub[:8], "mode": "CCD", "stn": "W84", "obsTime": _fmt_time(mjd),
+            r = {"trkSub": tsub[:8], "mode": "CCD", "stn": stn, "obsTime": _fmt_time(mjd),
                  "ra": f"{ra:.6f}", "dec": f"{dec:.6f}", "rmsRA": f"{TRACK_RMS:.3f}",
                  "rmsDec": f"{TRACK_RMS:.3f}", "astCat": "Gaia2"}
             if band and mag is not None and np.isfinite(mag):
                 r.update(mag=f"{mag:.2f}", band=band)
             recs.append(r)
     recs.sort(key=lambda r: r["obsTime"])
-    return to_psv(_HEADER, recs)
+    hdr = _HEADER
+    if recs and recs[0]["stn"] != "W84":          # Find_Orb input only: the header names the first station
+        hdr = dict(_HEADER, observatory={"mpcCode": recs[0]["stn"], "name": "CFHT"},
+                   telescope={"design": "Reflector", "aperture": "3.6", "detector": "CCD"})
+    return to_psv(hdr, recs)
 
 
 def link_orbits(t, log=print):
