@@ -246,6 +246,9 @@ def kick(cfg, state, jobs, submit, log=print, runs_dir=RUNS, cache_check=cached,
             if k:
                 attempts[k] = attempts.get(k, 0) + 1
             state["idle_failed_seen"] = (state["idle_failed_seen"] + [j["id"]])[-200:]
+        if j["status"] == "done" and (k := task_key(j)):
+            attempts[k] = MAX_ATTEMPTS        # ran once: never again, even if it wrote no run (e.g. no short
+                                              # exposures for a fast-mover search: it exits 0 without a run)
     if any(j["status"] in ("queued", "running") for j in idle_jobs):
         return "an idle test is already queued or running"
     fu = (lambda j: j.get("cmd") == "followup-next") if ignore_followup else (lambda j: False)

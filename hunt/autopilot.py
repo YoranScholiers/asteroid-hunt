@@ -17,6 +17,7 @@ Ranking ("good for TNOs"): fields near the ecliptic, outside the Milky Way, with
 red/wide filter (TNOs are red; VR is DECam's widest band).
 """
 import json
+import re
 import math
 import os
 import time
@@ -210,6 +211,11 @@ def notify(cfg, title, msg, log=print, priority=NORMAL):
         log(f"ntfy failed: {e!r}")
 
 
+def link_members(key):
+    """'runA#1+runB#2' -> ['runA#1', 'runB#2']; run names may themselves hold '+' (multi_<night>+2n_...)."""
+    return re.findall(r"(?:^|\+)(.+?#\d+)(?=\+|$)", key)
+
+
 def _new_links(state):
     """Multi-night links without a known-object match that were not reported yet (no positions in messages)."""
     from astropy.table import Table
@@ -229,6 +235,8 @@ def _new_links(state):
         if key in seen:
             continue
         seen.add(key)
+        if any((DATA / "runs" / str(r) / "ARCHIVED").exists() for r in g["run"]):
+            continue          # an archived run (prototype search) in it: not a result to act on
         out.append((key, int(g["n_nights"][0]), float(np.median(g["mag"])),
                     float(np.median(np.hypot(g["ra_rate"], g["dec_rate"])))))
     state["links_notified"] = sorted(seen)
@@ -393,7 +401,7 @@ def _notify_tick(log):
     for key, nn, mag, rate in _new_links(state):
         queued = ""
         try:     # measured astrometry (ADES draft, never submitted) + orbit, as a normal queued job
-            submit("ades-link", key.split("+"), f"ADES draft + orbit, object over {nn} nights")
+            submit("ades-link", link_members(key), f"ADES draft + orbit, object over {nn} nights")
             queued = " An ADES draft + orbit job is queued (Reports page when done)."
         except Exception as e:
             log(f"could not queue ades-link: {e!r}")

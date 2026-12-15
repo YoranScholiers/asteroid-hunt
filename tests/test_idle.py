@@ -88,6 +88,13 @@ class TestIdle(unittest.TestCase):
         self.assertEqual(state["idle_attempts"]["scramble:decam_a_c28_mba"], 2)
         self.assertTrue(sub[0][2].endswith("key=scramble:decam_d_c28"))
 
+    def test_done_without_run_is_not_repeated(self):
+        # a test that exits 0 without writing a run (e.g. no short exposures) must not be queued again (2026-12-15:
+        # one fast-mover search ran 38 times and used the whole day's budget)
+        lab = "[idle] false-alarm test (scrambled times) decam_a_c28_mba key=scramble:decam_a_c28_mba"
+        msg, sub, state = self._kick([dict(id="d1", status="done", label=lab, cmd="decam-run")])
+        self.assertFalse(sub[0][2].endswith("key=scramble:decam_a_c28_mba"))
+
     def test_not_cached_is_skipped(self):
         sub = []
         with mock.patch("hunt.gpulock.holder", return_value=None):

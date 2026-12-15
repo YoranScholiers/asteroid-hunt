@@ -66,6 +66,10 @@ to operate the project and the rules that are not in the README. Private/infra n
   Before those, PROTOTYPE kinds (ARCHIVED runs, user 2026-12-14): fast movers 40-150"/h (`decam-run --prototype`,
   trailed fakes `--inject-trailed`) and multi-night distant objects (`decam-multinight`, hunt/multinight.py;
   dashboard cmd, kind local). Results in docs/autopilot.md. Don't un-archive them before reviewing the tests.
+  ARCHIVED runs are never linked automatically (`link.load_candidates` without explicit runs skips them; `_new_links`
+  ignores links with an archived run): on 2026-12-15 prototype runs got linked and sent 11 'object on several nights'
+  pings. An idle task that finishes without writing a run (fast search on a night with only long exposures) is
+  marked done and not queued again (it looped 34 times that night).
 - **What the search saw** (2026-12-14, `hunt/views.py`, OFF by default, user's wish): `--views` on decam-run/cfht-run/run/
   revet, or `views <run>` afterwards (DECam, cached images only, GPU lock, ~30 s + stack load) -> runs/<run>/views/:
   difference images, signal map (best score over the trial velocities per start spot, 8x8 binned on asteroid

@@ -34,6 +34,8 @@ def load_candidates(runs=None, lh_low=8.0, surveys=("decam",)):
         rj, cf = d / "run.json", d / "candidates.ecsv"
         if not (rj.exists() and cf.exists()):
             continue
+        if not runs and (d / "ARCHIVED").exists():
+            continue        # prototypes / validation copies: never linked automatically (user, 2026-12-15)
         info = json.loads(rj.read_text())
         st = info.get("settings", {})
         if st.get("inject") or st.get("scramble") or (surveys and info.get("survey", "ztf") not in surveys):
