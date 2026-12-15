@@ -35,6 +35,8 @@ create table if not exists units (
 create table if not exists permits (
   id text primary key, archive text not null, worker text, granted real, expires real, returned real);
 create table if not exists workers (name text primary key, seen real, status text);
+create table if not exists results (
+  id text primary key, key text not null, worker text not null, run text not null, size integer, added real);
 create index if not exists units_status on units(status, priority, added);
 """
 
@@ -159,6 +161,37 @@ class Ledger:
             for pid in permits:
                 db.execute("update permits set expires=? where id=? and worker=? and returned is null",
                            (now + PERMIT_S, pid, worker))
+
+    # ---------------------------------------------------------------- results (bundles; files live beside the db)
+    def may_upload(self, worker, key):
+        """Only the worker that finished (or still holds) a unit may upload its results."""
+        with self._db() as db:
+            r = db.execute("select status, worker from units where key=?", (key,)).fetchone()
+            return r is not None and r["worker"] == worker and r["status"] in ("claimed", "done")
+
+    def add_result(self, worker, key, run, size):
+        with self._db() as db:
+            rid = uuid.uuid4().hex
+            db.execute("insert into results(id, key, worker, run, size, added) values (?,?,?,?,?,?)",
+                       (rid, key, worker, run, int(size), self.now()))
+            return rid
+
+    def results(self, since=0.0, limit=200):
+        """Bundles added after `since`, oldest first, and units that ended 'failed' after `since`."""
+        with self._db() as db:
+            res = [dict(r) for r in db.execute("select id, key, worker, run, size, added from results where added>? "
+                                               "order by added limit ?", (float(since), int(limit)))]
+            failed = [dict(r) for r in db.execute("select key, error, ended from units where status='failed' and "
+                                                  "ended>? order by ended limit ?", (float(since), int(limit)))]
+        return res, failed
+
+    def add_units(self, units):
+        """Admin: add several units [{key, kind, args, label?, priority?}]. Returns how many were new."""
+        n = 0
+        for u in units[:500]:
+            n += self.add(str(u["key"])[:200], str(u["kind"]), u["args"], str(u.get("label", "")),
+                          int(u.get("priority", 0)))
+        return n
 
     def summary(self):
         with self._db() as db:

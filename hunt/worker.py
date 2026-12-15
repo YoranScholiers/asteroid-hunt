@@ -17,12 +17,16 @@ Downloads: a unit whose kind fetches images (DOWNLOAD_ARCHIVE) waits for a permi
 before it is queued, and holds it (renewed by the heartbeat) until the job ends. The server hands out at most one
 permit per archive over ALL workers, so more PCs never means more load on an archive. `--offline` runs need none.
 
-Results sent back are fixed fields only (job status, exit code, duration, job id): never log text.
+Job reports sent back are fixed fields only (job status, exit code, duration, job id): never log text.
 
 config (mode 600, never in git):
   {"server": "http://<server>:8891", "token": "<worker token>",
    "dashboard": "http://127.0.0.1:8890", "dashboard_token": "<JUPYTER_TOKEN>",
-   "kinds": [...optional...], "poll_s": 60}
+   "kinds": [...optional...], "poll_s": 60,
+   "runs_dir": "/runs"}     (this PC's runs folder, read-only, to send search results back; host: <DATA_DIR>/runs)
+
+Results: after a search (RESULT_KINDS) the run folder's result files (hunt/bundle.py: tables, tracks, stamps; never
+images, pictures of what the search saw, or logs) are uploaded to the server, which keeps them for the home PC.
 """
 import argparse
 import json
@@ -30,13 +34,16 @@ import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from .ledger import KINDS
 
 SAFE_ARG = re.compile(r"^[A-Za-z0-9_.+:=,-]{1,120}$")
-REFUSED_FLAGS = {"--out", "--save", "--header", "--proposal", "--table", "--sequences"}
+REFUSED_FLAGS = {"--out", "--save", "--header", "--table", "--sequences"}     # flags that name files
+# kinds whose job writes a run folder (named by --name): its results go back to the server as a bundle
+RESULT_KINDS = {"decam-run", "cfht-run"}
 MAX_ARGS = 60
 # kind -> archive it downloads from (None: no images fetched). '--offline' turns a DECam run into a local one.
 DOWNLOAD_ARCHIVE = {"decam-run": "noirlab", "followup-next": "noirlab", "colour-image": "noirlab", "cfht-run": "cadc"}
@@ -86,6 +93,23 @@ class Server:
     def __call__(self, path, body=None):
         return _post(f"{self.url}/api/{path}", body or {}, self.token)
 
+    def upload(self, key, data, timeout=600):
+        url = f"{self.url}/api/upload?" + urllib.parse.urlencode({"key": key})
+        req = urllib.request.Request(url, data=data, method="POST",
+                                     headers={"Content-Type": "application/zip", "X-Token": self.token})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read() or b"{}")
+
+
+def run_name(unit):
+    a = unit.get("args") or []
+    for i, x in enumerate(a):
+        if x == "--name" and i + 1 < len(a):
+            return a[i + 1]
+        if x.startswith("--name="):
+            return x.split("=", 1)[1]
+    return None
+
 
 class Dashboard:
     """This PC's own job queue (127.0.0.1)."""
@@ -103,8 +127,9 @@ class Dashboard:
 
 
 class Worker:
-    def __init__(self, server, dashboard, kinds=KINDS, now=time.time, sleep=time.sleep, log=print):
+    def __init__(self, server, dashboard, kinds=KINDS, now=time.time, sleep=time.sleep, log=print, runs_dir=None):
         self.server, self.dash, self.kinds = server, dashboard, set(kinds)
+        self.runs_dir = Path(runs_dir) if runs_dir else None
         self.now, self.sleep, self.log = now, sleep, log
         self.claims, self.permits = [], []
         self.last_beat = 0
@@ -158,6 +183,8 @@ class Worker:
                 self.sleep(JOB_POLL_S)
             ok = st == "done"
             result = dict(job=jid, status=st, rc=(j or {}).get("rc"), seconds=round(self.now() - t0))
+            if ok:
+                result["uploaded"] = self._upload(unit)
             return self.server("finish", dict(key=key, ok=ok, result=result,
                                               error=None if ok else f"job {st}"))["status"]
         finally:
@@ -169,6 +196,32 @@ class Worker:
                 self.permits.remove(permit)
             self.claims.remove(key)
             self.state = "idle"
+
+    def _upload(self, unit):
+        """Send the run's results (bundle.make: result files only, never images or logs) to the server.
+        Returns the run name sent, '' if there was nothing to send (no run folder: e.g. too few exposures),
+        or None if the upload failed (the run stays here; the unit still counts as done)."""
+        from . import bundle
+        name = run_name(unit)
+        if unit["kind"] not in RESULT_KINDS or not name or self.runs_dir is None:
+            return ""
+        d = self.runs_dir / name
+        if not (d / "candidates.ecsv").is_file():
+            return ""
+        try:
+            data = bundle.make(d)
+        except bundle.BadBundle as e:
+            self.log(f"{unit['key']}: no bundle ({e})")
+            return None
+        for k in range(3):
+            try:
+                self.server.upload(unit["key"], data)
+                self.log(f"{unit['key']}: results of {name} sent ({len(data) // 1024} kB)")
+                return name
+            except (OSError, ValueError) as e:
+                self.log(f"{unit['key']}: upload failed ({e.__class__.__name__}), try {k + 1}/3")
+                self.sleep(30)
+        return None
 
     def step(self):
         """Claim and run at most one unit. Returns the unit's final status, or None if there was no work."""
@@ -201,7 +254,8 @@ def main(argv=None):
     c = load_config(a.config)
     w = Worker(Server(c["server"], c["token"]),
                Dashboard(c.get("dashboard", "http://127.0.0.1:8890"), c["dashboard_token"]),
-               kinds=set(c.get("kinds") or KINDS) & KINDS, log=lambda m: print(m, flush=True))
+               kinds=set(c.get("kinds") or KINDS) & KINDS, log=lambda m: print(m, flush=True),
+               runs_dir=c.get("runs_dir", "/runs"))
     poll = max(30, int(c.get("poll_s", 60)))
     fails = 0
     while True:

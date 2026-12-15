@@ -1,0 +1,107 @@
+"""Result bundles (user, 2026-12-15: "the clients need to work and feed the results back to the NAS").
+
+A worker that finished a search zips the run folder's RESULTS (never the images) and uploads it to the work server;
+the home PC collects the bundles from the server into its own runs/ folder, so linking, follow-up and the site see
+every machine's work. Standard library only (used by the server image too).
+
+What goes in: the run folder's top-level result files and cands/ (per-candidate tracks and stamps), by extension.
+What never goes in: images, views/ (private pictures), log files, anything outside the run folder, links.
+Both ends check a bundle the same way (check()): plain names only, fixed extensions, size and count limits.
+"""
+import io
+import re
+import zipfile
+from pathlib import Path
+
+EXTS = {".json", ".ecsv", ".csv", ".png", ".npz", ".html"}
+SUBDIRS = {"cands"}
+MAX_FILES = 3000
+MAX_BYTES = 100 * 1024 * 1024          # uncompressed total; a typical search is 5-60 MB
+NAME = re.compile(r"^(?:(?:cands)/)?[A-Za-z0-9][A-Za-z0-9_.+-]{0,120}$")
+RUN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,120}$")
+
+
+class BadBundle(ValueError):
+    pass
+
+
+def _wanted(rel):
+    p = Path(rel)
+    return (NAME.match(rel) is not None and p.suffix in EXTS and ".." not in rel
+            and (len(p.parts) == 1 or p.parts[0] in SUBDIRS))
+
+
+def make(run_dir):
+    """Zip the results of one run folder. Returns bytes."""
+    run_dir = Path(run_dir)
+    if not RUN.match(run_dir.name) or not (run_dir / "run.json").is_file():
+        raise BadBundle(f"not a finished run folder: {run_dir.name}")
+    files = []
+    for p in sorted(run_dir.iterdir()):
+        if p.is_symlink():
+            continue
+        if p.is_file() and _wanted(p.name):
+            files.append((p.name, p))
+        elif p.is_dir() and p.name in SUBDIRS:
+            files += [(f"{p.name}/{q.name}", q) for q in sorted(p.iterdir())
+                      if q.is_file() and not q.is_symlink() and _wanted(f"{p.name}/{q.name}")]
+    if len(files) > MAX_FILES or sum(q.stat().st_size for _, q in files) > MAX_BYTES:
+        raise BadBundle("run folder too large for a bundle")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("RUN", run_dir.name)
+        for rel, q in files:
+            z.write(q, rel)
+    return buf.getvalue()
+
+
+def check(data_or_file):
+    """Validate a bundle (bytes or a file path). Returns (run name, [member names]) or raises BadBundle."""
+    src = io.BytesIO(data_or_file) if isinstance(data_or_file, (bytes, bytearray)) else data_or_file
+    try:
+        with zipfile.ZipFile(src) as z:
+            infos = z.infolist()
+            if len(infos) > MAX_FILES + 1:
+                raise BadBundle("too many files")
+            if sum(i.file_size for i in infos) > MAX_BYTES:
+                raise BadBundle("too large")
+            names = [i.filename for i in infos]
+            if names.count("RUN") != 1:
+                raise BadBundle("no run name")
+            run = z.read("RUN").decode("ascii", "replace").strip()
+            if not RUN.match(run):
+                raise BadBundle("bad run name")
+            members = [n for n in names if n != "RUN"]
+            bad = [n for n in members if not _wanted(n)]
+            if bad:
+                raise BadBundle(f"unexpected file {bad[0][:60]!r}")
+            if "run.json" not in members:
+                raise BadBundle("no run.json")
+            if len(set(members)) != len(members):
+                raise BadBundle("duplicate names")
+    except zipfile.BadZipFile as e:
+        raise BadBundle(f"not a zip file: {e}")
+    return run, members
+
+
+def extract(data_or_file, runs_dir, origin=None):
+    """Write a checked bundle to runs_dir/<run>/ if that folder does not exist yet. Returns the run name, or None
+    if the run is already there (e.g. this PC made it itself). origin: dict noted in <run>/ORIGIN.json."""
+    import json
+    run, members = check(data_or_file)
+    dest = Path(runs_dir) / run
+    if dest.exists():
+        return None
+    tmp = Path(runs_dir) / f".incoming-{run}"
+    tmp.mkdir(parents=True, exist_ok=False)
+    src = io.BytesIO(data_or_file) if isinstance(data_or_file, (bytes, bytearray)) else data_or_file
+    with zipfile.ZipFile(src) as z:
+        for n in members:
+            out = tmp / n                     # names are checked: no '..', no absolute paths, one known subfolder
+            out.parent.mkdir(exist_ok=True)
+            with z.open(n) as f, open(out, "wb") as g:
+                g.write(f.read())
+    if origin:
+        (tmp / "ORIGIN.json").write_text(json.dumps(origin))
+    tmp.rename(dest)
+    return run

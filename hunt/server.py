@@ -13,6 +13,14 @@ Endpoints (POST, JSON body <= 64 KB, header `X-Token`):
   /api/release   {permit}                     -> {}
   /api/heartbeat {status?, renew?, permits?}  -> {}   (renews the claims / permits listed)
   /api/summary   {}                           -> counts (units by status, workers seen, active downloads)
+  /api/upload?key=<unit key>   body: a result bundle (hunt/bundle.py zip, <= 100 MB), only from the worker of
+                 that unit; checked (plain names, fixed file types) and kept in <db folder>/results/
+Admin tokens only (the home PC that plans the work and collects the results):
+  /api/add       {units: [{key, kind, args, label?, priority?}]}   -> {added}
+  /api/results   {since}                      -> {results: [{id, key, worker, run, size, added}], failed: [...]}
+  /api/result    {id}                         -> the bundle (application/zip)
+
+tokens.json values: "<worker name>" or {"name": "<name>", "admin": true}.
 Nothing here runs commands: the server only hands out unit descriptions; each worker maps the fixed set of kinds
 (ledger.KINDS) to its own command builders.
 """
@@ -22,17 +30,31 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import re
+import shutil
+import urllib.parse
+import uuid
+
+from . import bundle
 from .ledger import Ledger
 
 MAX_BODY = 64 * 1024
+CHUNK = 1024 * 1024
 
 
-def make_handler(ledger, tokens):
+def _who(v):
+    return (v, False) if isinstance(v, str) else (str(v["name"]), bool(v.get("admin")))
+
+
+def make_handler(ledger, tokens, results_dir=None):
+    results_dir = Path(results_dir or Path(ledger.path).parent / "results")
+    results_dir.mkdir(parents=True, exist_ok=True)
+
     def worker_for(token):
-        for t, name in tokens.items():
+        for t, v in tokens.items():
             if token and hmac.compare_digest(t, token):
-                return name
-        return None
+                return _who(v)
+        return None, False
 
     class H(BaseHTTPRequestHandler):
         server_version = "asteroid-hunt-work"
@@ -53,11 +75,49 @@ def make_handler(ledger, tokens):
         def do_GET(self):
             self._send(404, {"error": "not found"})
 
+        def _upload(self, w, n):
+            key = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("key", [""])[0]
+            if not key or n <= 0 or n > bundle.MAX_BYTES:
+                return self._send(400 if n <= bundle.MAX_BYTES else 413, {"error": "bad upload"})
+            if not ledger.may_upload(w, key):
+                return self._send(403, {"error": "not your unit"})
+            tmp = results_dir / f".up-{uuid.uuid4().hex}.zip"
+            try:
+                left = n
+                with open(tmp, "wb") as f:                 # streamed: the server has little memory
+                    while left:
+                        b = self.rfile.read(min(CHUNK, left))
+                        if not b:
+                            raise ValueError("short upload")
+                        f.write(b)
+                        left -= len(b)
+                run, _ = bundle.check(str(tmp))
+                rid = ledger.add_result(w, key, run, n)
+                tmp.rename(results_dir / f"{rid}.zip")
+            except (bundle.BadBundle, ValueError) as e:
+                tmp.unlink(missing_ok=True)
+                return self._send(400, {"error": f"bad bundle: {str(e)[:100]}"})
+            self._send(200, {"id": rid, "run": run})
+
+        def _send_file(self, rid):
+            if not re.fullmatch(r"[0-9a-f]{32}", rid) or not (results_dir / f"{rid}.zip").is_file():
+                return self._send(404, {"error": "not found"})
+            p = results_dir / f"{rid}.zip"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(p.stat().st_size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with open(p, "rb") as f:
+                shutil.copyfileobj(f, self.wfile, CHUNK)
+
         def do_POST(self):
-            w = worker_for(self.headers.get("X-Token", ""))
+            w, admin = worker_for(self.headers.get("X-Token", ""))
             if w is None:
                 return self._send(401, {"error": "unauthorised"})
             n = int(self.headers.get("Content-Length") or 0)
+            if self.path.split("?")[0] == "/api/upload":
+                return self._upload(w, n)
             if n > MAX_BODY:
                 return self._send(413, {"error": "too large"})
             try:
@@ -85,6 +145,17 @@ def make_handler(ledger, tokens):
                     out = {}
                 elif path == "/api/summary":
                     out = ledger.summary()
+                elif path in ("/api/add", "/api/results", "/api/result") and not admin:
+                    return self._send(403, {"error": "admin token needed"})
+                elif path == "/api/add":
+                    if not isinstance(body.get("units"), list):
+                        raise ValueError("units must be a list")
+                    out = {"added": ledger.add_units(body["units"])}
+                elif path == "/api/results":
+                    res, failed = ledger.results(float(body.get("since") or 0))
+                    out = {"results": res, "failed": failed}
+                elif path == "/api/result":
+                    return self._send_file(str(body.get("id", "")))
                 else:
                     return self._send(404, {"error": "not found"})
             except PermissionError as e:
@@ -97,7 +168,7 @@ def make_handler(ledger, tokens):
 
 def serve(db, tokens_path, host="127.0.0.1", port=8891):
     tokens = json.loads(Path(tokens_path).read_text())
-    if not tokens or any(len(t) < 32 for t in tokens):
+    if not tokens or any(len(t) < 32 for t in tokens) or not all(isinstance(v, (str, dict)) for v in tokens.values()):
         raise SystemExit("tokens.json needs at least one token of >= 32 characters")
     srv = ThreadingHTTPServer((host, port), make_handler(Ledger(db), tokens))
     print(f"work server on {host}:{port}", flush=True)

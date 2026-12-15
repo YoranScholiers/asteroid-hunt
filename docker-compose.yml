@@ -100,6 +100,12 @@ services:
     depends_on: [dashboard]
     volumes:
       - ${WORKER_CONFIG:-~/.config/asteroid-hunt/worker.json}:/config/worker.json:ro
+      - type: bind                     # read-only: finished searches' results are sent back to the server
+        source: ${DATA_DIR:?set DATA_DIR in .env}/runs
+        target: /runs
+        read_only: true
+        bind:
+          create_host_path: false
     mem_limit: 64m
     cpus: 0.25
     read_only: true

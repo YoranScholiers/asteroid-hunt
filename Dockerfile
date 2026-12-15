@@ -37,7 +37,7 @@ ARG GID=1000
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="asteroid-hunt server" org.opencontainers.image.version="${VERSION}"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 ASTEROID_HUNT_VERSION=${VERSION}
-COPY hunt/__init__.py hunt/ledger.py hunt/server.py hunt/worker.py /app/hunt/
+COPY hunt/__init__.py hunt/ledger.py hunt/server.py hunt/worker.py hunt/bundle.py /app/hunt/
 WORKDIR /app
 USER ${UID}:${GID}
 EXPOSE 8891

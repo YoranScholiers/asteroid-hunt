@@ -102,7 +102,7 @@ class TestWorker(unittest.TestCase):
         self.assertEqual(w.dash.jobs[0]["cmd"], "revet")
         self.assertTrue(w.dash.jobs[0]["label"].startswith(worker.LABEL_TAG))
         fin = [b for p, b in srv.calls if p == "finish"][0]
-        self.assertEqual(set(fin["result"]), {"job", "status", "rc", "seconds"})
+        self.assertEqual(set(fin["result"]), {"job", "status", "rc", "seconds", "uploaded"})
         self.assertEqual(self.ledger.summary()["units"], {"done": 1})
         self.assertFalse(any(p == "permit" for p, _ in srv.calls))     # revet fetches no images
 

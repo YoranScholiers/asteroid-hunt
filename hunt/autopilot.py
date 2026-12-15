@@ -441,6 +441,14 @@ def refresh_site(jobs, log=print):
 def _notify_tick(log):
     cfg = config()
     state = _load(STATE, {})
+    try:                                      # results that workers sent to the work server -> /data/runs
+        from . import collect as W
+        got = W.collect(cfg, log, plan_failed=PLAN.with_suffix(".failed"))
+        if got:
+            digest(f"{len(got)} search result(s) from the work server", "job", log)
+            submit("link", [], f"link candidates across nights ({len(got)} new result(s) from the work server)")
+    except Exception as e:
+        log(f"work server collect: {e!r}")
     try:
         push_escalation_reports(cfg, state, log)
     except Exception as e:
@@ -615,7 +623,15 @@ def _tick(log, dry):
     label = (f"{top} night(s) ({n} to download): field RA {first['ra']:.1f} Dec {first['dec']:+.1f}, {first['nights']} night(s) "
              f"{first['filter']}, score {first['score']}")
     if not dry:
-        submit("decam-batch", [str(PLAN), "--top", str(top), "--ccds", str(cfg["ccds"])], label)
+        from . import collect as W
+        if W.feeding(cfg):       # the work server hands the searches to any worker (this PC's too)
+            from astropy.table import Table
+            rows = [r for r in Table.read(PLAN)[:top]]
+            ccds = [int(c) for c in str(cfg["ccds"]).split(",")]
+            W.feed(cfg, [dict(zip(r.colnames, r)) for r in rows], ccds, log)
+            label = "work server: " + label
+        else:
+            submit("decam-batch", [str(PLAN), "--top", str(top), "--ccds", str(cfg["ccds"])], label)
     state["nights_queued"][today] = used + n
     state["nights_queued"] = dict(sorted(state["nights_queued"].items())[-30:])
     log(f"queued decam-batch --top {top}: {label}")
