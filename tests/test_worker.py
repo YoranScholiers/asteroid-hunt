@@ -119,6 +119,20 @@ class TestWorker(unittest.TestCase):
         w, _ = self.mk(dash=FakeDash(self.clock, final="failed"))
         self.assertEqual(w.step(), "queued")
 
+    def test_dashboard_refusal_is_reported(self):
+        import urllib.error
+
+        class Refusing(FakeDash):
+            def submit(self, cmd, args, label):
+                raise urllib.error.HTTPError("http://x/api/jobs", 400, "Bad Request", {}, None)
+        self.ledger.add("u1", "decam-night", ["--night", "2016-03-10"])
+        w, srv = self.mk("laptop", dash=Refusing(self.clock))
+        self.assertEqual(w.step(), "queued")             # reported, not left claimed for 3 h
+        self.assertEqual(self.ledger.summary()["downloads_active"], {})   # its download permit was returned
+        self.assertIsNone(w.step())                      # another machine gets it first
+        w2, _ = self.mk("pc")
+        self.assertEqual(w2.step(), "done")
+
     def test_download_waits_for_permit_and_releases(self):
         self.ledger.add("u1", "decam-run", ["--night", "2019-08-31"])
         other = self.ledger.permit("otherpc", "noirlab")[0]          # another PC is downloading

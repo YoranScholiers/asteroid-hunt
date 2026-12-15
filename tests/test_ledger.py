@@ -66,6 +66,17 @@ class TestLedger(unittest.TestCase):
         self.assertIsNone(L.claim("laptop"))                 # not straight back to the machine it failed on
         self.assertEqual(L.claim("pc")["key"], "a")
 
+    def test_worker_that_lost_its_unit_gets_it_back(self):
+        L = self.L
+        L.add("a", "decam-night", [])
+        L.add("b", "decam-night", [], priority=-1)
+        self.assertEqual(L.claim("laptop")["key"], "a")
+        self.assertEqual(L.claim("laptop")["key"], "a")      # it restarted: same unit again, not a second one
+        self.assertEqual(L.claim("pc")["key"], "b")
+        self.assertEqual(L.summary()["units"], {"claimed": 2})
+        self.assertEqual(L.finish("laptop", "a", True), "done")
+        self.assertIsNone(L.claim("laptop", kinds=["revet"]))  # a held unit of another kind is not handed out
+
     def test_download_budget_is_shared(self):
         L = self.L
         p1, wait = L.permit("pc1", "noirlab")
@@ -96,6 +107,7 @@ class TestLedger(unittest.TestCase):
                 if u is None:
                     return
                 got.append(u["key"])
+                L.finish(w, u["key"], True)          # one unit at a time, like a real worker
         ts = [threading.Thread(target=grab, args=(f"pc{i}",)) for i in range(4)]
         [t.start() for t in ts]
         [t.join() for t in ts]

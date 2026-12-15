@@ -197,7 +197,14 @@ class Worker:
                 self.permits.append(permit)
             t0 = self.now()
             label = f"{LABEL_TAG} {unit.get('label') or unit['kind']}"[:200]
-            jid = self.dash.submit(unit["kind"], unit["args"], label)
+            try:
+                jid = self.dash.submit(unit["kind"], unit["args"], label)
+            except urllib.error.HTTPError as e:      # the dashboard refused the job (e.g. it runs older code):
+                if not 400 <= e.code < 500:          # report it, so the unit goes to another machine first
+                    raise
+                self.log(f"{key}: dashboard refused the job (HTTP {e.code})")
+                return self.server("finish", dict(key=key, ok=False,
+                                                  error=f"dashboard refused the job: HTTP {e.code}"))["status"]
             self.state = "running"
             self.log(f"{key}: job {jid}")
             self.beat(force=True)

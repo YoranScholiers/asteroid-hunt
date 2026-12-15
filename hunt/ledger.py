@@ -95,6 +95,13 @@ class Ledger:
         """The next unit for this worker (highest priority, then oldest), or None."""
         with self._db() as db:
             self._expire(db)
+            # a worker runs one unit at a time: one that asks while it still holds a claim lost track of it (it
+            # restarted, or its dashboard refused the job before it could report): give it that unit back
+            own = db.execute("select * from units where status='claimed' and worker=? order by claimed_at limit 1",
+                             (worker,)).fetchone()
+            if own is not None and (not kinds or own["kind"] in kinds):
+                db.execute("update units set claim_expires=? where key=?", (self.now() + CLAIM_S, own["key"]))
+                return dict(key=own["key"], kind=own["kind"], args=json.loads(own["args"]), label=own["label"])
             q = "select * from units where status='queued' and not (failed_by is not null and failed_by=? and ended>?)"
             p = [worker, self.now() - OTHER_WORKER_S]
             if kinds:
