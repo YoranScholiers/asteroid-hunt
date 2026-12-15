@@ -940,6 +940,14 @@ def night_run_names(night, ra, dec, ccds, modes=("tno", "mba"), suffix=""):
             for c in ccds for m in modes]
 
 
+def _finished(name):
+    """A search that ran to the end (run.json written with its finish time)."""
+    try:
+        return bool(json.loads((RUNS / name / "run.json").read_text()).get("finished"))
+    except (OSError, ValueError):
+        return False
+
+
 def cmd_decam_night(a):
     """One night, several CCDs, both speed ranges: the work-server unit (user, 2026-12-15: one machine downloads a
     night once, all CCDs of an exposure in one pass for the tape archive). Same searches as decam-batch."""
@@ -962,6 +970,9 @@ def cmd_decam_night(a):
             o = _decam_unit_opts(a, mode)
             name = night_run_names(a.night, a.ra, a.dec, [ccd], [mode], a.suffix)[0]
             print(f"=== {name}", flush=True)
+            if not a.redo and _finished(name):     # restarted after a shutdown: keep what is done
+                print(f"   already searched ({name}); skipping (--redo searches again)", flush=True)
+                continue
             try:
                 run_decam(a.night, a.ra, a.dec, ccd, o, a.proposal, name)
             except D.ArchiveDown as e:
@@ -1309,6 +1320,7 @@ def main(argv=None):
     dn.add_argument("--modes", default="tno,mba")
     dn.add_argument("--suffix", default="", help="appended to every run name (tests)")
     dn.add_argument("--prototype", action="store_true", help="write the runs ARCHIVED (tests)")
+    dn.add_argument("--redo", action="store_true", help="search again even where a finished run exists")
     dn.add_argument("--vmin-arcsec-h", type=float, default=1.0)
     dn.add_argument("--vmax-arcsec-h", type=float, default=6.0)
     dn.add_argument("--mba-vmin", type=float, default=6.0)
