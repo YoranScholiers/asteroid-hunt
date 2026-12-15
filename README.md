@@ -38,6 +38,8 @@ Validated on the DEEP survey field (DECam, 2022-08-23, 115 × 120 s exposures):
 Across 16 ordinary runs, 40 of the 41 known objects expected in the searched images and speed range were found.
 The one miss was at the night's detection limit. On ZTF, the pilot recovered Makemake blind, and the depth was
 ~21.8 mag with no false detections. On CFHT MegaCam, a known TNO (V 23.3) was found blind at the right speed.
+CFHT positions are tied to Gaia DR3 stars: known asteroids land within 0.13″ (star-rich field) to 0.32″ (sparse field)
+of their JPL positions.
 
 First reports: one main-belt asteroid seen on two nights (2019-08-31 and 09-01, about 200 m across) was submitted to
 the MPC by hand and awaits the review that archival DECam data needs. Several more two-night objects from the same
@@ -60,6 +62,7 @@ decam-plan                                      # rank DECam fields from the cac
 decam-batch <plan.ecsv> --top 1 --ccds 28       # download, search, vet, identify, link + preliminary orbits (resumable)
 mpc-check <run>                                 # identify candidates against JPL and the MPC
 ades <run> --ids 4 7                            # draft ADES report for chosen candidates (never submits)
+ades-link <run>#<id> <run2>#<id2>               # one draft + orbit for an object seen on several nights (DECam or CFHT)
 orbit <draft.psv> [<draft2.psv>]                # orbit fit with Find_Orb on measured astrometry (built into the image)
 decam-recover <run> --filters r i --nights <night>  # look for candidates in other filters / on other nights
 followup-queue [--add <run>]                    # the follow-up list (every candidate, other nights + filters)
@@ -67,6 +70,20 @@ photcal <run>                                   # check / fix the brightness zer
 colour-image <run> <id>                         # colour picture of a candidate seen in g, r and i
 autopilot status                                # what the unattended search will do next
 ```
+
+## Images and machines
+
+One Dockerfile builds two images, tagged with the same version by `scripts/build_images.sh`:
+
+- **worker** (`asteroid-hunt/kbmod`, the default target): the dashboard and everything that searches images (GPU,
+  KBMOD, astronomy libraries, Find_Orb).
+- **server** (`asteroid-hunt/server`, ~17 MB): the work server (job list, download permits for all machines) and the
+  small worker agent. Python standard library only, so it fits a small home server.
+
+The worker agent only connects outward (to the work server and to its own PC's dashboard); nothing on the PC listens
+for the server. Run the work server on another machine (`deploy/workserver/compose.yaml`) and start the agent with
+`docker compose --profile worker up -d --no-deps worker`, or run both on one PC with
+`docker compose --profile server --profile worker up -d --no-deps workserver worker`. See `deploy/README.md`.
 
 ## Being polite to the archives
 
@@ -87,10 +104,14 @@ Please ask the archive before running anything large.
 ## Roadmap
 
 **Now**
-- Validate the follow-up queue on real data, then split it into download and compute jobs so the GPU works while
-  the (tape-backed) archive is slow.
+- Split follow-up work into download and compute jobs so the GPU works while the (tape-backed) archive is slow.
+- A/B tests of image-cleaning options on fields where the search hits its limits.
 
 **Done recently**
+- Two images (small server, big worker) and a work server on a home server that hands out work and download permits;
+  PCs only connect outward.
+- CFHT: nights are linked like DECam, and objects get draft reports with Gaia-tied positions.
+
 - A public status page (`status.html` on the site): what is running, its step and progress, the queue, the
   follow-up list and the autopilot, built only from an allow-list of safe fields.
 
@@ -107,7 +128,6 @@ Please ask the archive before running anything large.
 - Health checks (heartbeats to an uptime monitor).
 
 **Later**
-- A more dynamic public site (data files + pages that render them), still without positions of unconfirmed objects.
 - Longer arcs: find two-night objects again weeks later via images covering the predicted path (CADC SSOIS).
 - Faster-motion searches (60–150″/h) and a streak search for near-Earth objects.
 - More CCDs per field once the archive agrees to more traffic.
