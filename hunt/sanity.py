@@ -52,6 +52,15 @@ def compute(run):
     def add(level, code, msg):
         flags.append(dict(level=level, code=code, msg=msg))
 
+    try:
+        ex = json.loads((run / "exposures.json").read_text())
+        dates = [e.get("date") for e in ex]
+        if len(dates) != len(set(dates)):
+            add("warn", "doubled_exposures",
+                f"{len(dates) - len(set(dates))} exposures were searched twice (two reductions of the same exposure, "
+                "before the 2026-12-15 fix): noise can look like real sightings. Redo this search.")
+    except (OSError, ValueError):
+        pass
     if info.get("status") == "incomplete":
         add("warn", "incomplete", "The run did not finish (crashed or was stopped): results are missing or partial.")
         return flags, info

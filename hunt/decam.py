@@ -671,6 +671,10 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
     group consecutive exposures into epochs, remove a smooth background -> Stack."""
     t0 = t0 or time.time()
     ok_names = list(ok_names)
+    mjd = np.sort([float(r[1]) for r in res])
+    if len(mjd) > 1 and np.min(np.diff(mjd)) * 86400 < 1.0:
+        # the same exposure twice (e.g. two reductions of it, 2026-12-15): noise would count as two sightings
+        raise RuntimeError(f"{label}: two images with the same exposure time ({ok_names}); refusing to stack them")
     if drop_noisy and len(res) >= 10:       # A/B option (2026-12-15): leave out the noisiest exposures of the night
         noise = np.array([1.4826 * np.nanmedian(np.abs(r[0][::8, ::8] - np.nanmedian(r[0][::8, ::8]))) for r in res])
         keep = noise <= np.quantile(noise, 1.0 - float(drop_noisy))

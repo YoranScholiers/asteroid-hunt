@@ -43,5 +43,24 @@ class TestVersions(unittest.TestCase):
                          ["msk-c4d_160311_005952-v1", "msk-c4d_160311_010320-v1", "msk-only-ls9"])
 
 
+class TestGuards(unittest.TestCase):
+    def test_stack_refuses_the_same_exposure_twice(self):
+        import numpy as np
+        img = np.zeros((4, 4), np.float32)
+        res = [(img, 57458.04, 4.0, 180.0, 26.0), (img, 57458.04, 4.0, 180.0, 26.0)]
+        with self.assertRaises(RuntimeError):
+            decam.stack_from_res(["a_v1", "a_ls9"], res, None, (4, 4), log=lambda m: None)
+
+    def test_sanity_flag_for_old_runs(self):
+        from hunt import sanity
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d) / "decam_x_c28"
+            run.mkdir()
+            (run / "run.json").write_text(json.dumps(dict(survey="decam", settings={}, n_pass=0)))
+            (run / "exposures.json").write_text(json.dumps([{"date": "t1"}, {"date": "t1"}, {"date": "t2"}]))
+            codes = [f["code"] for f in sanity.compute(run)[0]]
+        self.assertIn("doubled_exposures", codes)
+
+
 if __name__ == "__main__":
     unittest.main()
