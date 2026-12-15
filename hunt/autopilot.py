@@ -449,8 +449,6 @@ def _notify_tick(log):
         queued = ""
         try:     # measured astrometry (ADES draft, never submitted) + orbit, as a normal queued job
             members = link_members(key)
-            if not all(m.startswith("decam_") for m in members):
-                raise ValueError("ADES drafts are DECam-only so far")       # CFHT links: notified, no draft job
             submit("ades-link", members, f"ADES draft + orbit, object over {nn} nights")
             queued = " An ADES draft + orbit job is queued (Reports page when done)."
         except Exception as e:

@@ -461,6 +461,23 @@ def cmd_run(a):
 DECAM_BAND = {"g": "Sg", "r": "Sr", "i": "Si", "z": "Sz", "VR": "VR"}
 
 
+REFINE_PX_CFHT = 150      # CFHT visits hours apart: the search line can be ~100 px off in one visit (2010 KQ72)
+
+
+def _cfht_auto_header(header, ex, info, log):
+    """CFHT: band from the MegaCam filter (SDSS-like g/r/i/z); observers = the program (QSO queue observing:
+    the images carry no observer names, so the draft says FILL_ME and the user decides)."""
+    import copy
+    h = copy.deepcopy(header)
+    if h.get("observers") in (["auto"], "auto"):
+        h["observers"] = ["FILL_ME"]
+        log(f"observers: CFHT queue data (program {info.get('proposal')}) has no observer names: fill in by hand")
+    if h.get("obs", {}).get("band") == "auto":
+        h["obs"]["band"] = DECAM_BAND.get(ex[0].get("filter", ""), "FILL_ME")
+        log(f"band from filter {ex[0].get('filter')!r}: {h['obs']['band']}")
+    return h
+
+
 def _decam_auto_header(header, ex, paths, log):
     """Fill header values marked 'auto' from the images: observers from the OBSERVER keyword (archival data:
     whoever took the images), band from the filter used."""
@@ -482,36 +499,52 @@ def _decam_auto_header(header, ex, paths, log):
 
 
 def _ades_decam(a, run, log):
-    """DECam single night: positions from a.segments time segments of the night (MPC wants several)."""
+    """DECam or CFHT single night: positions from a.segments time segments of the night (MPC wants several)."""
     import yaml
     from . import ades as AD
     from . import decam as D
     from .gpulock import gpu_lock
     info = json.loads((run / "run.json").read_text())
     ex = json.loads((run / "exposures.json").read_text())
-    paths = D.fetch(ex, int(info["ccdnum"]), log=log)          # cached from the run
-    with gpu_lock(f"ades {run.name}", log=log):
-        st = D.load_sequence(ex, paths, int(info["ccdnum"]), log=log,
-                             max_epochs=info["settings"].get("max_epochs_decam", 40),
-                             **_loader_opts(argparse.Namespace(**info["settings"])))
-    hpath = a.header if a.header != "/work/config/ades_header.yaml" else "/work/config/ades_header_decam.yaml"
+    cfht = info.get("survey") == "cfht"
+    ccd, mx = int(info["ccdnum"]), info["settings"].get("max_epochs_decam", 40)
+    if cfht:
+        from . import cfht as C
+        paths = C.fetch(ex, ccd, log=log)                        # cached from the run
+        with gpu_lock(f"ades {run.name}", log=log):
+            st = C.load_sequence(ex, paths, ccd, log=log, max_epochs=mx)
+    else:
+        paths = D.fetch(ex, ccd, log=log)          # cached from the run
+        with gpu_lock(f"ades {run.name}", log=log):
+            st = D.load_sequence(ex, paths, ccd, log=log, max_epochs=mx,
+                                 **_loader_opts(argparse.Namespace(**info["settings"])))
+    default = AD.CFHT_HEADER if cfht else AD.DECAM_HEADER
+    hpath = a.header if a.header != "/work/config/ades_header.yaml" else \
+        f"/work/config/ades_header_{'cfht' if cfht else 'decam'}.yaml"
     try:
-        header = AD.load_header(hpath, default=AD.DECAM_HEADER)
+        header = AD.load_header(hpath, default=default)
         draft = False
     except SystemExit as e:
         log(str(e))
-        header = yaml.safe_load(Path(hpath).read_text()) if Path(hpath).exists() else AD.DECAM_HEADER
+        header = yaml.safe_load(Path(hpath).read_text()) if Path(hpath).exists() else default
         draft = True
-    header = _decam_auto_header(header, ex, paths, log)
-    g = max(1, int(np.ceil(len(ex) / info["settings"].get("max_epochs_decam", 40))))
-    images = (f"DECam {int(ex[0]['exptime'])}s difference images" if g == 1 else
-              f"DECam epochs of {g}x{int(ex[0]['exptime'])}s difference images")
+    header = _cfht_auto_header(header, ex, info, log) if cfht else _decam_auto_header(header, ex, paths, log)
+    draft |= any(isinstance(v, str) and AD.PLACEHOLDER in v for _, v in AD._walk(header))   # e.g. no observer names
+    cam = "MegaCam" if cfht else "DECam"
+    g = max(1, int(np.ceil(len(ex) / mx)))
+    images = (f"{cam} {int(ex[0]['exptime'])}s difference images" if g == 1 else
+              f"{cam} epochs of {g}x{int(ex[0]['exptime'])}s difference images")
     outdir = run / "ades"
     groups = AD.segments(st.times, a.segments)
+    gaps = np.diff(np.sort(np.asarray(st.times))) * 24
+    refine = REFINE_PX_CFHT if cfht and len(gaps) and gaps.max() > 1.0 else 0     # only nights of separate visits
+    if refine:
+        log(f"night made of separate visits ({gaps.max():.1f} h gap): each segment looks for the object within "
+            f"{refine} px of the search line")
     for cid in a.ids:
         tr = Table.read(run / "cands" / f"{cid:04d}_astrometry.csv")
         track = np.column_stack([tr["x"], tr["y"]])
-        meas = AD.measure_nights(st, track, min_snr=a.min_snr, groups=groups)
+        meas = AD.measure_nights(st, track, min_snr=a.min_snr, groups=groups, refine_px=refine)
         if not meas:
             log(f"candidate {cid}: no segment reached SNR {a.min_snr}")
             continue
@@ -605,7 +638,7 @@ def cmd_ades(a):
     from . import stack as ST
     run = Path(a.run if a.run.startswith("/") else RUNS / a.run)
     log = _log_to(run / "ades" / "log.txt")
-    if json.loads((run / "run.json").read_text()).get("survey") == "decam":
+    if json.loads((run / "run.json").read_text()).get("survey") in ("decam", "cfht"):
         return _ades_decam(a, run, log)
     meta_f = run / "images.ecsv"
     if meta_f.exists():

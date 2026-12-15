@@ -88,13 +88,84 @@ def segments(times, n_seg):
     return np.clip(np.searchsorted(edges, t, side="right") - 1, 0, n_seg - 1)
 
 
-def measure_nights(stack, track, min_snr=5.0, groups=None):
+def _snr_map(stack, track, idx, B):
+    """PSF-matched S/N map of the moving-frame stack of epochs idx, (2B+1)^2 around the track; NaN where an epoch
+    lacks data."""
+    from scipy.ndimage import gaussian_filter
+    H, W = stack.shape
+    num = np.zeros((2 * B + 1, 2 * B + 1))
+    den = np.zeros_like(num)
+    cnt = np.zeros_like(num)
+    n = 0
+    for t in idx:
+        jx, jy = int(round(track[t, 0])), int(round(track[t, 1]))
+        if not (B <= jx < W - B and B <= jy < H - B):
+            continue
+        cut = stack.sci[t, jy - B:jy + B + 1, jx - B:jx + B + 1].astype(np.float64)
+        var = stack.var[t, jy - B:jy + B + 1, jx - B:jx + B + 1].astype(np.float64)
+        good = np.isfinite(cut) & np.isfinite(var) & (var > 0)
+        w = np.where(good, 1 / np.where(good, var, 1), 0.0)
+        num += np.where(good, cut, 0.0) * w
+        den += w
+        cnt += good
+        n += 1
+    if not n:
+        return None
+    sig = float(np.median(stack.sigma_psf[idx]))
+    k = gaussian_filter(num, sig) * 4 * np.pi * sig ** 2
+    v = gaussian_filter(den, sig / np.sqrt(2)) * 4 * np.pi * sig ** 2 / 2
+    with np.errstate(invalid="ignore", divide="ignore"):
+        snr = np.where(den > 0, k / np.sqrt(v), np.nan)
+    full = gaussian_filter((cnt >= n).astype(float), sig) > 0.999      # bright-star residuals sit next to masks
+    snr[~full] = np.nan
+    snr[:3, :], snr[-3:, :], snr[:, :3], snr[:, -3:] = np.nan, np.nan, np.nan, np.nan
+    return snr
+
+
+def _refine_offset(stack, track, idx, half, min_snr):
+    """Look for the object within `half` px of the track in the epochs idx (same motion, shifted). For nights made
+    of separate visits hours apart (CFHT queue data) the search's straight line can be ~100 px off in the visit
+    that contributed less signal (2010 KQ72, 2018-12-09). Score = the lower S/N of the two halves of the epochs:
+    a moving object is at the same moving-frame spot in both, a static residual (smeared into a streak) is not.
+    Returns (dx, dy, score) or None."""
+    B = half + 3
+    if len(idx) < 4:
+        return None
+    m1 = _snr_map(stack, track, idx[: len(idx) // 2], B)
+    m2 = _snr_map(stack, track, idx[len(idx) // 2:], B)
+    if m1 is None or m2 is None:
+        return None
+    score = np.fmin(m1, m2)
+    score[np.isnan(m1) | np.isnan(m2)] = np.nan
+    if not np.isfinite(score).any():
+        return None
+    py, px = np.unravel_index(np.nanargmax(score), score.shape)
+    best = float(score[py, px])
+    here = float(np.nanmax(score[B - 2:B + 3, B - 2:B + 3])) if np.isfinite(score[B - 2:B + 3, B - 2:B + 3]).any() \
+        else -np.inf
+    # move only to a clearly better spot: noise peaks in a 300x300 px box easily reach S/N ~4
+    if best < max(min_snr, here + 3.0):
+        return None
+    return px - B, py - B, best
+
+
+def measure_nights(stack, track, min_snr=5.0, groups=None, refine_px=0):
     """track: (T,2) geocentric grid pixel positions of the candidate (from the run).
-    Returns a list of per-night (or per-group, e.g. segments of one night) measurements."""
+    Returns a list of per-night (or per-group, e.g. segments of one night) measurements.
+    refine_px > 0: per group, first look for the object within that many pixels of the track (same motion,
+    shifted): used for CFHT nights of separate visits. Each measurement then records the shift (shift_px)."""
     nights = night_of(stack.times) if groups is None else np.asarray(groups)
+    track = np.asarray(track, dtype=float)
     out = []
     for n in np.unique(nights):
         idx = np.where(nights == n)[0]
+        shift = (0, 0)
+        if refine_px:
+            r = _refine_offset(stack, track, idx, int(refine_px), min_snr)
+            if r is not None:
+                shift = r[:2]
+                track = track.copy()
+                track[idx] += np.array(shift, dtype=float)
         tref = float(np.mean(stack.times[idx]))
         # local linear motion within the night (exact for 1 epoch)
         if len(idx) > 1:
@@ -148,7 +219,8 @@ def measure_nights(stack, track, min_snr=5.0, groups=None):
                         rms_ra=float(ex_as), rms_dec=float(ey_as), corr=float(f["cxy"]),
                         mag=float(ZP_COMMON - 2.5 * np.log10(f["flux"])), rms_mag=float(1.0857 / snr),
                         snr=float(snr), seeing=float(f["fwhm"] * stack.pixscale), exp=stack.exptime * len(used),
-                        x=float(gx), y=float(gy), pred_x=float(pref[0]), pred_y=float(pref[1])))
+                        x=float(gx), y=float(gy), pred_x=float(pref[0]), pred_y=float(pref[1]),
+                        shift_px=float(np.hypot(*shift))))
     return out
 
 
@@ -173,6 +245,29 @@ DECAM_HEADER = {
         "astCat": "Gaia2",                 # VERIFY: catalogue of the CP astrometric solution (Gaia DR2 or DR3)
         "band": "R",                       # VERIFY: MPC band code for DECam VR (wide band) / r
         "photCat": "PS1_DR1",              # MPC code (plain "PS1" is rejected)
+        "notes": "",
+    },
+}
+
+CFHT_HEADER = {          # CFHT MegaCam (archival, CADC). Drafts only: every VERIFY item is checked by hand first
+    "version": "2022",
+    "observatory": {"mpcCode": "568", "name": "Mauna Kea"},
+    "submitter": {"name": PLACEHOLDER, "institution": ""},
+    "observers": ["auto"],                 # VERIFY: queue-observed archival data, no observer names in the images
+    "measurers": [PLACEHOLDER],
+    "telescope": {"name": "CFHT 3.6-m", "design": "Reflector", "aperture": "3.6", "detector": "CCD",
+                  "pixelScale": "0.187"},
+    "software": {"astrometry": "Elixir WCS, frames registered on stars; PSF fit on shift-and-stack segments "
+                               "(asteroid-hunt)",
+                 "objectDetection": "KBMOD-style shift-and-stack (asteroid-hunt)"},
+    "fundingSource": "",
+    "comment": ["Measured on public CFHT MegaCam images (CADC), differenced against the night's median. Based on "
+                "observations obtained with MegaPrime/MegaCam at CFHT."],  # VERIFY: full CFHT/CADC acknowledgement
+    "obs": {
+        "mode": "CCD",
+        "astCat": "Gaia2",                 # VERIFY: reference catalogue of the Elixir solution
+        "band": "auto",
+        "photCat": "PS1_DR1",              # VERIFY: CFHT magnitudes are on PHOT_C (photometric nights only)
         "notes": "",
     },
 }

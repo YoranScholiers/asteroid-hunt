@@ -427,7 +427,73 @@ def load_sequence(exposures, paths, ccd, log=print, max_epochs=40, n_jobs=8, sta
     ok = [x for k, x in enumerate(ok) if k not in set(dropped)]
     if len(ok) < 5:
         raise RuntimeError(f"only {len(ok)} usable exposures")
+    info = dict(exposures_listed=len(exposures), exposures_dropped=len(dropped))
+    try:
+        fix = gaia_wcs(res, WCS(ref_hdr), log=log)
+        if fix is not None:
+            ref_hdr = fix[0].to_header(relax=True)
+            info["astrometry"] = fix[1]
+    except Exception as e:          # catalogue down: keep Elixir's WCS (0.5-1"), say so
+        log(f"CFHT: Gaia astrometric fit failed ({e!r}); keeping the Elixir WCS (good to ~0.5-1\")")
     return D.stack_from_res([e["name"] for e, _ in ok], res, ref_hdr, shape, log, max_epochs=max_epochs,
                             static_frac=static_frac, label="CFHT", unit=f"ccd{ccd:02d}", pixscale=PIXSCALE,
                             location=_location(), mpc_code=MPC_CODE, instrument="MegaCam", t0=t0,
-                            info=dict(exposures_listed=len(exposures), exposures_dropped=len(dropped)))
+                            info=info)
+
+
+def gaia_wcs(res, wcs, log=print, match_arcsec=2.0, min_stars=15):
+    """Elixir's WCS is good to only 0.5-1": refit the reference grid's WCS on Gaia DR3 stars (moved to the
+    night's epoch with their proper motions) found in the night's median image. TAN + SIP order 2 with >= 60
+    matches, else plain TAN. Returns (new WCS, summary dict) or None."""
+    import numpy as np
+    from astropy.coordinates import SkyCoord
+    from astropy.time import Time
+    from astropy.wcs.utils import fit_wcs_from_points
+    import astropy.units as u
+    from . import decam as D
+    from . import photcal as P
+    tmpl = D._nanmedian_rows(np.stack([r[0] for r in res]))
+    fwhm = float(np.nanmedian([r[2] for r in res]))
+    xy = D._stars(tmpl, 10.0, fwhm, min_flux_pct=0, max_flux_pct=98)
+    if len(xy) < min_stars:
+        log(f"CFHT: only {len(xy)} stars for the Gaia fit; keeping the Elixir WCS")
+        return None
+    H, W = tmpl.shape
+    c = wcs.pixel_to_world(W / 2, H / 2)
+    corners = wcs.pixel_to_world([0, W, 0, W], [0, 0, H, H])
+    rad = float(max(c.separation(k).deg for k in corners))
+    cat = P.gaia(round(c.ra.deg, 3), round(c.dec.deg, 3), rad, log=log)
+    mjd = float(np.median([r[1] for r in res]))
+    dt = (Time(mjd, format="mjd").jyear - 2016.0)
+    col = lambda n: np.asarray(cat[n].filled(np.nan) if hasattr(cat[n], "filled") else cat[n], float)
+    dec0 = col("DE_ICRS")
+    pmra, pmde = np.nan_to_num(col("pmRA")), np.nan_to_num(col("pmDE"))
+    g = SkyCoord(col("RA_ICRS") + pmra * dt / 3.6e6 / np.cos(np.radians(dec0)), dec0 + pmde * dt / 3.6e6, unit="deg", frame="icrs")
+    s = wcs.pixel_to_world(xy[:, 0], xy[:, 1]).icrs        # Elixir headers say FK5 (RADECSYS); match in ICRS
+    s = SkyCoord(s.ra, s.dec, frame="icrs")                 # drop obstime etc. (else 'non-matching frames')
+    k, d, _ = s.match_to_catalog_sky(g)
+    m = d.arcsec < match_arcsec
+    if m.sum() < min_stars:
+        log(f"CFHT: only {int(m.sum())} Gaia matches; keeping the Elixir WCS")
+        return None
+    # take out the bulk shift first, then match tightly
+    off = s[m].spherical_offsets_to(g[k[m]])
+    dra, dde = np.median(off[0].arcsec), np.median(off[1].arcsec)
+    s2 = s.spherical_offsets_by(dra * u.arcsec, dde * u.arcsec)
+    k, d, _ = s2.match_to_catalog_sky(g)
+    m = d.arcsec < 0.5
+    sel_xy, sel_g = xy[m], g[k[m]]
+    for _ in range(3):                  # fit, clip 3 sigma, refit
+        w = fit_wcs_from_points((sel_xy[:, 0], sel_xy[:, 1]), sel_g, projection="TAN",
+                                sip_degree=2 if len(sel_xy) >= 60 else None)
+        r = w.pixel_to_world(sel_xy[:, 0], sel_xy[:, 1]).separation(sel_g).arcsec
+        keep = r < max(3 * 1.4826 * np.median(r), 0.05)
+        if keep.all():
+            break
+        sel_xy, sel_g = sel_xy[keep], sel_g[keep]
+    before = s[m].separation(g[k[m]]).arcsec       # Elixir WCS vs Gaia (after nothing)
+    summ = dict(catalog="Gaia DR3 (VizieR I/355)", stars=int(len(sel_xy)), rms_arcsec=round(float(np.sqrt(np.mean(r ** 2))), 3),
+                elixir_offset_arcsec=[round(float(dra), 3), round(float(dde), 3)], sip=len(sel_xy) >= 60)
+    log(f"CFHT: WCS refit on {len(sel_xy)} Gaia DR3 stars: rms {summ['rms_arcsec']:.2f}\" (Elixir was off by "
+        f"{dra:+.2f}\" RA, {dde:+.2f}\" Dec; median match {np.median(before):.2f}\")")
+    return w, summ

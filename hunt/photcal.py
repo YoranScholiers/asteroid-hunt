@@ -61,6 +61,33 @@ def ps1(ra, dec, radius_deg=0.2, log=print):
     return t
 
 
+def gaia(ra, dec, radius_deg=0.2, log=print):
+    """Gaia DR3 stars (G < 20) within radius of (ra, dec) from VizieR I/355/gaiadr3, cached like ps1().
+    Positions at epoch J2016.0 with proper motions (move them to the image epoch before matching)."""
+    from astropy.table import Table
+    CAT_DIR.mkdir(parents=True, exist_ok=True)
+    for meta in CAT_DIR.glob("gaia3_*.json"):
+        m = json.loads(meta.read_text())
+        if _sep_deg(ra, dec, m["ra"], m["dec"]) + radius_deg <= m["radius"] + 0.01:
+            return Table.read(meta.with_suffix(".ecsv"))
+    name = f"gaia3_{ra:08.4f}_{dec:+08.4f}"
+    with named("cds", f"Gaia cone {ra:.3f} {dec:+.3f}", log=log):
+        from astropy.coordinates import SkyCoord
+        import astropy.units as u
+        from astroquery.vizier import Vizier
+        r = radius_deg * 1.15
+        v = Vizier(catalog="I/355/gaiadr3", columns=["RA_ICRS", "DE_ICRS", "pmRA", "pmDE", "Gmag"],
+                   column_filters={"Gmag": "<20"}, row_limit=-1, vizier_server=SERVER)
+        res = v.query_region(SkyCoord(ra, dec, unit="deg"), radius=r * u.deg)
+        if not len(res):
+            raise RuntimeError("Gaia query returned no table")
+        t = res[0]
+    t.write(CAT_DIR / f"{name}.ecsv", overwrite=True)
+    (CAT_DIR / f"{name}.json").write_text(json.dumps(dict(ra=ra, dec=dec, radius=r, n=len(t), server=SERVER)))
+    log(f"   Gaia DR3 catalogue: {len(t)} stars within {r:.2f} deg (cached)")
+    return t
+
+
 def _cols():
     out = ["RAJ2000", "DEJ2000", "Qual"]
     for b in "grizy":

@@ -1,0 +1,32 @@
+# ADES header for MPC submissions. Fill every FILL_ME; check every VERIFY item.
+version: '2022'
+observatory:
+  mpcCode: "568"
+  name: Mauna Kea
+submitter:
+  name: Y. Scholiers
+  institution: ''
+observers:
+- auto   # CFHT queue data has no observer names: becomes FILL_ME (draft) until filled by hand
+measurers:
+- Y. Scholiers
+telescope:
+  name: CFHT 3.6-m
+  design: Reflector
+  aperture: '3.6'
+  detector: CCD
+  pixelScale: '0.187'
+software:
+  astrometry: Elixir WCS, frames registered on stars; PSF fit on shift-and-stack segments (asteroid-hunt)
+  objectDetection: KBMOD-style shift-and-stack (asteroid-hunt)
+fundingSource: ''
+comment:
+- Measured on public CFHT MegaCam images (CADC), differenced against the night's median;
+  positions from shift-and-stack along the fitted motion. Based on observations obtained
+  with MegaPrime/MegaCam at CFHT.
+obs:
+  mode: CCD
+  astCat: Gaia2   # MPC code for Gaia DR2 (checked 2026-12-12)
+  band: auto   # = from the images' filter (g, r, i, z, Y)
+  photCat: PS1_DR1   # VERIFY for CFHT: magnitudes on PHOT_C (photometric nights only)
+  notes: ''
