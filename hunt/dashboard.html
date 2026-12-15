@@ -565,7 +565,11 @@ pages.automation = async (app) => {
     only ever see one small download. Buttons here do the same steps by hand; the safety limits stay.</p>
     <div class="row"><span id="amsg" class="small"></span></div>
     <div class="grid"><div class="card" id="ap"></div><div class="card" id="fu"></div></div>
-    <h3>Follow-up pieces</h3><div id="items"></div>`;
+    <h3>Follow-up pieces</h3>
+    <p class="small mute">A follow-up checks each unknown lead of a run on other nights. Round 1 first picks which nights
+    (within 3 days) have pictures of the same sky, then looks there one piece at a time. Leads found again get round 2:
+    more nights (within 7 days, all filters) and colour pictures. These are steps of the follow-up, not the Plans tab
+    (that tab lists archive search plans for new fields).</p><div id="items"></div>`;
   const msg = (t, err) => setHTML($("#amsg"), `<span class="${err?"err":"okc"}">${esc(t)}</span>`);
   const act = async (a, body={}) => {
     try { const r = await api(`/api/automation/${a}`, body);
@@ -573,8 +577,11 @@ pages.automation = async (app) => {
     catch (e) { msg(e.message, true); }
     load();
   };
-  const where = i => i.type === "group" ? `${esc(i.night)} ${esc(i.filter)} · CCD ${esc(i.ccd)}` :
-    i.type === "plan" ? `plan stage ${esc(i.stage)}` : `${esc(i.type)} (same CCD)`;
+  // plain words for each kind of follow-up piece (user, 2026-12-15: "plan stage A?")
+  const where = i => i.type === "group" ? `look on ${esc(i.night)} (${esc(i.filter)}, CCD ${esc(i.ccd)})` :
+    i.type === "plan" ? (i.stage === "A" ? `choose which other nights to look at (round 1: within 3 days)`
+                                         : `choose more nights for leads found again (round 2: within 7 days, all filters)`) :
+    i.type === "slow" ? `look again on the same CCD (slow leads)` : esc(i.type);
   const load = async () => {
     const A = await api("/api/automation"), P = A.autopilot, F = A.followup, now = Date.now()/1000;
     setHTML($("#ap"), `<div class="k">Autopilot</div>

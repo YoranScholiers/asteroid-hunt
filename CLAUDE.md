@@ -33,7 +33,7 @@ to operate the project and the rules that are not in the README. Private/infra n
   Job ids use UTC; the host clock shows CET (+1 h).
 - Quick CPU/network commands: `docker compose exec -T dashboard python -m hunt <cmd>`; the `kbmod` service is
   for Jupyter and is often not running.
-- `docker compose restart dashboard` is needed after editing `dashboard.py`/`dashboard.html` or `ALLOWED_CMDS`.
+- `docker compose restart dashboard` is needed after editing `dashboard.py` or `ALLOWED_CMDS` (`dashboard.html` is re-read when it changes, since 2026-12-15).
   It **kills running jobs**, so check that the queue is idle first (`/api/jobs`).
 - **Memory: 31 GB RAM, shared with the desktop.** A TNO-mode DECam stack of ~130 exposures takes ~14 GB, an asteroid
   run ~6 GB. Never load two stacks at once: scripts that call `decam.load_sequence` (validation scripts, ades) must

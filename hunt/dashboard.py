@@ -719,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not self._authed():
                 return self._send(401, LOGIN_HTML, "text/html; charset=utf-8")
-            return self._send(200, PAGE_HTML, "text/html; charset=utf-8")
+            return self._send(200, page_html(), "text/html; charset=utf-8")
         if not self._authed():
             return self._err(401, "not logged in: open /?token=<JUPYTER_TOKEN from .env>")
         try:
@@ -839,6 +839,22 @@ LOGIN_HTML = """<!doctype html><meta charset=utf-8><title>asteroid-hunt</title>
 
 PAGE_HTML = (Path(__file__).with_name("dashboard.html")).read_text() if \
     (Path(__file__).with_name("dashboard.html")).exists() else "<p>dashboard.html missing</p>"
+
+
+_PAGE = {"mtime": None, "html": None}
+
+
+def page_html():
+    """dashboard.html, re-read when the file changes (page edits need no restart, 2026-12-15)."""
+    f = Path(__file__).with_name("dashboard.html")
+    try:
+        m = f.stat().st_mtime
+        if m != _PAGE["mtime"]:
+            _PAGE.update(mtime=m, html=f.read_text())
+    except OSError:
+        if _PAGE["html"] is None:
+            return PAGE_HTML
+    return _PAGE["html"]
 
 
 def main():
