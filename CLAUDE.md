@@ -148,7 +148,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   `workserver.feed: true` makes the autopilot add new-field searches as units (decam:<night_ra_dec_cNN>:<tno|mba>)
   instead of a local decam-batch; failed units go to the plan's .failed (twice, so they're skipped).
   Windows/Docker Desktop workers: deploy/windows/ (compose override with Docker's GPU access, RTX 50 = CUDA 12.8,
-  sm_120; not tested on real hardware yet).
+  sm_120; not tested on real hardware yet). New workers sign up with a one-time code (admin `/api/enroll-code`,
+  `python -m hunt.collect --enroll-code <name>` on the home PC; `scripts/join.sh <server> <code>` on the worker
+  writes .env + worker.json): no secrets are copied between machines.
 
 - Autopilot (`hunt/autopilot.py`, 2026-12-12): host user timer `asteroid-autopilot.timer` runs
   `python -m hunt autopilot tick` hourly in the dashboard container. Config `/data/autopilot/config.json`
