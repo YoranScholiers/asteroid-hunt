@@ -25,8 +25,13 @@ class BadBundle(ValueError):
     pass
 
 
+FLAGS = {"ARCHIVED"}                   # marker files without extension (an archived run must stay archived)
+
+
 def _wanted(rel):
     p = Path(rel)
+    if rel in FLAGS:
+        return True
     return (NAME.match(rel) is not None and p.suffix in EXTS and ".." not in rel
             and (len(p.parts) == 1 or p.parts[0] in SUBDIRS))
 

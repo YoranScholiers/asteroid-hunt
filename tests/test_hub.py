@@ -27,6 +27,7 @@ def make_run(root, name="decam_2019-08-31_348.7_-6.0_c28_mba"):
     (d / "views" / "secret.png").write_bytes(b"\x89PNG")
     (d / "log.txt").write_text("log")
     (d / "image.fits").write_bytes(b"SIMPLE")
+    (d / "ARCHIVED").write_text("archived (test)")
     return d
 
 
@@ -38,7 +39,7 @@ class TestBundle(unittest.TestCase):
             run, members = bundle.check(data)
             self.assertEqual(run, d.name)
             self.assertEqual(sorted(members), sorted(["cands/0001.png", "cands/0001_astrometry.csv",
-                                                      "candidates.ecsv", "run.json"]))
+                                                      "candidates.ecsv", "run.json", "ARCHIVED"]))
             out = Path(t) / "b"
             out.mkdir()
             self.assertEqual(bundle.extract(data, out, origin={"worker": "pc2"}), d.name)
