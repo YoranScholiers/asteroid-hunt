@@ -3,6 +3,6 @@
 cmake==4.5.1
 packaging==26.4
 pybind11==3.1.0
-setuptools==84.2.1
 setuptools-scm==10.3.4
+setuptools==84.2.1
 vcs-versioning==2.6.0

@@ -2,7 +2,7 @@
 # scripts/update_check.sh (monthly) tries newer builds of the same tags and reports; see requirements-worker.lock.
 ARG CUDA_IMAGE=nvidia/cuda:12.6.3-devel-ubuntu24.04@sha256:392c0df7b577ecae17a17f6ba7f2009c217bb4422f8431c053ae9af61a8c148a
 ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
-ARG PY_IMAGE=python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
+ARG PY_IMAGE=python:3.13-alpine@sha256:45931069a444ca8586114b55e61868fea391bef37b12e01c456863a313b55e84
 # Find_Orb (Bill Gray, projectpluto.com): orbit fitting for linked objects. Built in its own stage from
 # pinned commits; `fo` (non-interactive) and `find_orb` (terminal UI) end up in /opt/findorb/bin.
 FROM ${UBUNTU_IMAGE} AS findorb
@@ -58,7 +58,7 @@ CMD ["python", "-m", "hunt.server", "--db", "/data/ledger.sqlite", "--tokens", "
 FROM ${CUDA_IMAGE} AS worker
 
 # KBMOD's tagged releases are old; development happens on main. Pin a main commit.
-ARG KBMOD_REF=7949ef1eb1df5ef23ad4b4ce2b604cf8334c217f
+ARG KBMOD_REF=5eda3ff2549c4e657487a54e1e0d3c73f99017e1
 # RTX 3080 = Ampere = sm_86. KBMOD's CMakeLists builds for "all" archs by
 # default, which is slow; we narrow it to this card.
 ARG CUDA_ARCH=86
