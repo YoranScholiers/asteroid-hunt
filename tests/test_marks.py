@@ -120,3 +120,33 @@ class TestHelpersPanel(unittest.TestCase):
             self.assertEqual(v, dict(ok=True, feed=True, units=dict(done=8), workers=[dict(name="laptop", seen=5.0)]))
             self.assertNotIn("SECRET", json.dumps(v))
             self.assertNotIn("10.9.9.9", json.dumps(v))
+
+
+class TestLeadAlert(unittest.TestCase):
+    def test_plain_words_and_a_link(self):
+        from hunt import export as X
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            run = "decam_2019-07-07_308.8_-19.2_c47_mba"
+            d = root / run
+            d.mkdir()
+            (d / "run.json").write_text(json.dumps(dict(night="2019-07-07", ccdnum=47,
+                                                        settings=dict(vmin_arcsec_h=6.0))))
+            Table(dict(id=[9], mag=[23.4], rate_arcsec_h=[31.2])).write(d / "candidates.ecsv")
+            saved = X.SALT, X._salt
+            X.SALT, X._salt = root / "salt", None
+            try:
+                with mock.patch.object(F, "RUNS", root):
+                    title, text, url = F._lead_alert(run, 9, ["2019-07-08"], dict(site_url="https://example.org/"))
+                k = X._key(run)
+            finally:
+                X.SALT, X._salt = saved
+            self.assertEqual(title, "Possible new asteroid: seen on two nights")
+            self.assertIn("Lead #9", text)
+            self.assertIn("7 Jul 2019", text)
+            self.assertIn("8 Jul 2019", text)
+            self.assertNotIn("308.8", text)
+            self.assertNotIn("decam_", text)
+            self.assertEqual(url, f"https://example.org/object.html?k={k}&id=9")
+            with mock.patch.object(F, "RUNS", root):
+                self.assertIsNone(F._lead_alert(run, 9, None, {})[2])       # no site_url: no link

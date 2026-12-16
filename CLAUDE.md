@@ -123,6 +123,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   to test later filter versions against these marks). Junk-marked leads are still linked: a link with one is called
   out ("marked junk by you: mistake?") in notifications and on Needs you. Dashboard **Review** page (`#/review`,
   `/api/review`): unlabelled unknown leads one by one, keys J junk / K keep / S skip / U undo.
+- **Phone alerts for two-night leads** (user, 2026-12-16): one ntfy push per lead (`followup._lead_alert`): plain title,
+  no run names, text with date/detector/mag/speed, and a tap link (ntfy `Click` header) to the lead's public object
+  page, built from config `site_url` (private, in config.json) + the salted run key. No `site_url` = no link.
 - `decam-night` skips CCD/mode runs that already finished (`--redo` forces). `ades-link` exits 4 when a night is too
   faint to measure: that goes to the daily summary, not a FAILED push. New links are pushed as ONE grouped message.
 

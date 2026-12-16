@@ -476,11 +476,9 @@ def _notify(run, rec, log):
     from . import autopilot as A
     cfg = A.config()
     nn = lambda ids: ", ".join(f"#{i}" for i in sorted(ids))
-    if rec["new_checked"]:
-        A.notify(cfg, "asteroid-hunt: NEW object on two nights",
-                 f"{run}: {nn(rec['new_checked'])} found again on another night and in no catalogue or report "
-                 "(JPL, SkyBoT, MPC duplicate check on both nights). Needs your visual check: night page on the "
-                 "site ('2 nights · new?').", log, A.URGENT)
+    for cid in sorted(rec["new_checked"]):     # one tappable message per lead (user, 2026-12-16)
+        title, text, url = _lead_alert(run, int(cid), rec.get("new_two_night", {}).get(str(cid)), cfg)
+        A.notify(cfg, title, text, log, A.URGENT, click=url)
     if rec["new_unchecked"]:
         A.notify(cfg, "asteroid-hunt: object on two nights, checks incomplete",
                  f"{run}: {nn(rec['new_unchecked'])} found again, but the MPC duplicate check at the other-night "
@@ -491,6 +489,32 @@ def _notify(run, rec, log):
              if rec["identified_again"] else "",
              f"no follow-up image for {nn(rec['not_followed'])}" if rec["not_followed"] else ""]
     A.digest(f"follow-up done: {run}: " + ". ".join(p for p in parts if p), "followup", log)   # routine: daily summary
+
+
+def _lead_alert(run, cid, other_nights, cfg):
+    """(title, text, link) of the phone alert for a lead seen on two nights: plain words, no run name (it holds the
+    field centre) and no position; the link opens the lead's own page on the public site (config `site_url`), which
+    shows every sighting. Judge it there; J/K on the dashboard Review page."""
+    from datetime import date
+    from .export import _key
+    day = lambda n: (lambda y, m, d: f"{d} {date(y, m, d).strftime('%b')} {y}")(*map(int, str(n)[:10].split("-")))
+    info = json.loads((RUNS / run / "run.json").read_text())
+    try:
+        c = Table.read(RUNS / run / "candidates.ecsv")
+        r = c[c["id"] == cid][0]
+        mag, rate = float(r["mag"]) + float((info.get("photcal") or {}).get("dm") or 0), float(r["rate_arcsec_h"])
+    except Exception:
+        mag = rate = None
+    what = "asteroid" if float(info.get("settings", {}).get("vmin_arcsec_h") or 0) >= 6 else "slow-moving object"
+    others = " and ".join(day(n) for n in sorted(other_nights or [])) or "another night"
+    text = (f"Lead #{cid} ({what} search, {day(info['night'])}, detector {info.get('ccdnum')}) was seen again on "
+            f"{others}, and no catalogue or report has it."
+            + (f" Magnitude {mag:.1f}, moving {rate:.0f}\u2033 per hour." if mag is not None else "")
+            + " Tap to see every sighting. Looks like junk? Press J on it in the dashboard's Review page.")
+    base = str(cfg.get("site_url") or "").rstrip("/")
+    url = f"{base}/object.html?k={_key(run)}&id={cid}" if base else None
+    return "Possible new asteroid: seen on two nights" if what == "asteroid" else \
+        "Possible new distant object: seen on two nights", text, url
 
 
 def _colour_images(run, t, ids, log):

@@ -197,12 +197,15 @@ def submit(cmd, args, label):
 QUIET, NORMAL, HIGH, URGENT = 2, 3, 4, 5      # 2 = no sound/vibration; 5 = urgent (sound, stays on screen)
 
 
-def notify(cfg, title, msg, log=print, priority=NORMAL):
-    log(f"notify (p{priority}): {title}: {msg}")
+def notify(cfg, title, msg, log=print, priority=NORMAL, click=None):
+    """Push to ntfy. click = the page the phone opens when the message is tapped (ntfy 'Click' header)."""
+    log(f"notify (p{priority}): {title}: {msg}" + (f" [tap: {click}]" if click else ""))
     if not cfg.get("ntfy_url"):
         return
     try:
         h = {"Title": title, "Tags": "telescope", "Priority": str(int(priority))}
+        if click:
+            h["Click"] = click
         if cfg.get("ntfy_token"):          # a post-only ntfy account is enough
             h["Authorization"] = f"Bearer {cfg['ntfy_token']}"
         req = urllib.request.Request(cfg["ntfy_url"], data=msg.encode(), headers=h)
