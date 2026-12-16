@@ -103,3 +103,20 @@ class TestReviewPage(unittest.TestCase):
                 q = DB.eye_review()
             self.assertEqual((q["total"], [x["id"] for x in q["leads"]]), (1, [1]))   # 2 marked, 3 has no picture
             self.assertFalse({"ra_mid", "dec_mid"} & set(q["leads"][0]))
+
+
+class TestHelpersPanel(unittest.TestCase):
+    def test_helpers_summary_has_no_secrets(self):
+        from hunt import collect, dashboard as DB
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / "autopilot").mkdir()
+            (root / "autopilot" / "config.json").write_text(json.dumps(dict(workserver=dict(
+                url="http://10.9.9.9:8891", admin_token="SECRET", feed=True))))
+            fake = lambda w, path, body, **k: dict(units=dict(done=8), workers=[dict(name="laptop", seen=5.0)])
+            with mock.patch.object(DB, "DATA", root), mock.patch.object(collect, "_post", fake):
+                DB._helpers.update(t=0.0, v=None)
+                v = DB.helpers_cached()
+            self.assertEqual(v, dict(ok=True, feed=True, units=dict(done=8), workers=[dict(name="laptop", seen=5.0)]))
+            self.assertNotIn("SECRET", json.dumps(v))
+            self.assertNotIn("10.9.9.9", json.dumps(v))

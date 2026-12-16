@@ -194,6 +194,11 @@ pages.overview = async (app) => {
       <div class="card"><div class="k">Data drive</div><div class="v">${gb(d?.free)} free</div>
         <div class="bar"><div style="width:${usedPct}%"></div></div>
         <div class="small mute" style="margin-top:6px">${Object.entries(d?.dirs||{}).map(([k,v])=>`${esc(k)} ${gb(v)}`).join(" · ")}</div></div>
+      ${o.helpers ? `<div class="card"><div class="k">Helper computers (work server)</div>${o.helpers.ok ?
+        `<div class="small">${o.helpers.workers.map(w => `<div><b>${esc(w.name)}</b> <span class="${w.seen && o.now - w.seen < 900 ? "okc" : "warnc"}">checked in ${w.seen ? ago(w.seen) : "never"}</span></div>`).join("")}</div>
+        <div class="small mute" style="margin-top:6px">Shared list: ${["queued","claimed","done","failed"].map(k => `${o.helpers.units[k] || 0} ${k}`).join(" · ")}.
+        ${(o.helpers.units.queued || 0) + (o.helpers.units.claimed || 0) ? "" : "Nothing to do right now: new nights are added when the next day's budget opens."}</div>`
+        : `<div class="warnc small">work server not reachable (${esc(o.helpers.error)})</div>`}</div>` : ""}
       <div class="card"><div class="k">Sky searched</div><div class="v">${fmt(o.coverage.deg2)} deg²</div>
         <div class="small mute">${o.coverage.quadrants} quadrants · ${o.coverage.units} search units · ${o.coverage.calibration} calibration runs</div>
         <div style="margin-top:6px"><a href="#/sky">sky map →</a></div></div>

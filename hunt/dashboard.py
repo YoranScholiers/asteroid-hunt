@@ -306,6 +306,28 @@ def save_note(name, cid, label, text):
     return n
 
 
+_helpers = dict(t=0.0, v=None)
+
+
+def helpers_cached(max_age=60):
+    """Work server (NAS) state for the Overview: each helper machine's last check-in and the shared list of search
+    units by status. Names and times only (no addresses, no tokens); None when no work server is configured."""
+    if time.time() - _helpers["t"] < max_age:
+        return _helpers["v"]
+    v = None
+    try:
+        cfg = json.loads((DATA / "autopilot" / "config.json").read_text()).get("workserver") or {}
+        if cfg.get("url") and cfg.get("admin_token"):
+            from .collect import _post
+            s = _post(cfg, "summary", {}, timeout=5)
+            v = dict(ok=True, feed=bool(cfg.get("feed")), units=s.get("units") or {},
+                     workers=[dict(name=str(w["name"]), seen=w.get("seen")) for w in s.get("workers") or []])
+    except Exception as e:
+        v = dict(ok=False, error=type(e).__name__)
+    _helpers.update(t=time.time(), v=v)
+    return v
+
+
 def eye_review(limit=200):
     """Leads still to look at by eye (user, 2026-12-16; dashboard Review page): unknown leads (PASS/UNCHECKED, no known
     match) of non-archived runs that have a picture and no label yet; newest night first, strongest first. Positions
@@ -805,7 +827,7 @@ class Handler(BaseHTTPRequestHandler):
                 latest_runs=[r for r in runs if not r["archived"]][:8],
                 jobs_running=[with_about(j) for j in jobs if j["status"] == "running"],
                 jobs_queued=[with_about(j) for j in jobs if j["status"] == "queued"],
-                review=review_queue()[:50], needs=needs_you(), now=time.time()))
+                review=review_queue()[:50], needs=needs_you(), helpers=helpers_cached(), now=time.time()))
         if path == "/api/runs":
             return self._send(200, list_runs())
         if path.startswith("/api/run/"):
