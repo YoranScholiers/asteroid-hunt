@@ -596,6 +596,80 @@ def _same_as(night, ccd, ra, dec, mjd, rate=None):
 OBJ_BACK = {}      # (run, id) found on another night -> [(run, id, night)] of the leads that led there
 
 
+SHOWN = ("new", "two", "known")      # lead groups on the site (user, 2026-12-16): seen on two nights, or identified
+
+
+def _junk_keys(real):
+    """Site keys '<run key>-<id>' of the leads the user marked junk on the dashboard (hunt/marks.py)."""
+    from .marks import junk_ids
+    return {f"{_key(i['_dir'].name)}-{cid}" for i in real for cid in junk_ids(i["_dir"].name, i["_dir"].parent)}
+
+
+def _finds_keys(alias):
+    """Site keys of the leads named in finds.json (hand-written finds): always shown."""
+    try:
+        finds = json.loads(FINDS.read_text()) if FINDS.exists() else []
+    except ValueError:
+        return set()
+    out = set()
+    for f in finds:
+        if f.get("image") and f.get("status") != "dropped":
+            srun, scid = _shown(str(f["image"]["run"]), int(f["image"]["id"]), alias)
+            if srun:
+                out.add(f"{_key(srun)}-{scid}")
+    return out
+
+
+def _hide_noise(leads, objs, night_data, junk, keep):
+    """The site shows only leads seen on two or more nights or identified (SHOWN), plus hand-written finds (keep);
+    leads marked junk by the user are left out whatever their group. Hidden leads lose their object page, their
+    pictures (see _used_images) and their place on the night pages; nothing is deleted from the runs. Returns
+    (shown leads, counts of the hidden ones by reason) and edits objs / night_data in place."""
+    hide = {}
+    for l in leads:
+        key = f"{l['k']}-{l['id']}"
+        if key in junk:
+            hide[key] = "junk"
+        elif l["grp"] not in SHOWN and key not in keep:
+            hide[key] = l["grp"]
+    for key in hide:
+        objs.pop(key, None)
+    for o in objs.values():                      # links from a shown page to a hidden one: dropped
+        for r in o.get("rows", []):
+            if r.get("href", "") and r["href"].startswith("object.html?") and _href_key(r["href"]) in hide:
+                r["href"] = None
+        if o.get("same") and _href_key(o["same"]["href"]) in hide:
+            o.pop("same")
+        if o.get("also"):
+            o["also"] = [x for x in o["also"] if _href_key(x["href"]) not in hide]
+    for nd in night_data.values():
+        for b in nd["searches"]:
+            n0 = len(b["leads"])
+            b["leads"] = [l for l in b["leads"] if f"{l['k']}-{l['id']}" not in hide]
+            b["pairs"] = [p for p in b["pairs"] if f"{b['k']}-{p['id']}" not in hide]
+            b["hidden"] = n0 - len(b["leads"])
+    counts = {}
+    for why in hide.values():
+        counts[why] = counts.get(why, 0) + 1
+    return [l for l in leads if f"{l['k']}-{l['id']}" not in hide], counts
+
+
+def _href_key(href):
+    """'object.html?k=abc&id=12' -> 'abc-12'."""
+    from urllib.parse import parse_qs, urlparse
+    q = parse_qs(urlparse(str(href)).query)
+    return f"{q.get('k', [''])[0]}-{q.get('id', [''])[0]}"
+
+
+def _used_images(files, imgs):
+    """Only the pictures that a published file names (pictures of hidden leads stay out)."""
+    import re as _re
+    named = set()
+    for t in files.values():
+        named.update(_re.findall(r"[A-Za-z0-9_.+-]+\.png", t))
+    return {x for x in imgs if x in named}
+
+
 def _object_data(i, r, cid, fol, out, mag, imgs, lead):
     """Data for object.html: every sighting of one lead (no positions): discovery, other-night looks, the same
     object found by the other night's own search, colour pictures, and leads from other nights that led here."""
@@ -1217,7 +1291,7 @@ def export(out="/data/site", log=print):
                     lst = OBJ_BACK.setdefault(fu["other"], [])
                     if (i["_dir"].name, cid, str(i.get("night"))) not in lst:     # once per lead, not per filter
                         lst.append((i["_dir"].name, cid, str(i.get("night"))))
-    nights, all_leads, objs, stubs = [], [], {}, {}
+    nights, all_leads, objs, stubs, night_data = [], [], {}, {}, {}
     for n in sorted(by, reverse=True):
         rs = sorted(by[n], key=lambda i: (str(i.get("ccdnum") or i.get("field")), _kind(i)))
         where = ", ".join(dict.fromkeys(_where(i) for i in rs))
@@ -1231,7 +1305,7 @@ def export(out="/data/site", log=print):
             for cid, fl in _followups(i["_dir"]).items():      # old address of a lead page -> new one
                 if fl or OBJ_BACK.get((i["_dir"].name, cid)):
                     stubs[f"objects/{_obj_name(i['_dir'].name, cid)}"] = (_key(i["_dir"].name), cid)
-        files[f"data/nights/{n}.json"] = _json(dict(d=n, date=_date(n), where=where, inst=inst, searches=blocks))
+        night_data[n] = dict(d=n, date=_date(n), where=where, inst=inst, searches=blocks)
         files[f"nights/{n}.html"] = _redirect(f"../night.html?d={n}")
         notes = sorted({NOTES[f["code"]][0] for i in rs for f in i.get("flags") or []
                         if f["level"] == "warn" and f["code"] in NOTES})
@@ -1240,6 +1314,9 @@ def export(out="/data/site", log=print):
                            known=len({k for i in rs for k in (i.get("known_recovered") or [])}),
                            leads=sum(i.get("n_pass") or 0 for i in rs), notes=notes))
     _merge_same(all_leads, objs)
+    all_leads, hidden = _hide_noise(all_leads, objs, night_data, _junk_keys(real), _finds_keys(alias))
+    for n, nd in night_data.items():
+        files[f"data/nights/{n}.json"] = _json(nd)
     for key, o in objs.items():
         _date_order(o)
         files[f"data/objects/{key}.json"] = _json(o)
@@ -1254,7 +1331,7 @@ def export(out="/data/site", log=print):
     site = dict(updated=time.strftime("%-d %B %Y", time.gmtime()), intro=_intro(counts), finds=finds_rows, also=also,
                 totals=dict(nights=len(by), fields=len(fields), known=len(known),
                             depth=_num(max((float(i.get("maglim_median") or 0) for i in real), default=0), 1)),
-                nights=nights, links=_links_data(finds))
+                nights=nights, links=_links_data(finds), hidden=hidden)
     files["data/site.json"] = _json(site)
     files["data/leads.json"] = _json(all_leads)
     files["style.css"] = CSS
@@ -1267,6 +1344,7 @@ def export(out="/data/site", log=print):
                                  .replace("{credits}", _credits(real + calib)), on="method")
     files["testing.html"] = _page("Testing", _testing(calib, real), on="testing")
 
+    imgs = _used_images(files, imgs)        # pictures of hidden leads are not published
     # older reruns of a shown search: only their names are checked (their positions are never read here, and a
     # lead there can be a known object, printed in full, in the newer run)
     runs = real + [dict(_dir=RUNS / r, _cands=None) for r in alias]

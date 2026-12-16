@@ -191,6 +191,18 @@ def _do(item, log):
                             ids=[int(i) for i in ids_], kinds=list(kinds)))
         log(f"   planned {len(out)} item(s)")
         return out
+    if item["type"] in ("slow", "group"):         # leads marked junk after the item was planned: left out
+        from .marks import junk_ids
+        junk = junk_ids(run, F.RUNS)
+        if junk and junk & set(int(i) for i in item["ids"]):
+            kinds = item.get("kinds") or ["lead"] * len(item["ids"])
+            keep = [(int(i), k) for i, k in zip(item["ids"], kinds) if not (k == "lead" and int(i) in junk)]
+            if not any(k == "lead" for _, k in keep):
+                log(f"   every lead of this piece was marked junk by hand: skipped (nothing deleted)")
+                return []
+            gone = sorted(junk & {int(i) for i in item["ids"]})
+            item = dict(item, ids=[i for i, _ in keep], kinds=[k for _, k in keep] if item.get("kinds") else None)
+            log(f"   leaving out lead(s) marked junk by hand: {gone}")
     if item["type"] == "slow":
         from . import recover as R
         from .gpulock import gpu_lock

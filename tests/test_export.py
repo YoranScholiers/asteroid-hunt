@@ -52,7 +52,8 @@ class TestExport(unittest.TestCase):
         files = self.texts()
         self.assertIn("data/site.json", files)
         leads = json.loads(files["data/leads.json"])
-        self.assertEqual(sorted(l["id"] for l in leads), [1, 3])
+        # lead 3 (one night, not a find) is not shown since 2026-12-16; lead 1 is named in finds.json: shown
+        self.assertEqual(sorted(l["id"] for l in leads), [1])
         for l in leads:
             self.assertFalse({"ra", "dec", "ra_mid", "dec_mid", "mjd", "mjd_mid"} & set(l))
         for path, text in files.items():
@@ -74,6 +75,11 @@ class TestExport(unittest.TestCase):
         self.assertEqual(site["finds"], [])                  # one night only: not a find, just "also waiting"
         self.assertIn(f"object.html?k={k}&id=1", site["also"][0]["href"])
         self.assertEqual(leads[0]["ev"], "one night")
+        self.assertEqual(site["hidden"], dict(single=1))
+        self.assertEqual(night["searches"][0]["hidden"], 1)
+        k3 = f"{k}-3"
+        self.assertNotIn(f"data/objects/{k3}.json", files)
+        self.assertFalse((self.out / "img" / f"{k}_0003_s.png").exists())
 
     def test_second_export_changes_nothing(self):
         logs = []

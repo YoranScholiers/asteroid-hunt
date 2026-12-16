@@ -73,9 +73,14 @@ async function index() {
     `second night can confirm one. Notes are explained on the <a href='method.html'>Method</a> page. Click a column ` +
     `heading to sort.</p>`;
   const nights = [...new Set(leads.map(l => l.night))].sort().reverse();
-  h += `<h2 id=leads-h>Leads</h2><p class="small mute">Every unconfirmed detection, positions withheld. Each image is all ` +
-    `exposures added up along the detected motion; click one for details and every sighting. Red: seen on two ` +
-    `nights and in no catalogue.</p><div class=filters>` +
+  const hid = s.hidden || {}, nh = Object.values(hid).reduce((a, b) => a + b, 0);
+  const hidWords = [[hid.single, "seen on one night only"], [hid.weak, "weak"], [hid.artefact, "flagged as image artefacts"],
+    [hid.junk, "checked by eye and judged noise"]].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(", ");
+  h += `<h2 id=leads-h>Leads</h2><p class="small mute">Detections seen on two or more nights, or identified, positions ` +
+    `withheld. Each image is all exposures added up along the detected motion; click one for details and every ` +
+    `sighting. Red: seen on two nights and in no catalogue.</p>` +
+    (nh ? `<p class="small mute">Not shown: ${nh} more detections (${E(hidWords)}). Most of these are noise. They ` +
+      `stay in our records and come back here if they are seen on another night.</p>` : "") + `<div class=filters>` +
     `<input id=q type=search placeholder="Search: #118, 2 nights, detector 28 …" aria-label="Search leads">` +
     `<select id=fn aria-label="Night"><option value="">All nights</option>${nights.map(n => `<option value="${E(n)}">${E(leads.find(l => l.night === n).day + " " + n.slice(0, 4))}</option>`).join("")}</select>` +
     `<select id=fg aria-label="Status"><option value="">Any status</option>${GROUPS.map(([k, v]) => {
@@ -179,6 +184,8 @@ async function night() {
       `Each image is all exposures added up along the detected motion; click one for details (and every sighting, if it ` +
       `was looked for on other nights). Red: seen on two nights and in no catalogue.</p>` +
       `<div class=thumbs>${s.leads.map(l => thumb(l, false)).join("")}</div>`;
+    if (s.hidden) h += `<p class="small mute">${s.hidden} more detection${s.hidden > 1 ? "s" : ""} from this search ` +
+      `not shown: seen on one night only, weak or artefacts. Most are noise; they come back if seen on another night.</p>`;
     if (s.pairs.length) h += `<p class="small mute" style="margin-top:22px">Looked for on another night: where each ` +
       `lead should be, given its motion (it may have moved onto a neighbouring detector). Found again on a second ` +
       `night is the strongest sign that a lead is real.</p><div class=pairs>` + s.pairs.map(p =>

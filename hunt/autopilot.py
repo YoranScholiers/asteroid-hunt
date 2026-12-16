@@ -298,7 +298,17 @@ def _doubled_exposures(run):
 
 
 def _links_message(links, queued_ok):
-    """ONE message for all new multi-night links of a check (user, 2026-12-15: 12 separate pushes in one go)."""
+    """ONE message for all new multi-night links of a check (user, 2026-12-15: 12 separate pushes in one go).
+    A link with a lead the user marked junk is called out: the mark may have been a mistake (user, 2026-12-16)."""
+    from .marks import junk_members
+    junk = [k for k, *_ in links if junk_members(k.split("+"), DATA / "runs")]
+    note = ("" if not junk else
+            (" It includes a lead you marked junk: was that a mistake? Please look." if len(links) == 1 else
+             f" {len(junk)} of them include a lead you marked junk: was that a mistake? Please look."))
+    return _links_text(links, queued_ok) + note
+
+
+def _links_text(links, queued_ok):
     if len(links) == 1:
         key, nn, mag, rate = links[0]
         return (f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}."

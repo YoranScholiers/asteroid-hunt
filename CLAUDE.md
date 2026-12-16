@@ -103,6 +103,13 @@ to operate the project and the rules that are not in the README. Private/infra n
   ("image cleaning: ..."), so runs can be found and redone with another method. Checked: a default run of 2019-07-08
   c27_mba is identical to the A/B drop run. Rule (user): an A/B option becomes the default only after MANY tests with
   consistently fewer false alarms and the same or more finds, not after one win.
+- **Junk marks + quieter site** (user, 2026-12-16): the public site shows only leads seen on two or more nights or
+  identified (`export.SHOWN`), plus leads named in finds.json; the rest is one "Not shown: N ..." line (site.json
+  `hidden`), without object pages or pictures. The dashboard "junk" button (label 'artefact' in runs/<run>/notes.json,
+  `hunt/marks.py`; click again = undo) hides a lead from the site and the follow-up queue but NEVER deletes it (needed
+  to test later filter versions against these marks). Junk-marked leads are still linked: a link with one is called
+  out ("marked junk by you: mistake?") in notifications and on Needs you. Dashboard **Review** page (`#/review`,
+  `/api/review`): unlabelled unknown leads one by one, keys J junk / K keep / S skip / U undo.
 - `decam-night` skips CCD/mode runs that already finished (`--redo` forces). `ades-link` exits 4 when a night is too
   faint to measure: that goes to the daily summary, not a FAILED push. New links are pushed as ONE grouped message.
 

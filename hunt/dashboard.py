@@ -294,7 +294,7 @@ def save_note(name, cid, label, text):
     d = safe_path(f"runs/{name}")
     if not d.is_dir():
         raise FileNotFoundError(name)
-    if label not in ("", "interesting", "artefact", "known", "follow-up", "reported"):
+    if label not in ("", "interesting", "artefact", "known", "follow-up", "reported", "keep"):
         raise ValueError("bad label")
     with _notes_lock:
         n = _notes(d)
@@ -304,6 +304,40 @@ def save_note(name, cid, label, text):
             n[str(cid)] = dict(label=label, text=str(text)[:2000], time=time.time())
         (d / "notes.json").write_text(json.dumps(n, indent=1))
     return n
+
+
+def review_queue(limit=200):
+    """Leads still to look at by eye (user, 2026-12-16; dashboard Review page): unknown leads (PASS/UNCHECKED, no known
+    match) of non-archived runs that have a picture and no label yet; newest night first, strongest first. Positions
+    are not sent (the page only shows the picture and a few numbers)."""
+    from astropy.table import Table
+    todo, n = [], 0
+    for d in sorted(RUNS.iterdir(), key=lambda p: p.name):
+        f = d / "candidates.ecsv"
+        if not f.exists() or (d / "ARCHIVED").exists():
+            continue
+        try:
+            info = json.loads((d / "run.json").read_text())
+            t = Table.read(f)
+        except Exception:
+            continue
+        nts = _notes(d)
+        labelled = {k for k, v in nts.items() if isinstance(v, dict) and v.get("label")}
+        known = (lambda r: str(r["known"]).strip() not in ("", "--", "None", "0", "0.0", "nan")) \
+            if "known" in t.colnames else (lambda r: False)
+        for r in t:
+            cid = int(r["id"])
+            if str(r["status"]) not in ("PASS", "UNCHECKED") or known(r) or str(cid) in labelled:
+                continue
+            if not (d / "cands" / f"{cid:04d}.png").exists():
+                continue
+            n += 1
+            todo.append(dict(run=d.name, id=cid, night=str(info.get("night", "")), ccd=info.get("ccdnum"),
+                             mode=info.get("mode"), lh=float(r["lh"]), mag=float(r["mag"]),
+                             rate=float(r["rate_arcsec_h"]) if "rate_arcsec_h" in t.colnames else None,
+                             text=str((nts.get(str(cid)) or {}).get("text") or "")))    # kept when marking
+    todo.sort(key=lambda x: (x["night"], x["lh"]), reverse=True)
+    return clean(dict(total=n, leads=todo[:limit]))
 
 
 def archive_reason(d):
@@ -351,8 +385,10 @@ def needs_you():
         if any(str(r.get("known") or "").strip() not in ("", "--", "None") for r in g):
             continue
         keys = [f"{r['run']}#{r['id']}" for r in g]
+        from .marks import junk_members
+        jm = set(junk_members(keys, DATA / "runs"))
         item = dict(link=lid, nights=g[0]["n_nights"], members=[dict(run=r["run"], id=r["id"], night=r["night"],
-                    status=r["status"], mag=r["mag"]) for r in g])
+                    status=r["status"], mag=r["mag"], junk=f"{r['run']}#{r['id']}" in jm) for r in g])
         if any(k in sub for k in keys):
             item["note"] = next(sub[k] for k in keys if k in sub)
             done.append(item)
@@ -773,6 +809,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, list_runs())
         if path.startswith("/api/run/"):
             return self._send(200, run_detail(urllib.parse.unquote(path[len("/api/run/"):])))
+        if path == "/api/review":
+            return self._send(200, review_queue())
         if path == "/api/links":
             lf = DATA / "links" / "links.ecsv"
             return self._send(200, clean(read_table(lf)[0]) if lf.exists() else [])

@@ -80,9 +80,13 @@ def _leads(run, include_known=True, min_lh=0.0, ids=None, fast=True, auto=False)
     info = json.loads((RUNS / run / "run.json").read_text())
     c = Table.read(RUNS / run / "candidates.ecsv")
     s = lambda r, k: str(r[k]).strip() if k in c.colnames and str(r[k]) not in ("--", "None", "nan") else ""
+    from .marks import junk_ids
+    junk = junk_ids(run, RUNS)         # marked junk by the user (2026-12-16): not looked for again
     out = []
     for r in c:
         st, cid, lh = str(r["status"]), int(r["id"]), float(r["lh"])
+        if cid in junk:
+            continue
         rate = float(r["rate_arcsec_h"])
         if (rate >= MIN_RATE) != fast or lh < min_lh or (ids is not None and cid not in ids):
             continue

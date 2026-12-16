@@ -54,7 +54,7 @@ white-space:pre-wrap;word-break:break-all;max-height:520px;overflow:auto;margin:
   <h1>☄ asteroid-hunt</h1>
   <nav id="nav">
     <a href="#/overview">Overview</a><a href="#/runs">Runs</a><a href="#/jobs">Jobs</a>
-    <a href="#/automation">Automation</a><a href="#/plans">Plans</a><a href="#/links">Links</a><a href="#/reports">Reports</a><a href="#/sky">Sky</a><a href="#/help">Help</a>
+    <a href="#/automation">Automation</a><a href="#/plans">Plans</a><a href="#/links">Links</a><a href="#/review">Review</a><a href="#/reports">Reports</a><a href="#/sky">Sky</a><a href="#/help">Help</a>
   </nav>
   <label class="mute small" style="margin-left:auto" title="Pause the automatic page refresh"><input type="checkbox" id="autoref"> auto-refresh</label>
   <button id="gpubtn" class="small" style="margin-left:12px" title="Pause: the search in progress finishes, then this machine starts no new GPU work (and takes no work from the work server) until Resume. Downloads already running go on.">Pause GPU</button>
@@ -168,7 +168,8 @@ pages.overview = async (app) => {
     const usedPct = d ? Math.round(100 * d.used / d.total) : 0;
     const nd = o.needs || {links:[], submitted:[], on_hold:[]};
     const held = nd.on_hold || [];
-    const memb = l => l.members.map(m => `<a href="#/run/${encodeURIComponent(m.run)}?c=${m.id}">${esc(m.night)} #${m.id}</a> (mag ${fmt(m.mag,1)})`).join(" + ");
+    const memb = l => l.members.map(m => `<a href="#/run/${encodeURIComponent(m.run)}?c=${m.id}">${esc(m.night)} #${m.id}</a> (mag ${fmt(m.mag,1)})` +
+      (m.junk ? ` <span class="warnc" title="You marked this lead junk, but it links up with another night: maybe a mistake">marked junk by you: mistake?</span>` : "")).join(" + ");
     const needsHtml = (nd.links.length
       ? nd.links.map(l => `<div style="margin:6px 0"><b class="warnc">Unknown object seen on ${l.nights} nights</b> · ` +
           memb(l) + ` <span class="mute small">→ ask Claude to check it and draft an MPC report</span> ` +
@@ -397,8 +398,8 @@ pages.run = async (app, name, params) => {
         ["JPL catalogue", c.jpl_match ? esc(c.jpl_match) : c.jpl_possible ? `<span class="warnc">possibly ${esc(c.jpl_possible)}</span>` : (c.jpl_match===""?"no match":null)],
         ["MPC published obs.", c.mpc_dup ? `<span class="warnc">${fmt(c.mpc_dup,0)} near-duplicate(s): already reported</span>` : (c.mpc_dup===0?"none (not reported from these exposures)":null)]])}
         <p><a target="_blank" href="${runFile(`cands/${id4}_astrometry.csv`)}">per-epoch positions (CSV) ↗</a></p>
-        <div class="row" style="margin-top:10px">${["interesting","artefact","known","follow-up","reported"].map(l =>
-          `<button class="lab ${n.label===l?"primary":""}" data-l="${l}">${l}</button>`).join("")}</div>
+        <div class="row" style="margin-top:10px">${["interesting","keep","artefact","known","follow-up","reported"].map(l =>
+          `<button class="lab ${n.label===l?"primary":""}" data-l="${l}" title="${l==="artefact"?"junk: hidden from the public site and the follow-up; kept in the data; click again to undo":"click again to undo"}">${l==="artefact"?"junk":l}</button>`).join("")}</div>
         <textarea id="ntext" rows="3" style="width:100%;margin-top:8px" placeholder="note…">${esc(n.text||"")}</textarea>
         <div class="row" style="margin-top:6px"><button id="nsave">Save note</button><button id="nclear">Clear</button><span id="nmsg" class="small mute"></span></div>
         <div class="row" style="margin-top:14px"><button id="ades" class="primary">Measure astrometry + ADES draft</button></div>
@@ -410,7 +411,8 @@ pages.run = async (app, name, params) => {
     const save = async (lab, text) => {
       try { R.notes = await api(`/api/run/${encodeURIComponent(name)}/note`, {id:c.id, label:lab, text});
         $("#nmsg").textContent = "saved"; drawChips(); drawCands(); } catch(e) { $("#nmsg").textContent = e.message; } };
-    document.querySelectorAll("button.lab").forEach(b => b.onclick = () => { label = b.dataset.l; save(label, $("#ntext").value); });
+    document.querySelectorAll("button.lab").forEach(b => b.onclick = () => {     // the active label again = undo
+      label = label === b.dataset.l ? "" : b.dataset.l; save(label, $("#ntext").value); });
     $("#nsave").onclick = () => save(label, $("#ntext").value);
     $("#nclear").onclick = () => save("", "");
     $("#ades").onclick = async () => { const j = await api("/api/jobs", {cmd:"ades", args:[name, "--ids", String(c.id)], label:`ADES ${name} #${c.id}`});
@@ -700,6 +702,59 @@ pages.reports = async (app) => {
           route(); } catch (e) { alert(e.message); } });
   $("#chk").onclick = async () => { try { await api("/api/reports/check", {}); route(); } catch (e) { alert(e.message); } };
 };
+pages.review = async (app) => {
+  // Look at leads one by one (user, 2026-12-16). J = junk (hidden from the site and the follow-up, data kept),
+  // K = keep (looked at, fine), S = skip for now, U = undo the last mark.
+  const q = await api("/api/review");
+  const file = (run, f) => `/files/${["runs", run, f].map(encodeURIComponent).join("/")}`;
+  let i = 0, done = [], msg = "";
+  const draw = () => {
+    const c = q.leads[i];
+    app.innerHTML = `<div class="panel"><h2>Review leads</h2>
+      <p class="small mute">${q.total} unknown leads not looked at yet${q.total > q.leads.length ? ` (showing the first ${q.leads.length}: newest night, strongest first)` : ""}.
+      Keys: <b>J</b> junk (leaves the public site and the follow-up; nothing is deleted, and if it later links up with
+      another night you are told), <b>K</b> keep, <b>S</b> skip, <b>U</b> undo the last one. ${done.length} marked this visit.</p>
+      ${c ? `<p><b>${esc(c.night)}</b> · CCD ${esc(c.ccd)} · ${esc(c.mode || "")} · lead <a href="#/run/${encodeURIComponent(c.run)}?c=${c.id}">#${c.id}</a> ·
+        score ${fmt(c.lh,1)} · mag ${fmt(c.mag,1)} · ${fmt(c.rate,1)} ″/h · ${i + 1} of ${q.leads.length}</p>
+        <img src="${file(c.run, `cands/${String(c.id).padStart(4, "0")}.png`)}" alt="stamps" style="max-width:100%;image-rendering:pixelated">
+        <p class="small mute">Top row: mean stack, median stack and each epoch along the track. Real: a compact dot in the stacks, seen in most
+        epochs. Junk: one bright epoch, a smear or streak, a star or galaxy residual, noise everywhere.</p>
+        <div class="row"><button id="rj" class="danger">J · junk</button><button id="rk" class="primary">K · keep</button>
+        <button id="rs">S · skip</button><button id="ru" ${done.length ? "" : "disabled"}>U · undo</button><span class="small mute">${esc(msg)}</span></div>`
+      : `<p class="okc">Nothing left in this list.</p>${done.length ? `<button id="ru">U · undo the last one</button>` : ""}`}</div>`;
+    if ($("#rj")) $("#rj").onclick = () => mark("artefact");
+    if ($("#rk")) $("#rk").onclick = () => mark("keep");
+    if ($("#rs")) $("#rs").onclick = () => { i++; msg = ""; draw(); };
+    if ($("#ru")) $("#ru").onclick = undo;
+  };
+  const save = (c, label) => api(`/api/run/${encodeURIComponent(c.run)}/note`, {id: c.id, label, text: c.text || ""});
+  const mark = async (label) => {
+    const c = q.leads[i];
+    if (!c) return;
+    try { await save(c, label); done.push(i); i++; msg = label === "artefact" ? "marked junk" : "kept"; }
+    catch (e) { msg = e.message; }
+    draw();
+  };
+  const undo = async () => {
+    if (!done.length) return;
+    const k = done.pop(), c = q.leads[k];
+    try { await save(c, ""); i = k; msg = "undone"; } catch (e) { msg = e.message; }
+    draw();
+  };
+  const key = e => {
+    if (!location.hash.startsWith("#/review")) return document.removeEventListener("keydown", key);
+    if (e.target.matches("input, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === "j") mark("artefact"); else if (k === "k") mark("keep");
+    else if (k === "s") { i++; msg = ""; draw(); } else if (k === "u") undo(); else return;
+    e.preventDefault();
+  };
+  if (window._reviewKey) document.removeEventListener("keydown", window._reviewKey);   // one listener only
+  window._reviewKey = key;
+  document.addEventListener("keydown", key);
+  draw();
+};
+
 pages.sky = async (app) => {
   const o = await api("/api/overview");
   app.innerHTML = `<h2>Sky coverage</h2><p class="mute">${o.coverage.quadrants} quadrants searched (~${fmt(o.coverage.deg2)} deg²).

@@ -1,0 +1,90 @@
+"""Leads marked junk by hand (user, 2026-12-16): hidden from the site and the follow-up, never deleted, still linked
+(a junk-marked lead that links up with another night is called out as a possible mistake). The site shows only
+leads seen on two or more nights or identified, plus hand-written finds."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from astropy.table import Table
+
+from hunt import autopilot, export as X, followup as F, fuqueue, marks
+
+
+def _run(root, name, ids, junk=(), keep=()):
+    d = root / name
+    d.mkdir(parents=True)
+    (d / "run.json").write_text(json.dumps(dict(survey="decam", night="2019-07-08", settings={})))
+    Table(dict(id=list(ids), status=["PASS"] * len(ids), known=[""] * len(ids), lh=[20.0] * len(ids),
+               rate_arcsec_h=[30.0] * len(ids), mpc_dup=[0] * len(ids))).write(d / "candidates.ecsv")
+    notes = {str(i): dict(label="artefact", text="streak", time=0) for i in junk}
+    notes.update({str(i): dict(label="keep", text="", time=0) for i in keep})
+    (d / "notes.json").write_text(json.dumps(notes))
+    return d
+
+
+class TestMarks(unittest.TestCase):
+    def test_junk_ids_and_members(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            _run(root, "r1", [1, 2, 3], junk=[2], keep=[3])
+            self.assertEqual(marks.junk_ids("r1", root), {2})
+            self.assertEqual(marks.junk_ids("missing", root), set())
+            self.assertEqual(marks.junk_members(["r1#1", "r1#2", "r2#2"], root), ["r1#2"])
+            # nothing is deleted: the candidate is still in the run's table
+            self.assertEqual(list(Table.read(root / "r1" / "candidates.ecsv")["id"]), [1, 2, 3])
+
+    def test_followup_skips_junk(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            _run(root, "r1", [1, 2], junk=[2])
+            with mock.patch.object(F, "RUNS", root):
+                self.assertEqual([int(r["id"]) for r, k in F._leads("r1")], [1])
+                # a piece planned before the mark leaves the lead out; only junk leads left -> skipped
+                done = []
+                with mock.patch.object(F, "do_group", lambda run, n, f, c, ids, kinds, *a: done.append(ids)):
+                    fuqueue._do(dict(type="group", run="r1", night="n", filter="g", ccd=1, ids=[1, 2],
+                                     kinds=["lead", "lead"]), log=lambda m: None)
+                    fuqueue._do(dict(type="group", run="r1", night="n", filter="g", ccd=1, ids=[2, 9],
+                                     kinds=["lead", "known"]), log=lambda m: None)
+                self.assertEqual(done, [[1]])
+
+    def test_link_with_junk_is_called_out(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            _run(root / "runs", "decam_a_c28", [5], junk=[5])
+            _run(root / "runs", "decam_b_c28", [6])
+            links = [("decam_a_c28#5+decam_b_c28#6", 2, 23.0, 30.0)]
+            with mock.patch.object(autopilot, "DATA", root):
+                self.assertIn("marked junk", autopilot._links_message(links, True))
+                self.assertNotIn("marked junk", autopilot._links_message([("decam_b_c28#6+decam_b_c28#7", 2, 23.0,
+                                                                            30.0)], True))
+
+
+class TestSiteHidesNoise(unittest.TestCase):
+    def test_hide_noise(self):
+        L = lambda k, i, grp: dict(k=k, id=i, grp=grp)
+        leads = [L("a", 1, "new"), L("a", 2, "single"), L("a", 3, "artefact"), L("b", 4, "two"), L("b", 5, "new"),
+                 L("b", 6, "single"), L("b", 7, "weak")]
+        objs = {f"{l['k']}-{l['id']}": dict(rows=[]) for l in leads}
+        objs["a-1"]["rows"] = [dict(href="object.html?k=a&id=2"), dict(href="object.html?k=b&id=4")]
+        objs["a-1"]["also"] = [dict(id=2, href="object.html?k=a&id=2")]
+        nd = {"2019-07-08": dict(searches=[dict(k="a", leads=leads[:3], pairs=[dict(id=1), dict(id=2)])])}
+        shown, counts = X._hide_noise(leads, objs, nd, junk={"b-5"}, keep={"b-6"})
+        self.assertEqual([(l["k"], l["id"]) for l in shown], [("a", 1), ("b", 4), ("b", 6)])
+        self.assertEqual(counts, dict(single=1, artefact=1, junk=1, weak=1))
+        self.assertEqual(set(objs), {"a-1", "b-4", "b-6"})
+        self.assertEqual([r["href"] for r in objs["a-1"]["rows"]], [None, "object.html?k=b&id=4"])
+        self.assertEqual(objs["a-1"]["also"], [])
+        b = nd["2019-07-08"]["searches"][0]
+        self.assertEqual(([l["id"] for l in b["leads"]], [p["id"] for p in b["pairs"]], b["hidden"]), ([1], [1], 2))
+
+    def test_only_named_images(self):
+        files = {"data/x.json": '{"img": "k_0001_s.png", "full": "fu_full_k_0001_2019-08-31_g.png"}'}
+        self.assertEqual(X._used_images(files, {"k_0001_s.png", "k_0002_s.png", "fu_full_k_0001_2019-08-31_g.png"}),
+                         {"k_0001_s.png", "fu_full_k_0001_2019-08-31_g.png"})
+
+
+if __name__ == "__main__":
+    unittest.main()
