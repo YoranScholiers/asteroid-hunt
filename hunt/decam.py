@@ -637,6 +637,10 @@ def scale_missing_zp(res, names, log=print, min_ref=5, max_ref=40, max_dzp=1.5, 
 
 
 BKG_MESH = 64     # px; smooth residual background removed from each difference epoch (0 = off)
+# Image cleaning default (user, 2026-12-16: a clear A/B winner becomes the default): leave out the noisiest 20% of
+# a night's DECam exposures. A/B on 2019-07-08 c27: asteroid speeds depth 62% -> 75% of 300 fakes, scrambled false
+# alarms 4 -> 1, known 4/4; distant-object speeds 71% -> 79%, false alarms 8 -> 6, no more search-limit hits.
+DROP_NOISY = 0.2
 
 
 def block_scatter(d, var, b=64):
@@ -663,6 +667,21 @@ def subtract_background(d, mesh=BKG_MESH):
     d -= sep.Background(a, mask=bad, bw=mesh, bh=mesh, fw=3, fh=3).back()
 
 
+def cleaning_record(drop_noisy=0.0, mask_grow=0, bkg_mesh=BKG_MESH, dropped=0):
+    """run.json `cleaning`: the image-cleaning options that made a run, with a short method name ('standard',
+    'drop-noisy 0.2', 'drop-noisy 0.2 + mask-grow 3', ...). Runs without this key were made before 2026-12-16 with
+    'standard' (unless their settings say otherwise)."""
+    parts = []
+    if drop_noisy:
+        parts.append(f"drop-noisy {float(drop_noisy):g}")
+    if mask_grow:
+        parts.append(f"mask-grow {int(mask_grow)}")
+    if bkg_mesh != BKG_MESH:
+        parts.append(f"bkg-mesh {int(bkg_mesh or 0)}")
+    return dict(method=" + ".join(parts) or "standard", drop_noisy=float(drop_noisy or 0), dropped=int(dropped),
+                mask_grow=int(mask_grow or 0), bkg_mesh=int(bkg_mesh or 0))
+
+
 def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_frac=0.5, bkg_mesh=BKG_MESH,
                    mask_grow=0, drop_noisy=0.0, label="DECam", unit="", pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam",
                    t0=None, info=None):
@@ -675,13 +694,17 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
     if len(mjd) > 1 and np.min(np.diff(mjd)) * 86400 < 1.0:
         # the same exposure twice (e.g. two reductions of it, 2026-12-15): noise would count as two sightings
         raise RuntimeError(f"{label}: two images with the same exposure time ({ok_names}); refusing to stack them")
-    if drop_noisy and len(res) >= 10:       # A/B option (2026-12-15): leave out the noisiest exposures of the night
+    dropped, applied = 0, bool(drop_noisy) and len(res) >= 10      # too few exposures: nothing is left out
+    if applied:       # default since 2026-12-16 (DROP_NOISY): leave out the noisiest exposures
         noise = np.array([1.4826 * np.nanmedian(np.abs(r[0][::8, ::8] - np.nanmedian(r[0][::8, ::8]))) for r in res])
         keep = noise <= np.quantile(noise, 1.0 - float(drop_noisy))
         log(f"{label}: --drop-noisy {drop_noisy}: leaving out {int((~keep).sum())} of {len(res)} exposures "
             f"(noise > {np.quantile(noise, 1.0 - float(drop_noisy)):.3g})")
         res = [r for r, k in zip(res, keep) if k]
         ok_names = [n for n, k in zip(ok_names, keep) if k]
+        dropped = int((~keep).sum())
+    clean = cleaning_record(drop_noisy if applied else 0.0, mask_grow, bkg_mesh, dropped)
+    log(f"{label}: image cleaning: {clean['method']}")
     cube = np.stack([r[0] for r in res])
     mjd = np.array([r[1] for r in res])
     fwhm = np.array([r[2] for r in res])
@@ -744,6 +767,7 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
     fac = np.asarray(st.info.get("noise_renorm_native", np.ones(T)), float)
     st.maglim = st.maglim - 2.5 * np.log10(np.clip(fac, 1e-3, None))
     st.info.update(exposures_used=N, **(info or {}))
+    st.info["cleaning"] = clean        # which cleaning made this run: to find and redo runs with another one later
     if bkg_mesh:
         st.info["bkg_mesh"] = bkg_mesh
         st.info["bkg_block_scatter"] = dict(before=float(np.nanmedian(before)), after=float(np.nanmedian(after)))

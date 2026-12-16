@@ -1145,9 +1145,12 @@ def _loader_opts(o):
         out["bkg_mesh"] = int(o.bkg_mesh)
     if getattr(o, "mask_grow", 0):
         out["mask_grow"] = int(o.mask_grow)
-    if getattr(o, "drop_noisy", 0):
+    if getattr(o, "drop_noisy", 0):     # missing in older runs' settings: those were made without it
         out["drop_noisy"] = float(o.drop_noisy)
     return out
+
+
+DROP_NOISY_DEFAULT = 0.2   # = decam.DROP_NOISY (a test checks); literal so the CLI does not import decam
 
 
 def _search_opts(p):
@@ -1173,7 +1176,9 @@ def _search_opts(p):
     g.add_argument("--max-seeing", type=float, default=3.5)
     g.add_argument("--bkg-mesh", type=int, default=None, help="DECam: background-fit cell size in px (default 64, 0 = off)")
     g.add_argument("--mask-grow", type=int, default=0, help="DECam: widen static-source masks by this many px")
-    g.add_argument("--drop-noisy", type=float, default=0.0, help="DECam: leave out this fraction of the noisiest exposures")
+    g.add_argument("--drop-noisy", type=float, default=DROP_NOISY_DEFAULT,
+                   help="DECam: leave out this fraction of the noisiest exposures (default %(default)s since 2026-12-16, "
+                        "the A/B winner; 0 = keep all, the 'standard' cleaning of older runs)")
     g.add_argument("--max-epochs", type=int, default=0)
     g.add_argument("--inject", type=int, default=0, help="inject N synthetic objects (recovery test)")
     g.add_argument("--inject-mag", type=float, nargs=2, default=[18.5, 22.5])

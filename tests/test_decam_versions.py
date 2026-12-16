@@ -64,3 +64,26 @@ class TestGuards(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCleaning(unittest.TestCase):
+    """Default image cleaning since 2026-12-16 (A/B winner) and the per-run record of which cleaning was used."""
+
+    def test_default_is_the_ab_winner(self):
+        import argparse
+        from hunt import cli
+        self.assertEqual(cli.DROP_NOISY_DEFAULT, decam.DROP_NOISY)
+        p = argparse.ArgumentParser()
+        cli._search_opts(p)
+        o = p.parse_args([])
+        self.assertEqual(cli._loader_opts(o), dict(drop_noisy=0.2))
+        self.assertEqual(cli._loader_opts(p.parse_args(["--drop-noisy", "0"])), {})      # 'standard', as before
+        # an older run's settings have no drop_noisy: re-loading it (ades, views) keeps its own cleaning
+        self.assertEqual(cli._loader_opts(argparse.Namespace(bkg_mesh=None)), {})
+
+    def test_method_names(self):
+        self.assertEqual(decam.cleaning_record()["method"], "standard")
+        self.assertEqual(decam.cleaning_record(0.2, dropped=16)["method"], "drop-noisy 0.2")
+        r = decam.cleaning_record(0.2, 3, 32, 5)
+        self.assertEqual(r, dict(method="drop-noisy 0.2 + mask-grow 3 + bkg-mesh 32", drop_noisy=0.2, dropped=5,
+                                 mask_grow=3, bkg_mesh=32))

@@ -96,6 +96,13 @@ to operate the project and the rules that are not in the README. Private/infra n
   `--check` = dry run, `--now` = don't wait. RTX 50 cards get torch cu128 (sm_120) at build time.
 - Dashboard job lists show plain words (`hunt/jobwords.py`: title, where, one sentence per option; follow-up pieces
   read from their first log lines); the exact command is on hover / under "exact command". New options: add words there.
+- **Image cleaning default** (user, 2026-12-16): DECam searches leave out the noisiest 20% of a night's exposures
+  (`decam.DROP_NOISY` = `--drop-noisy 0.2`; `--drop-noisy 0` = the old 'standard'). It won both A/B sets (asteroid and
+  distant-object speeds: deeper, fewer scrambled false alarms, known objects kept). Every run records its cleaning in
+  run.json `cleaning` (method name + options; missing = made before 2026-12-16, 'standard') and in the log
+  ("image cleaning: ..."), so runs can be found and redone with another method. Checked: a default run of 2019-07-08
+  c27_mba is identical to the A/B drop run. Rule (user): an A/B option becomes the default only after MANY tests with
+  consistently fewer false alarms and the same or more finds, not after one win.
 - `decam-night` skips CCD/mode runs that already finished (`--redo` forces). `ades-link` exits 4 when a night is too
   faint to measure: that goes to the daily summary, not a FAILED push. New links are pushed as ONE grouped message.
 
