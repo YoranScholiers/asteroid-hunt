@@ -479,8 +479,10 @@ def site_sheet(c, st, mean, med, maglim):
     enough). Every tile on one brightness scale in noise units, so a shallow image does not look like a
     detection. No positions or times. Returns (tiles [(label, image)], summary dict)."""
     masked, exp_snr, good = tile_quality(maglim, st, c.get("mag", np.nan))
-    # partial stacks only when single images are not already clear on their own
-    clear = good.sum() >= 4 and float(np.median(exp_snr[good])) >= PART_SNR
+    # partial stacks only when single images are not already clear on their own: most of the unblanked images
+    # must be deep enough (a few deep ones out of ~40 are not: 2019 QY110 then showed 4 weak singles, no parts)
+    usable = int((masked <= SITE_MASK_MAX).sum())
+    clear = good.sum() >= max(4, 0.5 * usable) and float(np.median(exp_snr[good])) >= PART_SNR
     parts = [] if clear else partial_stacks(st, masked, exp_snr)
     tiles = [("all, average", mean), ("all, median", med)]
     tiles += [(f"part {j + 1}/{len(parts)}", im) for j, (g, im) in enumerate(parts)]

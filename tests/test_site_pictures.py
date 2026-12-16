@@ -78,6 +78,20 @@ class TestTiles(unittest.TestCase):
         masked, exp_snr, _ = self.V.tile_quality(np.full(10, 25.0), st, 27.0)
         self.assertEqual(self.V.partial_stacks(st, masked, exp_snr), [])
 
+    def test_few_deep_images_still_get_parts(self):
+        # real case (2019 QY110, DEEP 2022-08-23): 4 of 39 images deep enough on their own, the rest too shallow:
+        # the night is not 'clear', so partial stacks are shown instead of 4 weak single images
+        T = 40
+        st = _stamps(T=T, snr1=2.5)
+        exp = np.full(T, 2.5)
+        exp[[5, 15, 25, 35]] = 6.0
+        maglim = 24.0 + 2.5 * np.log10(exp / 5)
+        with np.errstate(all="ignore"):
+            mean, med = np.nanmean(st, 0), np.nanmedian(st, 0)
+        tiles, info = self.V.site_sheet(dict(id=1, mag=24.0), st, mean, med, maglim)
+        self.assertGreaterEqual(len(info["parts"]), 2)
+        self.assertEqual(info["singles_shown"], 0)
+
     def test_sheet_written_with_summary(self):
         T = 30
         st = _stamps(T=T, snr1=6.0)
