@@ -128,7 +128,7 @@ to operate the project and the rules that are not in the README. Private/infra n
   page, built from config `site_url` (private, in config.json) + the salted run key. No `site_url` = no link.
 - **Site pictures** (user, 2026-12-16, display only): `vet.plot_site_sheet` writes cands/<id>_site.png (+ .json) next to
   the full sheet: the two stacks, partial stacks along the night when single images can't show the lead (each ~S/N 5),
-  then only single images that are clear (<= 20% blanked within 4 px) and deep enough (expected S/N >= 3 from that
+  then (only when no partial stacks are needed) single images that are clear (<= 20% blanked within 4 px) and deep enough (expected S/N >= 4.5 from that
   image's maglim), one brightness scale in noise units. The site uses it (`export._site_sheet`; runs without it: only
   the two stacks). Other-night looks that are 'too shallow' or mostly blanked (recover `masked_frac`/`masked_centre`)
   show a grey "nothing usable" box (`export._usable_look`); verdicts and evidence unchanged. Full sheets stay on the

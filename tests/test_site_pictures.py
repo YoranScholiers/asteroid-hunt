@@ -57,6 +57,22 @@ class TestTiles(unittest.TestCase):
             c = im[10:15, 10:15].sum() / self.V._noise(im) / 5
             self.assertGreater(c, 2.0)
 
+    def test_every_part_holds_two_images_and_parts_replace_singles(self):
+        T = 12
+        st = _stamps(T=T, snr1=2.0)
+        maglim = np.full(T, 25.0)
+        maglim[0] = 25.0 + 2.5 * np.log10(3)         # one deep image (S/N 6) would fill a part on its own
+        mag = 25.0 - 2.5 * np.log10(2.0 / 5)
+        masked, exp_snr, good = self.V.tile_quality(maglim, st, mag)
+        self.assertTrue(good[0])
+        parts = self.V.partial_stacks(st, masked, exp_snr)
+        self.assertGreaterEqual(len(parts), 2)
+        self.assertTrue(all(len(g) >= 2 for g, _ in parts))
+        with np.errstate(all="ignore"):
+            tiles, info = self.V.site_sheet(dict(mag=mag), st, np.nanmean(st, 0), np.nanmedian(st, 0), maglim)
+        self.assertEqual(info["singles_shown"], 0)    # with parts, the lone good image is not shown on its own
+        self.assertFalse(any(lbl.startswith("image") for lbl, _ in tiles))
+
     def test_too_faint_for_even_two_parts(self):
         st = _stamps(T=10)
         masked, exp_snr, _ = self.V.tile_quality(np.full(10, 25.0), st, 27.0)
@@ -64,13 +80,13 @@ class TestTiles(unittest.TestCase):
 
     def test_sheet_written_with_summary(self):
         T = 30
-        st = _stamps(T=T, snr1=4.0)
+        st = _stamps(T=T, snr1=6.0)
         st[3, 8:17, 8:17] = np.nan
         with np.errstate(all="ignore"):
             mean, med = np.nanmean(st, 0), np.nanmedian(st, 0)
         tmp = Path(tempfile.mkdtemp())
         info = self.V.plot_site_sheet(tmp / "0007_site.png", dict(id=7, mag=24.0), st, mean, med,
-                                      np.full(T, 24.0 + 2.5 * np.log10(4 / 5) + 2.5 * np.log10(5 / 5)))
+                                      np.full(T, 24.0 + 2.5 * np.log10(6 / 5)))
         self.assertTrue((tmp / "0007_site.png").exists())
         self.assertEqual(json.loads((tmp / "0007_site.json").read_text()), info)
         self.assertEqual(info["images"], T)

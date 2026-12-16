@@ -382,7 +382,8 @@ def plot_candidate(path, stack, c, st, mean, med):
 
 # ---- the public site's picture sheet (display only: search, scores and the full sheet above are unchanged) ----
 SITE_MASK_MAX = 0.2      # an image is left out when > 20% of the pixels within 4 px of the object are blanked
-SITE_SNR_MIN = 3.0       # ... or when, at the lead's magnitude, the object would be < 3x that image's noise
+SITE_SNR_MIN = 4.5       # ... or when, at the lead's magnitude, the object would be < 4.5x that image's noise
+                         # (at 3 a dot is hardly visible: checked on real sheets, 2026-12-16)
 PART_SNR = 5.0           # partial stacks: each one should reach ~5x its noise (enough to see a dot)
 PART_MAX = 6
 SITE_SINGLE_MAX = 36
@@ -420,7 +421,20 @@ def partial_stacks(st, masked, exp_snr, snr_goal=PART_SNR, kmax=PART_MAX):
         return []
     cum = np.cumsum(w)
     cuts = np.searchsorted(cum, cum[-1] * np.arange(1, k) / k, side="right")
-    groups = [g for g in np.split(idx, cuts) if len(g)]
+    groups = [list(g) for g in np.split(idx, cuts) if len(g)]
+    # every part holds >= 2 images (one deep image can fill a part on its own): merge a short part into the next
+    # one (the last into the one before)
+    j = 0
+    while j < len(groups) and len(groups) > 1:
+        if len(groups[j]) < 2:
+            if j + 1 < len(groups):
+                groups[j + 1] = groups[j] + groups[j + 1]
+            else:
+                groups[j - 1] = groups[j - 1] + groups[j]
+            groups.pop(j)
+        else:
+            j += 1
+    groups = [np.array(g) for g in groups]
     if len(groups) < 2:
         return []
     out = []
@@ -470,7 +484,7 @@ def site_sheet(c, st, mean, med, maglim):
     parts = [] if clear else partial_stacks(st, masked, exp_snr)
     tiles = [("all, average", mean), ("all, median", med)]
     tiles += [(f"part {j + 1}/{len(parts)}", im) for j, (g, im) in enumerate(parts)]
-    singles = np.where(good)[0]
+    singles = np.where(good)[0] if not parts else np.array([], int)   # parts shown: single images are too faint
     if len(singles) > SITE_SINGLE_MAX:       # keep the deepest, shown in time order
         singles = np.sort(singles[np.argsort(-exp_snr[singles])[:SITE_SINGLE_MAX]])
     tiles += [(f"image {t + 1}", st[t]) for t in singles]
@@ -515,7 +529,7 @@ def plot_site_sheet(path, c, st, mean, med, maglim, ncol=8):
             sp.set_color("#c33" if k < 2 else "#36c" if label.startswith("part") else "#999")
         ax.set_title(label, fontsize=7, pad=2)
     import textwrap
-    fig.text(0.01, 0.01, textwrap.fill(site_note(info), ncol * 22), fontsize=7, color="#444")
+    fig.text(0.01, 0.01, textwrap.fill(site_note(info), ncol * 15), fontsize=7, color="#444")
     fig.savefig(path, dpi=100)
     plt.close(fig)
     Path(str(path).replace(".png", ".json")).write_text(json.dumps(info))
