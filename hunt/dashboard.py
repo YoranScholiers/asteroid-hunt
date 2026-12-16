@@ -306,7 +306,7 @@ def save_note(name, cid, label, text):
     return n
 
 
-def review_queue(limit=200):
+def eye_review(limit=200):
     """Leads still to look at by eye (user, 2026-12-16; dashboard Review page): unknown leads (PASS/UNCHECKED, no known
     match) of non-archived runs that have a picture and no label yet; newest night first, strongest first. Positions
     are not sent (the page only shows the picture and a few numbers)."""
@@ -333,7 +333,8 @@ def review_queue(limit=200):
                 continue
             n += 1
             todo.append(dict(run=d.name, id=cid, night=str(info.get("night", "")), ccd=info.get("ccdnum"),
-                             mode=info.get("mode"), lh=float(r["lh"]), mag=float(r["mag"]),
+                             mode=info.get("mode"), lh=float(r["lh"]),
+                             mag=float(r["mag"]) if "mag" in t.colnames else None,
                              rate=float(r["rate_arcsec_h"]) if "rate_arcsec_h" in t.colnames else None,
                              text=str((nts.get(str(cid)) or {}).get("text") or "")))    # kept when marking
     todo.sort(key=lambda x: (x["night"], x["lh"]), reverse=True)
@@ -810,7 +811,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/run/"):
             return self._send(200, run_detail(urllib.parse.unquote(path[len("/api/run/"):])))
         if path == "/api/review":
-            return self._send(200, review_queue())
+            return self._send(200, eye_review())
         if path == "/api/links":
             lf = DATA / "links" / "links.ecsv"
             return self._send(200, clean(read_table(lf)[0]) if lf.exists() else [])

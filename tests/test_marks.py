@@ -88,3 +88,18 @@ class TestSiteHidesNoise(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestReviewPage(unittest.TestCase):
+    def test_eye_review_lists_unlabelled_leads(self):
+        from hunt import dashboard as DB
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            d = _run(root, "r1", [1, 2, 3], junk=[2])
+            (d / "cands").mkdir()
+            for i in (1, 2):
+                (d / "cands" / f"{i:04d}.png").write_bytes(b"png")
+            with mock.patch.object(DB, "RUNS", root):
+                q = DB.eye_review()
+            self.assertEqual((q["total"], [x["id"] for x in q["leads"]]), (1, [1]))   # 2 marked, 3 has no picture
+            self.assertFalse({"ra_mid", "dec_mid"} & set(q["leads"][0]))
