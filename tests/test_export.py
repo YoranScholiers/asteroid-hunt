@@ -113,6 +113,11 @@ class TestExport(unittest.TestCase):
         self.assertIn("lead #20 of 31 Aug: the same object", objs[f"{kb}-11"]["rows"][0]["cap"][0])
         rows, also, counts = X._auto_finds([], [a, b], objs)
         self.assertEqual(len(rows), 1)
+        self.assertIn("seen on two nights", rows[0]["title"])
+        a3 = dict(a, nights=3, on=["6 Jul", "7 Jul", "8 Jul"])     # the title says how many nights, not always two
+        rows, also, counts = X._auto_finds([], [a3], {})
+        self.assertIn("seen on three nights", rows[0]["title"])
+        self.assertIn("7 Jul and 8 Jul", rows[0]["text"])
 
     def test_stale_files_removed_status_kept(self):
         self.X.export(self.out, log=lambda *a: None)

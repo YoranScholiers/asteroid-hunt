@@ -776,7 +776,7 @@ def _intro(n):
     if n.get("reported"):
         bits.append([["em", pl(n["reported"], "new asteroid")], ["", " reported"]])
     if n.get("checking"):
-        bits.append([["", f"{word(n['checking'])} more seen on two nights and still being checked"]])
+        bits.append([["", f"{word(n['checking'])} more seen on two or more nights and still being checked"]])
     if n.get("candidate"):
         bits.append([["", f"{pl(n['candidate'], 'candidate')} waiting for a second night"]])
     parts = [["", "We search old public telescope images for asteroids too faint to see in any single picture."]]
@@ -845,6 +845,12 @@ def _checks_from(o, limit=6):
             if r.get("img") and r.get("short")][:limit]
 
 
+def _nights_word(k):
+    """'two nights', 'three nights', ...: how many nights a find was seen on (at least two: it is a find)."""
+    k = max(int(k or 2), 2)
+    return {2: "two", 3: "three", 4: "four", 5: "five"}.get(k, str(k)) + " nights"
+
+
 def _auto_finds(over, leads, objs):
     """Finds, worked out from the evidence (hand-written entries from finds.json replace the automatic text of
     the same lead, and keep their place for reported/confirmed ones):
@@ -870,7 +876,7 @@ def _auto_finds(over, leads, objs):
         what = "Asteroid" if l["kind"] == "asteroids" else "Slow-moving object"
         fl = ", ".join(l["filters"])
         rows.append(dict(
-            key=key, st="candidate", title=f"{what} seen on two nights, in no catalogue so far",
+            key=key, st="candidate", title=f"{what} seen on {_nights_word(l.get('nights'))}, in no catalogue so far",
             text=(f"Found on {_date(l['night'])} in {l['where']} and seen again on {' and '.join(l['on'][1:]) or 'another night'}: "
                   f"{l['sightings']} separate sightings" + (f" in filters {fl}" if len(l["filters"]) > 1 else "")
                   + f". Magnitude {_f(l['mag'], 1)}, moving {_f(l['rate'], 1)}″ per hour. Not in the JPL or Minor "
