@@ -215,7 +215,10 @@ async function object() {
     const target = r.href || (r.full ? IMG(r.full) : "");
     let img = r.img ? `<img class=px alt="" src="${IMG(r.img)}">` : "";
     if (img && target) img = `<a href="${E(target)}">${img}</a>`;
-    return `<div class=pair><b>${E(r.day)}</b><figure>${img}<figcaption>${r.cap.map(E).join("<br>")}` +
+    // a look whose picture could not show anything (too shallow, mostly blanked): a plain grey box, not a picture
+    if (r.grey) img = `<div class=nothing>nothing usable</div>`;
+    const cap = r.grey ? r.cap.concat([`picture not shown: ${r.grey}`]) : r.cap;
+    return `<div class=pair><b>${E(r.day)}</b><figure>${img}<figcaption>${cap.map(E).join("<br>")}` +
       `${r.link ? `<br><a href="${E(r.link.href)}">${E(r.link.text)}</a>` : ""}</figcaption></figure></div>`;
   };
   app.innerHTML = `<h1>Lead #${o.id}</h1><p class=mute><a href="night.html?d=${E(o.night)}#${E(o.k)}-${o.id}">` +

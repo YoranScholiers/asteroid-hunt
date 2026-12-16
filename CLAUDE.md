@@ -126,6 +126,13 @@ to operate the project and the rules that are not in the README. Private/infra n
 - **Phone alerts for two-night leads** (user, 2026-12-16): one ntfy push per lead (`followup._lead_alert`): plain title,
   no run names, text with date/detector/mag/speed, and a tap link (ntfy `Click` header) to the lead's public object
   page, built from config `site_url` (private, in config.json) + the salted run key. No `site_url` = no link.
+- **Site pictures** (user, 2026-12-16, display only): `vet.plot_site_sheet` writes cands/<id>_site.png (+ .json) next to
+  the full sheet: the two stacks, partial stacks along the night when single images can't show the lead (each ~S/N 5),
+  then only single images that are clear (<= 20% blanked within 4 px) and deep enough (expected S/N >= 3 from that
+  image's maglim), one brightness scale in noise units. The site uses it (`export._site_sheet`; runs without it: only
+  the two stacks). Other-night looks that are 'too shallow' or mostly blanked (recover `masked_frac`/`masked_centre`)
+  show a grey "nothing usable" box (`export._usable_look`); verdicts and evidence unchanged. Full sheets stay on the
+  dashboard. Old runs get site sheets from a `revet`.
 - `decam-night` skips CCD/mode runs that already finished (`--redo` forces). `ades-link` exits 4 when a night is too
   faint to measure: that goes to the daily summary, not a FAILED push. New links are pushed as ONE grouped message.
 

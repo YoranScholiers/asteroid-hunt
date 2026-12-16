@@ -299,7 +299,7 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
                        mag_disc=float(c["mag"]))
             empty = dict(snr=np.nan, snr_exp=np.nan, flux_ratio=np.nan, mag=np.nan, offset_arcsec=np.nan,
                          control_p99=np.nan, p_value=np.nan, zp_offset=dm, mag_cal=np.nan,
-                         ra_rec=np.nan, dec_rec=np.nan, mjd_rec=np.nan)
+                         ra_rec=np.nan, dec_rec=np.nan, mjd_rec=np.nan, masked_frac=np.nan, masked_centre=np.nan)
             if not on.any():
                 rows.append(dict(row, verdict="off CCD", **empty))
                 continue
@@ -354,7 +354,11 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
                              ra_rec=round(float(pos.ra.deg), 6), dec_rec=round(float(pos.dec.deg), 6),
                              mjd_rec=round(float(np.mean(mjds[on])), 5),
                              offset_arcsec=round(float(np.hypot(ix - half, iy - half) * D.PIXSCALE), 2),
-                             control_p99=round(p99, 2), p_value=round(pval, 4), at_edge=bool(at_edge)))
+                             control_p99=round(p99, 2), p_value=round(pval, 4), at_edge=bool(at_edge),
+                             # display only (site): how much of the box / of the predicted spot is blanked
+                             masked_frac=round(float(np.mean(~np.isfinite(snr_n))), 3),
+                             masked_centre=round(float(np.mean(~np.isfinite(
+                                 snr_n[max(half - 2, 0):half + 3, max(half - 2, 0):half + 3]))), 3)))
             _plot(run / "recovery" / (f"{int(c['id']):04d}_{night}" + (f"_{f}" if own else "") + ".png"), psis, phis,
                   xy[on], half, ix - half, iy - half, snr_n, f"#{int(c['id'])} {night} {f}: {verdict}  S/N {peak:.1f} (expected {snr_exp:.1f}, "
                                      f"control 99% {p99:.1f})  flux ratio {fr:.2f}")

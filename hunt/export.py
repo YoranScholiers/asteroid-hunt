@@ -76,7 +76,7 @@ img.px{image-rendering:pixelated;display:block;background:#111}
 .checks img.px{width:84px;height:84px}.ok{color:#1a7f37}
 .pairs{display:flex;flex-wrap:wrap;gap:18px 34px}.pair{display:flex;gap:10px;align-items:flex-start}
 .pair>a{font-size:14px;width:44px;padding-top:4px;text-decoration:none}.pair figure{margin:0;width:96px}
-.pair img.px{width:96px;height:96px}.pair figcaption{font-size:12px;color:#777;line-height:1.3;margin-top:4px}.checks figcaption{font-size:12px;color:#777;line-height:1.3;margin-top:4px}
+.pair img.px{width:96px;height:96px}.nothing{width:96px;height:96px;background:#d6d6d6;color:#555;font-size:11px;line-height:1.3;display:flex;align-items:center;justify-content:center;text-align:center;padding:6px;box-sizing:border-box}.pair figcaption{font-size:12px;color:#777;line-height:1.3;margin-top:4px}.checks figcaption{font-size:12px;color:#777;line-height:1.3;margin-top:4px}
 .nums{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
 .nums div{font-size:14px;color:#777}.nums b{display:block;font-size:34px;font-weight:500;color:#111;letter-spacing:-.02em;
  font-variant-numeric:tabular-nums}
@@ -200,6 +200,29 @@ def _stamp(src, dst):
         w, h = im.size
         n = int(round(25 * w / (12 * 27)))       # 25-px stamps on a 27-px grid, 12 columns
         ImageOps.autocontrast(im.crop((0, h - n, n, h)), cutoff=1).save(dst)
+        return True
+    except Exception:
+        return False
+
+
+def _site_sheet(png, dst):
+    """The lead's picture sheet for the site: cands/<id>_site.png (vet.plot_site_sheet: stacks, partial stacks and
+    only the single images that are clear and deep enough) when the run has one; for runs made before it, only the
+    two stacks cropped from the full sheet (single images there are unscored: blanked or too shallow ones mislead).
+    The full sheet stays in the run (dashboard)."""
+    site = png.with_name(png.stem + "_site.png")
+    if site.exists():
+        _copy(site, dst)
+        return True
+    from PIL import Image
+    if dst.exists() and dst.stat().st_mtime >= png.stat().st_mtime:
+        return True
+    try:
+        im = Image.open(png).convert("L")
+        w, h = im.size
+        n = int(round(25 * w / (12 * 27)))       # same grid as _stamp: mean and median are the first two tiles
+        g = int(round(27 * w / (12 * 27)))
+        im.crop((0, h - n, g + n, h)).resize((4 * (g + n), 4 * n), Image.NEAREST).save(dst)
         return True
     except Exception:
         return False
@@ -369,9 +392,11 @@ def _search_data(i, out, imgs):
         png = d / "cands" / f"{cid:04d}.png"
         small = full = None
         if png.exists():
-            full, sn = f"{k}_{cid:04d}.png", f"{k}_{cid:04d}_s.png"
-            _copy(png, out / "img" / full)
-            imgs.add(full)
+            full, sn = f"{k}_{cid:04d}_sheet.png", f"{k}_{cid:04d}_s.png"   # new name: old copies were unscored
+            if _site_sheet(png, out / "img" / full):
+                imgs.add(full)
+            else:
+                full = None
             if _stamp(png, out / "img" / sn):
                 small = sn
                 imgs.add(sn)
@@ -382,7 +407,8 @@ def _search_data(i, out, imgs):
         out_leads.append(lead)
         objs[f"{k}-{cid}"] = _object_data(i, r, cid, fol.get(cid, []), out, mag, imgs, lead)
         for fu in fol.get(cid, []):
-            if fu["verdict"] in ("recovered", "inconclusive") and fu["png"] is not None and small:
+            if fu["verdict"] in ("recovered", "inconclusive") and fu["png"] is not None and small \
+                    and fu.get("usable", True):
                 pairs.append((cid, small, fu))
     blk["leads"] = out_leads
     # grouped: each lead's discovery image next to its image on the other night
@@ -501,6 +527,28 @@ def _date_order(o):
     o["rows"] = [r for *_, r in sorted(keyed, key=lambda x: x[:3])]
 
 
+LOOK_MASK_MAX = 0.5        # a look is shown as "nothing usable" when > half of its search box is blanked ...
+LOOK_CENTRE_MAX = 0.5      # ... or most of the predicted spot is (stars, bad columns, detector edge)
+
+
+def _usable_look(r, cols, verdict):
+    """Can the picture of an other-night look tell anything? Not when the night was too shallow for the object or
+    the box / predicted spot is mostly blanked (display only: the verdict and the evidence are unchanged).
+    A look that found it again is always shown."""
+    if verdict == "recovered":
+        return True
+    if verdict == "too shallow":
+        return False
+    for col, lim in (("masked_frac", LOOK_MASK_MAX), ("masked_centre", LOOK_CENTRE_MAX)):
+        if col in cols:
+            try:
+                if float(r[col]) > lim:
+                    return False
+            except (TypeError, ValueError):
+                pass
+    return True
+
+
 def _followups(d, leads_only=True):
     """Lead id -> [dict(night, ccd, verdict, png)] from the run's other-night looks: recovery.ecsv (same CCD) and
     recovery_followup.ecsv (decam-followup: whichever CCD the lead moved to). Images: recovery/<id>_<night>[_f].png."""
@@ -539,7 +587,7 @@ def _followups(d, leads_only=True):
                 v = "inconclusive"
             if v == "inconclusive" and snr < 5:      # a 3-4 sigma bump in a big box is usually nothing
                 v = "unclear"
-            fu = dict(night=night, filter=filt, verdict=v, snr=snr,
+            fu = dict(night=night, filter=filt, verdict=v, snr=snr, usable=_usable_look(r, t.colnames, v),
                       ccd=int(r["ccd"]) if "ccd" in t.colnames else None,
                       png=next((p for p in pngs if p.exists()), None), same_as="", other=None)
             if v in ("recovered", "inconclusive") and night != night0 and "ra_rec" in t.colnames \
@@ -682,8 +730,11 @@ def _object_data(i, r, cid, fol, out, mag, imgs, lead):
                  cap=[f"Discovered here by the search{filt}",
                       f"{nimg} exposures added up along its motion · {_detector(i)}"])]
     for fu in fol:
-        img = full = None
-        if fu["png"] is not None:
+        img = full = grey = None
+        if fu["png"] is not None and not fu.get("usable", True):
+            grey = ("too faint for that night's images" if fu["verdict"] == "too shallow" else
+                    "mostly blanked there (bright star or detector edge)")
+        elif fu["png"] is not None:
             full, small = f"fu_full_{k}_{fu['png'].name}", f"fu_{k}_{fu['png'].stem}.png"
             _copy(fu["png"], out / "img" / full)
             imgs.add(full)
@@ -702,7 +753,7 @@ def _object_data(i, r, cid, fol, out, mag, imgs, lead):
                 f"Looked for where its motion predicts, filter {fu['filter']}: {word}")
         how = ([f"signal {fu['snr']:.0f} times the noise"] if fu.get("snr") and fu["verdict"] in SNR_SHOWN else []) + \
             ([f"detector {fu['ccd']}"] if fu.get("ccd") else [])
-        rows.append(dict(day=_day(fu["night"]), img=img, full=full, href=None, link=link, _n=fu["night"],
+        rows.append(dict(day=_day(fu["night"]), img=img, full=full, grey=grey, href=None, link=link, _n=fu["night"],
                          _o=(1, FILTER_ORDER.find(str(fu["filter"])[:1]) % 99),
                          short=f"{_day(fu['night'])} · {fu['filter']} · {word}",
                          cap=[what] + ([" · ".join(how)] if how else [])))

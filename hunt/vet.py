@@ -380,6 +380,148 @@ def plot_candidate(path, stack, c, st, mean, med):
     plt.close(fig)
 
 
+# ---- the public site's picture sheet (display only: search, scores and the full sheet above are unchanged) ----
+SITE_MASK_MAX = 0.2      # an image is left out when > 20% of the pixels within 4 px of the object are blanked
+SITE_SNR_MIN = 3.0       # ... or when, at the lead's magnitude, the object would be < 3x that image's noise
+PART_SNR = 5.0           # partial stacks: each one should reach ~5x its noise (enough to see a dot)
+PART_MAX = 6
+SITE_SINGLE_MAX = 36
+SITE_VMIN, SITE_VMAX = -2.5, 6.0     # one brightness scale for every tile, in units of that tile's noise
+
+
+def tile_quality(maglim, st, mag):
+    """Per image along the track: blanked fraction near the object, expected S/N of the object in it
+    (from that image's 5-sigma depth and the lead's magnitude; NaN when unknown) and whether it is worth showing."""
+    T, n, _ = st.shape
+    r = n // 2
+    core = st[:, max(r - 4, 0):r + 5, max(r - 4, 0):r + 5].reshape(T, -1)
+    masked = (~np.isfinite(core)).mean(1)
+    ml = np.asarray(maglim if maglim is not None else [], float).ravel()
+    if ml.shape != (T,) or not np.isfinite(mag):
+        exp_snr = np.full(T, np.nan)
+    else:
+        exp_snr = 5.0 * 10 ** (-0.4 * (float(mag) - ml))
+    with np.errstate(invalid="ignore"):
+        good = (masked <= SITE_MASK_MAX) & (exp_snr >= SITE_SNR_MIN)
+    return masked, exp_snr, good
+
+
+def partial_stacks(st, masked, exp_snr, snr_goal=PART_SNR, kmax=PART_MAX):
+    """Split the usable images (time order) into 2..kmax groups of about equal expected S/N, each reaching
+    ~snr_goal, and stack each (weights = inverse noise variance, i.e. exp_snr^2). [] when even two groups
+    would be too faint to show the object. Returns [(image indices, stack)]."""
+    with np.errstate(invalid="ignore"):
+        idx = np.where((masked <= SITE_MASK_MAX) & np.isfinite(exp_snr) & (exp_snr > 0))[0]
+    if len(idx) < 4:
+        return []
+    w = exp_snr[idx] ** 2
+    k = int(min(kmax, len(idx) // 2, np.floor(w.sum() / snr_goal ** 2)))
+    if k < 2:
+        return []
+    cum = np.cumsum(w)
+    cuts = np.searchsorted(cum, cum[-1] * np.arange(1, k) / k, side="right")
+    groups = [g for g in np.split(idx, cuts) if len(g)]
+    if len(groups) < 2:
+        return []
+    out = []
+    for g in groups:
+        sub = st[g]
+        wg = (exp_snr[g] ** 2)[:, None, None] * np.isfinite(sub)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            im = np.nansum(np.nan_to_num(sub) * wg, 0) / wg.sum(0)
+        im[wg.sum(0) == 0] = np.nan
+        out.append((g, im))
+    return out
+
+
+def _noise(im, r_in=5):
+    """Robust noise of a tile from the pixels away from its centre."""
+    n = im.shape[0]
+    yy, xx = np.mgrid[:n, :n] - n // 2
+    v = im[(np.hypot(xx, yy) > r_in) & np.isfinite(im)]
+    if v.size < 20:
+        v = im[np.isfinite(im)]
+    if not v.size:
+        return 1.0
+    s = 1.4826 * float(np.median(np.abs(v - np.median(v))))
+    return s if s > 0 else (float(np.std(v)) or 1.0)
+
+
+def _smooth(im, sigma=1.0):
+    """Light smoothing for display (about the size of a star), ignoring blanked pixels, which stay blanked."""
+    from scipy.ndimage import gaussian_filter
+    ok = np.isfinite(im)
+    num = gaussian_filter(np.where(ok, im, 0.0), sigma)
+    den = gaussian_filter(ok.astype(float), sigma)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = num / den
+    out[~ok] = np.nan
+    return out
+
+
+def site_sheet(c, st, mean, med, maglim):
+    """What the public site shows for one lead: the two stacks, partial stacks along the night when the object
+    is too faint for single images, then only the single images where it could be seen (not blanked, deep
+    enough). Every tile on one brightness scale in noise units, so a shallow image does not look like a
+    detection. No positions or times. Returns (tiles [(label, image)], summary dict)."""
+    masked, exp_snr, good = tile_quality(maglim, st, c.get("mag", np.nan))
+    # partial stacks only when single images are not already clear on their own
+    clear = good.sum() >= 4 and float(np.median(exp_snr[good])) >= PART_SNR
+    parts = [] if clear else partial_stacks(st, masked, exp_snr)
+    tiles = [("all, average", mean), ("all, median", med)]
+    tiles += [(f"part {j + 1}/{len(parts)}", im) for j, (g, im) in enumerate(parts)]
+    singles = np.where(good)[0]
+    if len(singles) > SITE_SINGLE_MAX:       # keep the deepest, shown in time order
+        singles = np.sort(singles[np.argsort(-exp_snr[singles])[:SITE_SINGLE_MAX]])
+    tiles += [(f"image {t + 1}", st[t]) for t in singles]
+    info = dict(images=int(len(st)), singles_shown=int(len(singles)), parts=[int(len(g)) for g, _ in parts],
+                blanked=int((masked > SITE_MASK_MAX).sum()),
+                too_shallow=int(((masked <= SITE_MASK_MAX) & ~(exp_snr >= SITE_SNR_MIN)).sum()),
+                depth_known=bool(np.isfinite(exp_snr).any()))
+    return tiles, info
+
+
+def site_note(info):
+    """One plain sentence for under the sheet."""
+    n, k, p = info["images"], info["singles_shown"], info["parts"]
+    s = f"{n} images in all. "
+    if p:
+        s += f"Partial stacks: the night split into {len(p)} parts, each added up along the motion. "
+    if k:
+        s += f"Single images: {k} of {n} are deep enough and clear enough to show it on their own."
+    elif info["depth_known"]:
+        s += "Too faint to see in any single image: only added-up images show it."
+    else:
+        s += "Single images are not shown."
+    return s
+
+
+def plot_site_sheet(path, c, st, mean, med, maglim, ncol=8):
+    """The public site's version of the candidate sheet (see site_sheet); also writes <path>.json (summary)."""
+    tiles, info = site_sheet(c, st, mean, med, maglim)
+    ncol = max(2, min(ncol, len(tiles)))
+    nrow = int(np.ceil(len(tiles) / ncol))
+    cmap = plt.get_cmap("gray").with_extremes(bad="#5a6070")   # blanked pixels (stars, edges): blue-grey, not white
+    fig = plt.figure(figsize=(ncol * 1.05, nrow * 1.25 + 0.55), facecolor="white")
+    for k, (label, im) in enumerate(tiles):
+        r, q = divmod(k, ncol)
+        ax = fig.add_axes([q / ncol + 0.004, 1 - (r + 1) * 1.25 / (nrow * 1.25 + 0.55) + 0.02 / nrow,
+                           1 / ncol - 0.008, 1.0 / (nrow * 1.25 + 0.55)])
+        z = _smooth(im)
+        z = np.ma.masked_invalid(z / _noise(z))
+        ax.imshow(z, origin="lower", cmap=cmap, vmin=SITE_VMIN, vmax=SITE_VMAX, interpolation="nearest")
+        ax.set_xticks([]), ax.set_yticks([])
+        for sp in ax.spines.values():
+            sp.set_color("#c33" if k < 2 else "#36c" if label.startswith("part") else "#999")
+        ax.set_title(label, fontsize=7, pad=2)
+    import textwrap
+    fig.text(0.01, 0.01, textwrap.fill(site_note(info), ncol * 22), fontsize=7, color="#444")
+    fig.savefig(path, dpi=100)
+    plt.close(fig)
+    Path(str(path).replace(".png", ".json")).write_text(json.dumps(info))
+    return info
+
+
 def mark_aliases(cands, radius_px=6.0, frac=0.25, lh_ratio=0.6, log=print):
     """A weaker track that runs within radius_px of a much stronger track in >= frac of the epochs mostly
     collects that object's light where the two paths cross (or is a partial copy of it): flag it as an
@@ -457,6 +599,11 @@ def write_outputs(outdir, stack, cands, meta_info, log=print, max_plots=60):
         if "_st" not in c:      # stamps are only kept for top-ranked/passing tracks; recompute
             _, c["_st"], c["_mean"], c["_med"] = metrics(stack, c)
         plot_candidate(outdir / "cands" / f"{c['id']:04d}.png", stack, c, c["_st"], c["_mean"], c["_med"])
+        try:
+            plot_site_sheet(outdir / "cands" / f"{c['id']:04d}_site.png", c, c["_st"], c["_mean"], c["_med"],
+                            getattr(stack, "maglim", None))
+        except Exception as e:       # display only: never let it stop a search report
+            print(f"site picture for #{c['id']} failed: {e!r}", flush=True)
     # html
     h = [f"<html><head><meta charset='utf-8'><title>{html.escape(meta_info['name'])}</title>",
          "<style>body{font-family:sans-serif}table{border-collapse:collapse}td,th{border:1px solid #ccc;"
