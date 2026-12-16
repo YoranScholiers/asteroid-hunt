@@ -94,6 +94,19 @@ to operate the project and the rules that are not in the README. Private/infra n
 - **Updating a machine**: `scripts/update.sh` (pull, rebuild only what changed, wait for an idle queue, restart the
   dashboard, then recreate the worker: the worker shares the dashboard's network, so it must come after).
   `--check` = dry run, `--now` = don't wait. RTX 50 cards get torch cu128 (sm_120) at build time.
+- **Pinned versions + monthly update check** (user, 2026-12-16): the worker image installs exactly
+  `requirements-worker.lock` (pip constraints; taken from the image that ran the validated searches) and KBMOD's build
+  tools from `requirements-build.lock`; KBMOD by `KBMOD_REF`, base images (CUDA, ubuntu, python-alpine) by digest in
+  the Dockerfile. Never edit the locks by hand. `scripts/update_check.sh` (host timer `asteroid-update-check`, daily
+  03:40, works only when the last check is >= 28 days old; `--force`, `--full`, `--candidate IMG`, `--refs N`) builds
+  `asteroid-hunt/kbmod:candidate-<date>` + `server:candidate-<date>` with the newest versions (never :latest, never
+  restarts anything), runs the unit tests in both images and reference searches (`--offline --prototype --seed 1`,
+  ARCHIVED, names `*_upd<stamp>_cur/_cand`; GPU lock like jobs) on 2019-07-08 c27 (asteroid speeds) and the
+  2013-08-06 Neptune field c28 (distant speeds), compares them (`hunt/updatecheck.py`: identical / same within small
+  tolerances / different) and writes `$DATA_DIR/updates/<date>/report.md`. Push (normal priority) ONLY when an update
+  passed everything and waits for the user's yes; else one line in the quiet daily summary. Adopting (only after the
+  user's yes): `scripts/update_check.sh --adopt $DATA_DIR/updates/<date>`, run tests, commit, push, `scripts/update.sh`.
+  Candidate images are never deleted automatically (~23 GB each, mostly shared layers): mention old ones to the user.
 - Dashboard job lists show plain words (`hunt/jobwords.py`: title, where, one sentence per option; follow-up pieces
   read from their first log lines); the exact command is on hover / under "exact command". New options: add words there.
 - **Image cleaning default** (user, 2026-12-16): DECam searches leave out the noisiest 20% of a night's exposures

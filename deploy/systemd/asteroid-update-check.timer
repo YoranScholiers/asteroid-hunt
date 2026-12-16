@@ -1,0 +1,10 @@
+[Unit]
+Description=asteroid-hunt library update check: looks daily, works only when the last check is >= 28 days old
+
+[Timer]
+OnCalendar=*-*-* 03:40
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -15,6 +15,15 @@ host, the user's own login) look into failed jobs and write a short report-only 
 tools, 15 min per report, at most 2 per day (`MAX_PER_DAY`). Install like the other user units:
 `systemctl --user enable --now asteroid-escalate.timer`.
 
+## Library update check (optional)
+`asteroid-update-check.{service,timer}`: daily at 03:40, `scripts/update_check.sh` does real work only when the last
+check is at least 28 days old. It builds candidate images with the newest library versions (the normal images keep
+the exact versions in `requirements-worker.lock`), runs the tests and two reference searches on cached images in both
+images, and writes a report to `$DATA_DIR/updates/<date>/report.md`. It never adopts an update and never restarts a
+container: a passing update is proposed (one ntfy message); `scripts/update_check.sh --adopt <dir>` then copies its
+versions into the repo, and `scripts/update.sh` rebuilds once no job is running.
+Install: `systemctl --user enable --now asteroid-update-check.timer`.
+
 ## Work server + worker (first version, not in use yet)
 `workserver/compose.yaml`: the work server (`hunt/server.py` + `hunt/ledger.py`, standard library, ~20 MB RAM,
 capped at 128 MB) for a home server. `workserver/worker.service`: the PC side (`hunt/worker.py`), which only connects

@@ -31,7 +31,7 @@ version=$(git describe --always --dirty 2>/dev/null || echo dev)
 # the image's creation time is compared with the commit time (a cached rebuild keeps the old time).
 state=.git/update-state; touch "$state"
 inputs_server=(Dockerfile hunt/__init__.py hunt/ledger.py hunt/server.py hunt/worker.py hunt/bundle.py)
-inputs_big=(Dockerfile $(git ls-files 'requirements*.txt' pyproject.toml))
+inputs_big=(Dockerfile $(git ls-files 'requirements*.txt' 'requirements*.lock' pyproject.toml))
 current() {
   local img=$1; shift
   local last; last=$(git log -1 --format=%H -- "$@")

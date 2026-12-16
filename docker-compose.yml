@@ -1,8 +1,8 @@
 # Shared settings for every service (GPU access, volumes). Services below add ports/commands.
+x-build: &build
+    context: .
+    target: worker                     # the big image (GPU, astronomy); `server` is the small one
 x-hunt: &hunt
-    build:
-      context: .
-      target: worker                   # the big image (GPU, astronomy); `server` is the small one
     image: asteroid-hunt/kbmod:latest
     environment:
       - JUPYTER_TOKEN=${JUPYTER_TOKEN:?set JUPYTER_TOKEN in .env}
@@ -50,6 +50,7 @@ x-hunt: &hunt
 services:
   kbmod:                               # Jupyter + `docker compose run --rm kbmod python -m hunt ...`
     <<: *hunt
+    build: *build
     container_name: asteroid-hunt
     ports:
       - "127.0.0.1:8888:8888"          # Jupyter, localhost only
@@ -57,11 +58,21 @@ services:
 
   dashboard:                           # web UI: http://127.0.0.1:8890/?token=<JUPYTER_TOKEN>
     <<: *hunt
+    build: *build
     container_name: asteroid-hunt-dashboard
     command: ["python", "-m", "hunt.dashboard"]
     ports:
       - "127.0.0.1:8890:8890"          # localhost only
     restart: unless-stopped
+
+  # Monthly library-update check (scripts/update_check.sh): tests + reference searches in a GIVEN image
+  # (CHECK_IMAGE = the current or the candidate image), as one-off `docker compose run` containers. Never started
+  # by `up`; nothing is built under this name. Searches take the same GPU lock as jobs, so they wait their turn.
+  updatecheck:
+    <<: *hunt
+    profiles: ["updatecheck"]
+    image: ${CHECK_IMAGE:-asteroid-hunt/kbmod:latest}
+    command: ["true"]
 
   # --- Work server + worker agent (both from the small `server` image; build with scripts/build_images.sh) ---
   # Off by default (profiles). Two setups:

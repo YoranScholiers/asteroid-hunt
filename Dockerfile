@@ -1,7 +1,11 @@
-ARG CUDA_IMAGE=nvidia/cuda:12.6.3-devel-ubuntu24.04
+# Base images are pinned by digest (the exact build of the tag), so a rebuild starts from the same files.
+# scripts/update_check.sh (monthly) tries newer builds of the same tags and reports; see requirements-worker.lock.
+ARG CUDA_IMAGE=nvidia/cuda:12.6.3-devel-ubuntu24.04@sha256:392c0df7b577ecae17a17f6ba7f2009c217bb4422f8431c053ae9af61a8c148a
+ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+ARG PY_IMAGE=python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d
 # Find_Orb (Bill Gray, projectpluto.com): orbit fitting for linked objects. Built in its own stage from
 # pinned commits; `fo` (non-interactive) and `find_orb` (terminal UI) end up in /opt/findorb/bin.
-FROM ubuntu:24.04 AS findorb
+FROM ${UBUNTU_IMAGE} AS findorb
 ARG JPL_EPH_REF=a73f25e54d02b99b1c0d9a9d6c61acfbb2fa3a26
 ARG LUNAR_REF=110ab53d46e3e5f1952318360e7bb01cb4884674
 ARG SAT_CODE_REF=2814ea074e814d0f69b4ec1aab03425ea7a6d342
@@ -31,7 +35,7 @@ RUN mkdir -p $P/de440 && curl -fsSL -A "asteroid-hunt/0.1 (python-requests)" \
 # SERVER image (target `server`, ~60 MB): the work server (hunt/server.py + hunt/ledger.py) and the small worker
 # agent (hunt/worker.py) need only the Python standard library. No GPU, no astronomy libraries: it fits a NAS with
 # little memory. Build both images together with scripts/build_images.sh (same version tag on both).
-FROM python:3.13-alpine AS server
+FROM ${PY_IMAGE} AS server
 ARG UID=1000
 ARG GID=1000
 ARG VERSION=dev
@@ -70,26 +74,36 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         python3 python3-venv python3-dev build-essential git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-RUN python3 -m venv $VIRTUAL_ENV && pip install --upgrade pip wheel
+# Python packages: exact versions from requirements-worker.lock (+ requirements-build.lock for KBMOD's build
+# tools). PIP_LOCK=0 empties both (newest versions): only scripts/update_check.sh does that, for a CANDIDATE image;
+# UPDATE_STAMP makes such a build fetch again instead of reusing cached layers.
+ARG PIP_LOCK=1
+ARG UPDATE_STAMP=
+COPY requirements-worker.lock requirements-build.lock /opt/req/
+RUN if [ "${PIP_LOCK}" = 0 ]; then echo "candidate build ${UPDATE_STAMP}: newest versions"; \
+        : > /opt/req/requirements-worker.lock; : > /opt/req/requirements-build.lock; fi
+ARG PIP_LOCKS="-c /opt/req/requirements-worker.lock --build-constraint /opt/req/requirements-build.lock"
+RUN python3 -m venv $VIRTUAL_ENV && pip install -c /opt/req/requirements-worker.lock --upgrade pip wheel setuptools
 
 # Build KBMOD from source
 RUN git clone https://github.com/dirac-institute/kbmod.git /opt/kbmod \
     && cd /opt/kbmod && git checkout ${KBMOD_REF} && git submodule update --init --recursive \
     && sed -i "s/CUDA_ARCHITECTURES \"all\"/CUDA_ARCHITECTURES \"${CUDA_ARCH}\"/" /opt/kbmod/CMakeLists.txt \
-    && pip install "/opt/kbmod[analysis]"
+    && pip install $PIP_LOCKS "/opt/kbmod[analysis]"
 
 # KBMOD allows torch <= 2.7.1, and that version's default (CUDA 12.6) build has no code for RTX 50 cards (sm_120:
-# "no kernel image is available"). For those cards swap in the same torch version built with CUDA 12.8.
+# "no kernel image is available"). For those cards swap in the same torch version built with CUDA 12.8
+# (not from the lock: the cu128 build needs other nvidia-* helper packages).
 RUN if [ "${CUDA_ARCH}" -ge 100 ]; then \
       pip install "torch==2.7.1+cu128" "torchvision==0.22.1+cu128" --extra-index-url https://download.pytorch.org/whl/cu128 \
       && python -c "import torch; a = torch._C._cuda_getArchFlags(); print(a); assert 'sm_120' in a"; \
     fi
 
 # Astro + notebook tooling
-RUN pip install astropy astroquery sep jupyterlab
+RUN pip install $PIP_LOCKS astropy astroquery sep jupyterlab
 
 # Official IAU ADES tools (valsubmit etc.): check PSV/XML files against the MPC's schema before submitting
-RUN pip install iau-ades
+RUN pip install $PIP_LOCKS iau-ades
 
 # Find_Orb from the build stage above (`fo` copies its data files to ~/.find_orb on first use)
 COPY --from=findorb /opt/findorb /opt/findorb

@@ -1,0 +1,8 @@
+# Tools pip uses only while BUILDING KBMOD (its pyproject build-system requires; pip --build-constraint).
+# They are not in the image afterwards. Updated together with requirements-worker.lock by scripts/update_check.sh.
+cmake==4.5.1
+packaging==26.4
+pybind11==3.1.0
+setuptools==84.2.1
+setuptools-scm==10.3.4
+vcs-versioning==2.6.0

@@ -1,0 +1,12 @@
+[Unit]
+Description=asteroid-hunt library update check (monthly; builds a candidate image, never adopts it)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/asteroid-hunt
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# low priority: the build and the tests must not slow down searches much (the searches wait for the GPU lock)
+Nice=15
+IOSchedulingClass=idle
+ExecStart=%h/asteroid-hunt/scripts/update_check.sh
+TimeoutStartSec=12h
