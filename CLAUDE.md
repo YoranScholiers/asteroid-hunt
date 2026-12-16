@@ -132,7 +132,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   image's maglim), one brightness scale in noise units. The site uses it (`export._site_sheet`; runs without it: only
   the two stacks). Other-night looks that are 'too shallow' or mostly blanked (recover `masked_frac`/`masked_centre`)
   show a grey "nothing usable" box (`export._usable_look`); verdicts and evidence unchanged. Full sheets stay on the
-  dashboard. Old runs get site sheets from a `revet`.
+  dashboard. Old runs: `scripts/site_pictures.py <run...>` (kbmod service, cached images, GPU lock; writes ONLY
+  cands/<id>_site.*), not a revet: a revet rewrites run.json and drops `followup_auto`, so the autopilot would redo
+  the whole follow-up (downloads, pings). Done 2026-12-16 for the 11 runs with leads on the site.
 - `decam-night` skips CCD/mode runs that already finished (`--redo` forces). `ades-link` exits 4 when a night is too
   faint to measure: that goes to the daily summary, not a FAILED push. New links are pushed as ONE grouped message.
 
