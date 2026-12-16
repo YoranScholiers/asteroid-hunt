@@ -110,7 +110,7 @@ class TestExport(unittest.TestCase):
         finally:
             X.OBJ_BACK.clear()
         self.assertEqual(objs[f"{ka}-20"]["also"], [dict(id=11, day="1 Sep", href=f"object.html?k={kb}&id=11")])
-        self.assertIn("lead #20 of 31 Aug: the same object", objs[f"{kb}-11"]["rows"][0]["cap"][0])
+        self.assertIn("by the search of 31 Aug, as lead #20", objs[f"{kb}-11"]["rows"][0]["cap"][0])
         rows, also, counts = X._auto_finds([], [a, b], objs)
         self.assertEqual(len(rows), 1)
         self.assertIn("seen on two nights", rows[0]["title"])
@@ -118,6 +118,23 @@ class TestExport(unittest.TestCase):
         rows, also, counts = X._auto_finds([], [a3], {})
         self.assertIn("seen on three nights", rows[0]["title"])
         self.assertIn("7 Jul and 8 Jul", rows[0]["text"])
+
+    def test_sightings_in_date_order(self):
+        """Object page rows are sorted by night (search detections first, then g, r, i looks, colour last) and the
+        sort keys are not published."""
+        X = self.X
+        o = dict(rows=[dict(day="1 Sep", _n="2019-09-01", _o=(0,)), dict(day="31 Aug", _n="2019-08-31", _o=(1, 2)),
+                       dict(day="31 Aug", _n="2019-08-31", _o=(1, 0)), dict(day="1 Sep", _n="2019-09-01", _o=(1, 1)),
+                       dict(day="31 Aug", _n="2019-08-31", _o=(0,)), dict(day="31 Aug", _n="2019-08-31", _o=(9,)),
+                       dict(day="2 Jan", _n="2020-01-02", _o=(1, 0))])
+        X._date_order(o)
+        self.assertEqual([(r["day"]) for r in o["rows"]], ["31 Aug"] * 4 + ["1 Sep"] * 2 + ["2 Jan"])
+        self.assertEqual(o["rows"][0], dict(day="31 Aug"))
+        self.assertFalse(any("_n" in r or "_o" in r for r in o["rows"]))
+        self.assertEqual(X._own_search_words("= #20 of 31 Aug, unknown there too"),
+                         "that night's own search found it too: lead #20")
+        self.assertEqual(X._own_search_words("= #9 of 1 Sep, already reported by others"),
+                         "that night's own search found it too: lead #9 (already reported by others)")
 
     def test_stale_files_removed_status_kept(self):
         self.X.export(self.out, log=lambda *a: None)

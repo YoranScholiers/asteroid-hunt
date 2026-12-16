@@ -468,7 +468,7 @@ def _evidence(i, fol):
     why = [f"seen {len(seen)} time{'s' if len(seen) > 1 else ''}: {len(nights)} night{'s' if len(nights) > 1 else ''}"
            + (f", filter{'s' if len(filters) > 1 else ''} {', '.join(filters)}" if filters else "")]
     if other:
-        why.append(f"clearest on another night: S/N {max(o[1] for o in other):.0f}")
+        why.append(f"clearest on another night: signal {max(o[1] for o in other):.0f} times the noise")
     if indep:
         why.append("the other night's own search found it too")
     if other and not trusted:
@@ -479,6 +479,26 @@ def _evidence(i, fol):
 ID_NEW = "unknown to JPL and MPC"
 FOLLOW_WORDS = {"recovered": "found again", "inconclusive": "maybe seen", "unclear": "not clear",
                 "not seen": "not found"}
+PAGE_WORDS = dict(FOLLOW_WORDS, recovered="found", inconclusive="maybe seen, too faint to be sure",       # object page: full sentences
+                  **{"too shallow": "the images are not deep enough to tell", "off CCD": "it fell outside the images"})
+SNR_SHOWN = ("recovered", "inconclusive")      # a signal-to-noise for 'not found' reads like a detection
+FILTER_ORDER = "grizY"
+
+
+def _own_search_words(same_as):
+    """'= #20 of 31 Aug, unknown there too' -> 'that night's own search found it too: lead #20' (+ its identity)."""
+    head, _, who = str(same_as).partition(", ")
+    num = head.split(" of ")[0].replace("=", "").strip()
+    return f"that night's own search found it too: lead {num}" + (
+        f" ({who})" if who and who != "unknown there too" else "")
+
+
+def _date_order(o):
+    """Object page sightings in date order (within a night: the search's own detections, then the follow-up looks
+    from blue to red filters, then colour pictures). The sort keys are dropped: they are not published."""
+    rows = o.get("rows") or []
+    keyed = [(str(r.pop("_n", "")), tuple(r.pop("_o", (5,))), k, r) for k, r in enumerate(rows)]
+    o["rows"] = [r for *_, r in sorted(keyed, key=lambda x: x[:3])]
 
 
 def _followups(d, leads_only=True):
@@ -582,10 +602,11 @@ def _object_data(i, r, cid, fol, out, mag, imgs, lead):
     d, k, night = i["_dir"], lead["k"], lead["night"]
     g = lambda col: r[col] if col in r.colnames else None
     filt = f", filter {i.get('filter')}" if i.get("filter") else ""
-    rows = [dict(day=_day(night), img=lead["img"], full=lead["full"], href=None, link=None,
+    nimg = len(i.get('_exp') or []) or i.get('epochs')
+    rows = [dict(day=_day(night), img=lead["img"], full=lead["full"], href=None, link=None, _n=night, _o=(0,),
                  short=f"{_day(night)} · {i.get('filter') or ''} · found".replace(" ·  ·", " ·"),
-                 cap=[f"found by the search ({_detector(i)}{filt})",
-                      f"{len(i.get('_exp') or []) or i.get('epochs')} images added up"])]
+                 cap=[f"Discovered here by the search{filt}",
+                      f"{nimg} exposures added up along its motion · {_detector(i)}"])]
     for fu in fol:
         img = full = None
         if fu["png"] is not None:
@@ -598,16 +619,19 @@ def _object_data(i, r, cid, fol, out, mag, imgs, lead):
         link = None
         if fu.get("other"):
             orun, oid = fu["other"]
-            link = dict(href=f"night.html?d={fu['night']}#{_key(orun)}-{int(oid)}", text=fu["same_as"])
+            link = dict(href=f"night.html?d={fu['night']}#{_key(orun)}-{int(oid)}", text=_own_search_words(fu["same_as"]))
         same = fu["night"] == night
-        word = FOLLOW_WORDS.get(fu["verdict"], fu["verdict"])
-        if same:
-            word = "same night, other filter: " + word.replace("found again", "seen")
-        snr = f", S/N {fu['snr']:.1f}" if fu.get("snr") else ""
-        det = f" · detector {fu['ccd']}" if fu.get("ccd") else ""
-        rows.append(dict(day=_day(fu["night"]), img=img, full=full, href=None, link=link,
-                         short=f"{_day(fu['night'])} · {fu['filter']} · {word.split(': ')[-1]}",
-                         cap=[f"{word}{snr}{det} · filter {fu['filter']}"]))
+        word = PAGE_WORDS.get(fu["verdict"], fu["verdict"])
+        if same and word == "found":
+            word = "seen"
+        what = (f"Same night, other filter ({fu['filter']}): {word}" if same else
+                f"Looked for where its motion predicts, filter {fu['filter']}: {word}")
+        how = ([f"signal {fu['snr']:.0f} times the noise"] if fu.get("snr") and fu["verdict"] in SNR_SHOWN else []) + \
+            ([f"detector {fu['ccd']}"] if fu.get("ccd") else [])
+        rows.append(dict(day=_day(fu["night"]), img=img, full=full, href=None, link=link, _n=fu["night"],
+                         _o=(1, FILTER_ORDER.find(str(fu["filter"])[:1]) % 99),
+                         short=f"{_day(fu['night'])} · {fu['filter']} · {word}",
+                         cap=[what] + ([" · ".join(how)] if how else [])))
     # colour pictures: this lead's, and those made from the same object's detection on another night
     srcs = [(d, cid)] + list(dict.fromkeys((RUNS / fu["other"][0], int(fu["other"][1])) for fu in fol
                                            if fu.get("other")))
@@ -623,15 +647,17 @@ def _object_data(i, r, cid, fol, out, mag, imgs, lead):
                 full = f"{_key(sd.name)}_{fsrc.name}"
                 _copy(fsrc, out / "img" / full)
                 imgs.add(full)
-            rows.append(dict(day=_day(cnight), img=small, full=full, href=None, link=None,
+            rows.append(dict(day=_day(cnight), img=small, full=full, href=None, link=None, _n=cnight, _o=(9,),
                              short=f"{_day(cnight)} · colour",
-                             cap=["colour (i, r, g = red, green, blue; the Sun's colour = white)"]))
+                             cap=["Colour picture: filters i, r and g shown as red, green and blue",
+                                  "an object with the Sun's colour looks white"]))
     for brun, bid, bnight in OBJ_BACK.get((d.name, cid), []):
         bk = _key(brun)
         has = (RUNS / brun / "cands" / f"{bid:04d}.png").exists()
         rows.insert(0, dict(day=_day(bnight), img=f"{bk}_{bid:04d}_s.png" if has else None, full=None,
-                            href=f"object.html?k={bk}&id={bid}", link=None,
-                            cap=[f"seen before: lead #{bid} of {_day(bnight)}, found here again by its follow-up"]))
+                            href=f"object.html?k={bk}&id={bid}", link=None, _n=bnight, _o=(0,),
+                            cap=[f"Discovered on its own by the search of {_day(bnight)}, as lead #{bid}",
+                                 "that lead's follow-up then found this one; click for its page"]))
     ident = _identity(d).get(cid, "")
     later = [f"{fu['same_as']}" for fu in fol if fu.get("same_as") and "unknown there too" not in fu["same_as"]]
     if ident and later:
@@ -809,9 +835,8 @@ def _merge_same(leads, objs):
             for x in bl:
                 if row.get("href") == f"object.html?k={x['k']}&id={x['id']}":
                     fl = ", ".join(x["filters"])
-                    row["cap"] = [f"lead #{x['id']} of {x['day']}: the same object, seen there {x['sightings']} "
-                                  f"time{'s' if x['sightings'] > 1 else ''}" + (f" (filters {fl})" if fl else "")
-                                  + "; its follow-up found it here", f"{x['ev']} evidence"]
+                    row["cap"] = [f"Discovered on its own by the search of {x['day']}, as lead #{x['id']}",
+                                  "that lead's follow-up then found this one; click for its page"]
         if EV_RANK[b["ev"]] < EV_RANK[me["ev"]]:
             me.update(ev=b["ev"], sightings=b["sightings"], nights=b["nights"], filters=b["filters"], on=b["on"],
                       why=[f"same object as lead #{b['id']} of {b['day']}"] + b["why"])
@@ -1216,6 +1241,7 @@ def export(out="/data/site", log=print):
                            leads=sum(i.get("n_pass") or 0 for i in rs), notes=notes))
     _merge_same(all_leads, objs)
     for key, o in objs.items():
+        _date_order(o)
         files[f"data/objects/{key}.json"] = _json(o)
     for p, (k, cid) in stubs.items():      # only for leads that still are leads
         if f"{k}-{cid}" in objs:

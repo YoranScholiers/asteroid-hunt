@@ -218,9 +218,10 @@ async function object() {
     (o.also && o.also.length ? `<p>Also found by the search of another night: ` + o.also.map(x =>
       `<a href="${E(x.href)}">lead #${x.id} of ${E(x.day)}</a>`).join(", ") + ` (the same object).</p>` : "") +
     `<dl>${o.dl.map(([a, b]) => `<dt>${E(a)}</dt><dd>${E(b)}</dd>`).join("")}</dl>` +
-    `<h2>Every sighting</h2><p class="small mute">Each image is many exposures added up along the motion. Other ` +
-    `nights: the place where the lead should be, given its motion, searched the same way (click for the details: ` +
-    `left the stacked image, right how strongly each nearby position responds).</p>` +
+    `<h2>Every sighting</h2><p class="small mute">In date order. Each picture is many exposures of one night added ` +
+    `up along the object's motion, so it shows as a dot. On other nights we look where its motion says it should ` +
+    `be, in the same way. "Signal 20 times the noise" means a clear detection; about 5 is the edge of the noise. ` +
+    `Click a picture for the details (left: the added-up image, right: how strongly each nearby spot responds).</p>` +
     `<div class="pairs col">${o.rows.map(row).join("")}</div>`;
 }
 
