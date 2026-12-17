@@ -80,6 +80,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   (frames, growing stack); <= 24 candidates incl. up to 6 known objects. Private: shows positions, so never export
   it (a test checks export.py does not mention views). Dashboard run page: "Show what the search saw" button.
 - Archiving a run (dashboard) asks for a reason, stored in `runs/<run>/ARCHIVED` as `archived <time> (<reason>)`.
+- **Lead/link names** (2026-12-18): run names can hold `+` (multi_<night>+1n_...). Build or cut `run#id` leads and
+  `+`-joined link keys ONLY with `hunt/names.py` (join_members, split_members, parse_member, safe_filename, url_part);
+  tests/test_names.py fails on a hand-written split("+") / split("#")[...] / partition("#") in hunt/.
 - `revet <run>` re-applies the cuts from `search_results.npz` (no search, no download). Use it after changing
   vetting code. Re-run injection/scramble runs too, to check that the change doesn't hurt completeness or false positives.
 
