@@ -66,17 +66,24 @@ def _get(url, tries=3, **kw):
             time.sleep(20 * (k + 1))
 
 
+def _hms(x, decimals, wrap=None):
+    """x >= 0 (hours or degrees) -> (a, b, 'ss.s..'), rounded ONCE to the shown precision so the seconds never read
+    60 (2026-12-17: the MPC rejected 'Dec -01 24 60.00'). wrap=24 for RA (24h -> 0h)."""
+    q = 10 ** decimals
+    a, r = divmod(round(x * 3600 * q), 3600 * q)
+    b, c = divmod(r, 60 * q)
+    if wrap is not None:
+        a %= wrap
+    return a, b, f"{c / q:0{decimals + 3}.{decimals}f}"
+
+
 def _sex(v, ra):
     """deg -> 'hh-mm-ss.ss' (RA) or 'dd-mm-ss.s' with 'M' for negative (Dec), as sb_ident wants."""
-    c = SkyCoord(v if ra else 0, 0 if ra else v, unit="deg")
     if ra:
-        h, m, s = c.ra.hms
-        return f"{int(h):02d}-{int(m):02d}-{s:05.2f}"
-    d = c.dec.deg
-    a = abs(d)
-    dd, mm = int(a), int((a - int(a)) * 60)
-    ss = (a - dd - mm / 60) * 3600
-    return f"{'M' if d < 0 else ''}{dd:02d}-{mm:02d}-{ss:04.1f}"
+        h, m, s = _hms((float(v) % 360) / 15, 2, wrap=24)
+        return f"{h:02d}-{m:02d}-{s}"
+    dd, mm, ss = _hms(abs(float(v)), 1)
+    return f"{'M' if v < 0 else ''}{dd:02d}-{mm:02d}-{ss}"
 
 
 def sb_ident(ra_c, dec_c, hw_ra, hw_dec, mjd, mpc_code):
@@ -122,14 +129,10 @@ def obs80(desig, mjd, ra, dec, mag, band, code):
     t = Time(mjd, format="mjd").utc
     day = t.datetime.day + (t.mjd % 1)
     date = f"{t.datetime.year:04d} {t.datetime.month:02d} {day:09.6f}"
-    c = SkyCoord(ra, dec, unit="deg")
-    h, m, s = c.ra.hms
-    rs = f"{int(h):02d} {int(m):02d} {s:06.3f}"
-    sign = "-" if dec < 0 else "+"
-    a = abs(dec)
-    dd, mm = int(a), int((a - int(a)) * 60)
-    ss = (a - dd - mm / 60) * 3600
-    ds = f"{sign}{dd:02d} {mm:02d} {ss:05.2f}"
+    h, m, s = _hms((float(ra) % 360) / 15, 3, wrap=24)
+    rs = f"{h:02d} {m:02d} {s}"
+    dd, mm, ss = _hms(abs(float(dec)), 2)
+    ds = f"{'-' if dec < 0 else '+'}{dd:02d} {mm:02d} {ss}"
     mg = f"{mag:4.1f} " if np.isfinite(mag) else "     "
     line = f"{'':5s}{desig[:7]:7s}  C{date:17s}{rs:12s}{ds:12s}{'':9s}{mg:5s}{band[:1]:1s}{'':6s}{code:3s}"
     assert len(line) == 80, (len(line), line)
