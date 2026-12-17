@@ -597,7 +597,8 @@ def cmd_ades_link(a):
     members: run#id ... Writes $DATA/ades_drafts/<trksub>_<nights>.psv and .orbit.txt. Never submits."""
     from . import ades as AD
     from . import orbit
-    members = [(m.split("#")[0], int(m.split("#")[1])) for m in a.members]
+    from .names import parse_member
+    members = [parse_member(m) for m in a.members]
     tsub = a.trksub or AD.trksub(*members[0])
     texts, nights, draft = [], [], False
     for run, cid in members:

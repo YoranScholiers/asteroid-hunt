@@ -26,6 +26,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
+from . import names
 
 DATA = Path("/data")
 STATE = DATA / "autopilot" / "state.json"
@@ -257,8 +258,8 @@ def send_digest(cfg, state, log=print, now=None):
 
 
 def link_members(key):
-    """'runA#1+runB#2' -> ['runA#1', 'runB#2']; run names may themselves hold '+' (multi_<night>+2n_...)."""
-    return re.findall(r"(?:^|\+)(.+?#\d+)(?=\+|$)", key)
+    """'runA#1+runB#2' -> ['runA#1', 'runB#2']; run names may themselves hold '+' (see hunt/names.py)."""
+    return names.split_members(key)
 
 
 def _new_links(state):
@@ -276,7 +277,7 @@ def _new_links(state):
             continue          # a known object
         if "REPORTED" in set(g["status"]) or not any(s in ("PASS", "UNCHECKED") for s in g["status"]):
             continue          # already reported to the MPC (by someone, or by us)
-        key = "+".join(sorted(f"{r['run']}#{r['id']}" for r in g))
+        key = names.join_members((r["run"], r["id"]) for r in g)
         if key in seen:
             continue
         seen.add(key)
@@ -304,7 +305,7 @@ def _links_message(links, queued_ok):
     """ONE message for all new multi-night links of a check (user, 2026-12-15: 12 separate pushes in one go).
     A link with a lead the user marked junk is called out: the mark may have been a mistake (user, 2026-12-16)."""
     from .marks import junk_members
-    junk = [k for k, *_ in links if junk_members(k.split("+"), DATA / "runs")]
+    junk = [k for k, *_ in links if junk_members(names.split_members(k), DATA / "runs")]
     note = ("" if not junk else
             (" It includes a lead you marked junk: was that a mistake? Please look." if len(links) == 1 else
              f" {len(junk)} of them include a lead you marked junk: was that a mistake? Please look."))
@@ -317,7 +318,7 @@ def _links_text(links, queued_ok):
         return (f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}."
                 + (" An ADES draft + orbit job is queued (Reports page when done)." if queued_ok else "")
                 + " Check the dashboard / Links page.")
-    fields = sorted({k.split("#")[0].rsplit("_c", 1)[0].replace("decam_", "") for k, *_ in links})
+    fields = sorted({names.parse_member(names.split_members(k)[0])[0].rsplit("_c", 1)[0].replace("decam_", "") for k, *_ in links})
     mags = [m for _, _, m, _ in links]
     return (f"{len(links)} unknown objects linked over several nights (mag {min(mags):.1f}-{max(mags):.1f}), "
             f"field(s): {', '.join(fields)}."

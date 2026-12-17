@@ -18,6 +18,7 @@ from pathlib import Path
 
 import numpy as np
 from astropy.table import Table
+from . import names
 
 RUNS = Path("/data/runs")
 ORBITS = Path("/data/links/orbits")
@@ -166,8 +167,8 @@ def link_orbits(t, log=print):
     for g in sorted(set(t["link"][t["n_nights"] >= 2])):
         rows = t[t["link"] == g]
         members = sorted((str(r["run"]), int(r["id"])) for r in rows)
-        key = "+".join(f"{r}#{i}" for r, i in members)
-        name = re.sub(r"[^A-Za-z0-9_.#+-]", "_", key)[:200]
+        key = names.join_members(members)
+        name = names.safe_filename(key)
         try:
             mags = {(str(r["run"]), int(r["id"])): float(r["mag"]) for r in rows}
             o = fit([track_psv(members, tsub=f"l{g}", mags=mags)])

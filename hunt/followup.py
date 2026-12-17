@@ -409,13 +409,14 @@ def fully_checked(t, cid, nights):
 def own_reports(run):
     """Lead id -> trkSub of our own MPC submissions (submissions.json members 'run#id')."""
     from .submissions import SUBS
+    from .names import parse_member
     out = {}
     try:
         for sub in json.loads(SUBS.read_text()) if SUBS.exists() else []:
             for m in sub.get("members", []):
-                r, _, cid = m.partition("#")
-                if r == run and cid.isdigit():
-                    out[int(cid)] = sub.get("trksub", "")
+                r, cid = parse_member(m)
+                if r == run:
+                    out[cid] = sub.get("trksub", "")
     except (OSError, ValueError):
         pass
     return out

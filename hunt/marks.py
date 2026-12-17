@@ -10,6 +10,7 @@ so later filter versions can be checked against these marks (does the new filter
 """
 import json
 from pathlib import Path
+from .names import parse_member
 
 RUNS = Path("/data/runs")
 JUNK = "artefact"          # the notes.json label the "junk" button writes
@@ -34,7 +35,7 @@ def junk_members(members, runs_dir=None):
     """The 'run#id' members (or (run, id) pairs) of a link that the user marked junk."""
     out, cache = [], {}
     for m in members:
-        run, cid = (m.split("#", 1) if isinstance(m, str) else m)
+        run, cid = parse_member(m)
         if run not in cache:
             cache[run] = junk_ids(run, runs_dir)
         if int(cid) in cache[run]:

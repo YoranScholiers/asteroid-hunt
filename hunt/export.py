@@ -839,11 +839,12 @@ def _identity(d):
             out[int(r["id"])] = "identity check incomplete"
     try:                         # our own reports (submissions.json members "run#id")
         from .submissions import SUBS
+        from .names import parse_member
         for sub in json.loads(SUBS.read_text()) if SUBS.exists() else []:
             for m in sub.get("members", []):
-                run, _, cid = m.partition("#")
-                if run == d.name and cid.isdigit():
-                    out[int(cid)] = "reported by us to the MPC"
+                run, cid = parse_member(m)
+                if run == d.name:
+                    out[cid] = "reported by us to the MPC"
     except (OSError, ValueError):
         pass
     return out
