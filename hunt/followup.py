@@ -434,17 +434,24 @@ MEM_ARCSEC = 10.0
 def _ades_sightings(trksub):
     out = []
     for f in sorted(ADES_DIR.glob(f"{trksub}_*.psv")):
-        lines = [ln.split("|") for ln in f.read_text().splitlines() if "|" in ln]
-        if not lines:
+        out += _ades_sightings_file(f)
+    return out
+
+
+def _ades_sightings_file(f):
+    """(mjd, ra, dec) of every observation line of an ADES .psv draft."""
+    lines = [ln.split("|") for ln in f.read_text().splitlines() if "|" in ln]
+    if not lines:
+        return []
+    hdr = [h.strip() for h in lines[0]]
+    out = []
+    for row in lines[1:]:
+        o = dict(zip(hdr, (x.strip() for x in row)))
+        try:
+            out.append(dict(mjd=float(Time(o["obsTime"].rstrip("Z"), scale="utc").mjd),
+                            ra=float(o["ra"]), dec=float(o["dec"])))
+        except (KeyError, ValueError):
             continue
-        hdr = [h.strip() for h in lines[0]]
-        for row in lines[1:]:
-            o = dict(zip(hdr, (x.strip() for x in row)))
-            try:
-                out.append(dict(mjd=float(Time(o["obsTime"].rstrip("Z"), scale="utc").mjd),
-                                ra=float(o["ra"]), dec=float(o["dec"])))
-            except (KeyError, ValueError):
-                continue
     return out
 
 
@@ -503,6 +510,25 @@ def seen_before(sights, rate, mem):
                 dt_h = abs(a["mjd"] - b["mjd"]) * 24
                 if dt_h <= 12 and _sep_moved(a, b, rate) <= MEM_ARCSEC + 2.0 * dt_h:
                     return label
+    return None
+
+
+def existing_draft(members):
+    """trkSub of an ADES draft already made (or submitted) for the object these link members ('run#id') describe,
+    by position (same night, moved along the lead's motion), else None (user, 2026-12-18: a re-searched field made
+    second drafts of the same objects under new names)."""
+    from .names import parse_member
+    mem = []
+    for f in sorted(ADES_DIR.glob("*.psv")):
+        sg = _ades_sightings_file(f)
+        if sg:
+            mem.append((f.name.split("_")[0], sg))
+    for m in members:
+        run, cid = parse_member(m)
+        sights, rate = sightings(run, int(cid), None)
+        hit = seen_before(sights, rate, mem)
+        if hit:
+            return hit
     return None
 
 

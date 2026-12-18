@@ -144,3 +144,18 @@ class TestAlertMemory(unittest.TestCase):
             F.remember([dict(mjd=1.0, ra=2.0, dec=3.0)], "r#5", mem)
             labels = [m[0] for m in F.alert_memory()]
         self.assertIn("r#5", labels)
+
+
+class TestExistingDraft(unittest.TestCase):
+    def test_draft_of_same_object_is_found(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from hunt import followup as F
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(F, "ADES_DIR", Path(d)), \
+                mock.patch.object(F, "sightings", lambda run, cid, t: ([dict(mjd=58727.125, ra=348.7, dec=-6.0)],
+                                                                        (0.0, 0.0))):
+            self.assertIsNone(F.existing_draft(["decam_x_c28#5"]))
+            (Path(d) / "trk9_2019-08-31.psv").write_text("permID |trkSub |obsTime |ra |dec\n|trk9 |"
+                                                        "2019-09-01T03:00:00Z |348.7 |-6.0\n")
+            self.assertEqual(F.existing_draft(["decam_x_c28#5"]), "trk9")

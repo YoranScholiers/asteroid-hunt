@@ -506,6 +506,11 @@ def _notify_tick(log):
     for key, nn, mag, rate in links:
         try:     # measured astrometry (ADES draft, never submitted) + orbit, as a normal queued job
             members = link_members(key)
+            from .followup import existing_draft
+            have = existing_draft(members)
+            if have:          # same object as a draft we already have (renumbered after a re-search)
+                digest(f"link {', '.join(members)}: same object as draft {have}; no new draft", "job", log)
+                continue
             submit("ades-link", members, f"ADES draft + orbit, object over {nn} nights")
         except Exception as e:
             queued_ok = False
