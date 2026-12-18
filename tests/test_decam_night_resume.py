@@ -35,7 +35,30 @@ class TestResume(unittest.TestCase):
                                             "decam_2019-09-01_348.7_-6.0_c35_mba"])
 
     def test_redo(self):
-        self.assertEqual(len(self.run_night(redo=True)), 4)
+        with mock.patch.object(cli, "_backup_run", lambda n: None):
+            self.assertEqual(len(self.run_night(redo=True)), 4)
+
+    def test_old_run_without_finish_time_is_kept(self):
+        """Runs from before 2026-12-15 have no finish time; with results they count as done (2026-12-18: such
+        runs were searched again and renumbered)."""
+        ran = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "RUNS", Path(d)), \
+                mock.patch.object(cli, "run_decam", lambda *a: ran.append(a[-1])):
+            for n in ("decam_2019-09-01_348.7_-6.0_c28", "decam_2019-09-01_348.7_-6.0_c28_mba"):
+                (Path(d) / n).mkdir()
+                (Path(d) / n / "run.json").write_text("{}")
+                (Path(d) / n / "candidates.ecsv").write_text("")
+            cli.cmd_decam_night(self.args())
+        self.assertEqual(ran, ["decam_2019-09-01_348.7_-6.0_c35", "decam_2019-09-01_348.7_-6.0_c35_mba"])
+
+    def test_backup_before_redo(self):
+        with tempfile.TemporaryDirectory() as d:
+            runs = Path(d) / "runs"
+            (runs / "decam_x_c28").mkdir(parents=True)
+            with mock.patch.object(cli, "RUNS", runs):
+                dest = cli._backup_run("decam_x_c28")
+            self.assertTrue(dest.exists() and not (runs / "decam_x_c28").exists())
+            self.assertIn("runs_superseded", str(dest))
 
 
 if __name__ == "__main__":

@@ -947,11 +947,27 @@ def night_run_names(night, ra, dec, ccds, modes=("tno", "mba"), suffix=""):
 
 
 def _finished(name):
-    """A search that ran to the end (run.json written with its finish time)."""
+    """A search that ran to the end: run.json with its finish time, or (older runs, before 2026-12-15, which have no
+    finish time) run.json plus candidates.ecsv (user, 2026-12-18: such runs were searched again and overwritten)."""
     try:
-        return bool(json.loads((RUNS / name / "run.json").read_text()).get("finished"))
+        info = json.loads((RUNS / name / "run.json").read_text())
     except (OSError, ValueError):
         return False
+    return bool(info.get("finished")) or (RUNS / name / "candidates.ecsv").exists()
+
+
+def _backup_run(name):
+    """Before a run is searched again (--redo): move the old folder to runs_superseded/<date>_redo/ (never deleted)."""
+    d = RUNS / name
+    if not d.exists():
+        return None
+    dest = RUNS.parent / "runs_superseded" / (time.strftime("%Y-%m-%d") + "_redo") / name
+    if dest.exists():
+        dest = dest.with_name(f"{name}_{time.strftime('%H%M%S')}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    d.rename(dest)
+    print(f"   old {name} kept in {dest}", flush=True)
+    return dest
 
 
 def cmd_decam_night(a):
@@ -961,6 +977,14 @@ def cmd_decam_night(a):
     ccds = _parse_ccds(a.ccds)
     modes = [m.strip() for m in a.modes.split(",") if m.strip()]
     row = dict(night=a.night, ra=a.ra, dec=a.dec, proposal=a.proposal)
+    todo = [c for c in ccds if a.redo or not all(_finished(n) for n in
+                                                 night_run_names(a.night, a.ra, a.dec, [c], modes, a.suffix))]
+    if len(todo) < len(ccds):
+        print(f"already searched: CCD(s) {sorted(set(ccds) - set(todo))}; searching {todo}", flush=True)
+    if not todo:
+        print("night done: nothing left to search", flush=True)
+        return
+    ccds = todo
     if not a.offline:              # all CCDs exposure by exposure, before the searches
         try:
             ex = D.usable(D.find_exposures(a.night, a.proposal, a.ra, a.dec))
@@ -979,6 +1003,8 @@ def cmd_decam_night(a):
             if not a.redo and _finished(name):     # restarted after a shutdown: keep what is done
                 print(f"   already searched ({name}); skipping (--redo searches again)", flush=True)
                 continue
+            if a.redo:
+                _backup_run(name)
             try:
                 run_decam(a.night, a.ra, a.dec, ccd, o, a.proposal, name)
             except D.ArchiveDown as e:

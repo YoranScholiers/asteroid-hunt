@@ -117,3 +117,30 @@ class TestFollowup(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAlertMemory(unittest.TestCase):
+    """2026-12-18: a re-searched field renumbered its leads; the same objects were alerted again, from both nights."""
+    def test_same_object_other_number(self):
+        from hunt import followup as F
+        a = [dict(mjd=58727.10, ra=348.70, dec=-6.0)]
+        rate = (-36.0, 0.0)                                   # "/h on the sky
+        later = dict(mjd=58727.20, ra=348.70 + (-36.0 * 2.4) / 3600 / np.cos(np.radians(-6.0)), dec=-6.0)
+        mem = [("old#1", [later])]
+        self.assertEqual(F.seen_before(a, rate, mem), "old#1")
+        self.assertIsNone(F.seen_before(a, (0.0, 0.0), mem))  # a static source there is not that object
+        self.assertIsNone(F.seen_before([dict(a[0], mjd=58729.1)], rate, mem))   # other night: no match
+
+    def test_remember_and_reload(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from hunt import followup as F
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(F, "ALERTED", Path(d) / "a.json"), \
+                mock.patch.object(F, "ADES_DIR", Path(d)):
+            (Path(d) / "trk1_x.psv").write_text("permID |trkSub |obsTime |ra |dec\n|trk1 |2019-09-01T03:00:00Z |"
+                                                "348.7 |-6.0\n")
+            mem = F.alert_memory()
+            F.remember([dict(mjd=1.0, ra=2.0, dec=3.0)], "r#5", mem)
+            labels = [m[0] for m in F.alert_memory()]
+        self.assertIn("r#5", labels)

@@ -588,6 +588,9 @@ def _tick(log, dry):
                     state["pause_until"] = (now + timedelta(days=1)).isoformat()
                     notify(cfg, "asteroid-hunt: archive unavailable",
                            "NOIRLab archive reported a problem; autopilot pauses for 24 h.", log, QUIET)
+                elif j.get("cmd") == "ades-link" and j.get("rc") == NOT_MEASURABLE:   # an answer, not a breakdown
+                    digest(f"{j.get('label')}: one night too faint to measure (S/N < 5), no draft; the link is "
+                           "probably not real", "job", log)
                 else:
                     notify(cfg, "asteroid-hunt: job failed", f"{j.get('label')} (rc {j.get('rc')}), see {j.get('log')}", log)
                     request_escalation(j, "autopilot job failed", log)

@@ -422,6 +422,105 @@ def own_reports(run):
     return out
 
 
+# Alert memory (user, 2026-12-18: a re-searched field renumbered its leads and the same objects were alerted again,
+# once from each night): every alerted object's sightings (mjd, ra, dec) are kept in a private file (never on the
+# site), plus our own MPC reports (their ADES drafts). A lead whose sighting on any night lies where a remembered one
+# would be (same night, within MEM_ARCSEC + its motion over the time between) is not alerted again.
+ALERTED = Path("/data/followup/alerted.json")
+ADES_DIR = Path("/data/ades_drafts")
+MEM_ARCSEC = 10.0
+
+
+def _ades_sightings(trksub):
+    out = []
+    for f in sorted(ADES_DIR.glob(f"{trksub}_*.psv")):
+        lines = [ln.split("|") for ln in f.read_text().splitlines() if "|" in ln]
+        if not lines:
+            continue
+        hdr = [h.strip() for h in lines[0]]
+        for row in lines[1:]:
+            o = dict(zip(hdr, (x.strip() for x in row)))
+            try:
+                out.append(dict(mjd=float(Time(o["obsTime"].rstrip("Z"), scale="utc").mjd),
+                                ra=float(o["ra"]), dec=float(o["dec"])))
+            except (KeyError, ValueError):
+                continue
+    return out
+
+
+def alert_memory():
+    """[(label, [sightings])]: earlier alerts and our own MPC reports."""
+    mem = []
+    try:
+        mem = [(e["label"], e["sightings"]) for e in json.loads(ALERTED.read_text())]
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        from .submissions import SUBS
+        for sub in json.loads(SUBS.read_text()) if SUBS.exists() else []:
+            sg = _ades_sightings(sub.get("trksub", ""))
+            if sg:
+                mem.append((f"our report {sub['trksub']}", sg))
+    except (OSError, ValueError):
+        pass
+    return mem
+
+
+def sightings(run, cid, t):
+    """Where lead cid was: its own search (mid-night position) and every other-night recovery; and its motion
+    (ra_rate, dec_rate) in "/h on the sky."""
+    out, rate = [], None
+    try:
+        c = Table.read(RUNS / run / "candidates.ecsv")
+        r = c[c["id"] == cid][0]
+        rate = (float(r["ra_rate"]), float(r["dec_rate"]))
+        out.append(dict(mjd=float(r["mjd_mid"]), ra=float(r["ra_mid"]), dec=float(r["dec_mid"])))
+    except Exception:
+        pass
+    for r in t if t is not None else []:
+        if int(r["id"]) == cid and r["kind"] == "lead" and r["verdict"] in ("recovered", "inconclusive") \
+                and np.isfinite(r["ra_rec"]):
+            out.append(dict(mjd=float(r["mjd_rec"]), ra=float(r["ra_rec"]), dec=float(r["dec_rec"])))
+    return out, rate
+
+
+def _sep_moved(a, b, rate):
+    """Arcsec between sighting b and sighting a moved along `rate` to b's time."""
+    dt = (b["mjd"] - a["mjd"]) * 24
+    vra, vdec = rate or (0.0, 0.0)
+    cd = np.cos(np.radians(a["dec"]))
+    ra = a["ra"] + vra * dt / 3600 / cd
+    dec = a["dec"] + vdec * dt / 3600
+    return float(np.hypot((ra - b["ra"]) * cd, dec - b["dec"]) * 3600)
+
+
+def seen_before(sights, rate, mem):
+    """Label of a remembered object with a sighting on the same night where this lead would be then (moved along
+    its own motion; MEM_ARCSEC + 2"/h of rate error), else None."""
+    for label, old in mem:
+        for a in sights:
+            for b in old:
+                dt_h = abs(a["mjd"] - b["mjd"]) * 24
+                if dt_h <= 12 and _sep_moved(a, b, rate) <= MEM_ARCSEC + 2.0 * dt_h:
+                    return label
+    return None
+
+
+def remember(sights, label, mem):
+    if not sights:
+        return
+    mem.append((label, sights))
+    try:
+        cur = json.loads(ALERTED.read_text()) if ALERTED.exists() else []
+    except (OSError, ValueError):
+        cur = []
+    cur.append(dict(label=label, sightings=sights, time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+    ALERTED.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ALERTED.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cur, indent=0))
+    tmp.replace(ALERTED)
+
+
 def summary(run, t, new):
     """What the follow-up showed, for the notifications: new pairs (fully checked or not), leads found again that
     turned out to be identified (validation), controls, and leads that got no follow-up image."""
@@ -431,11 +530,20 @@ def summary(run, t, new):
         out["not_followed"] = sorted(leads)
         return out
     ours = own_reports(run)
+    mem = alert_memory()
     for cid, nights in new.items():
         if int(cid) in ours:            # our own MPC report (still unpublished there): validation, not a discovery
             out["identified_again"].append(f"#{int(cid)} our report {ours[int(cid)]}")
             continue
-        out["new_checked" if fully_checked(t, cid, nights) else "new_unchecked"].append(int(cid))
+        sights, rate = sightings(run, int(cid), t)
+        before = seen_before(sights, rate, mem)
+        if before:                      # same object as an earlier alert / our report, under another lead number
+            out["identified_again"].append(f"#{int(cid)} same object as {before}")
+            continue
+        kind = "new_checked" if fully_checked(t, cid, nights) else "new_unchecked"
+        out[kind].append(int(cid))
+        if kind == "new_checked":
+            remember(sights, f"{run}#{int(cid)}", mem)
     rates = lead_rates(run)
     for r in t:
         if r["kind"] != "lead" or int(r["id"]) in new or not np.isfinite(r["ra_rec"]):
