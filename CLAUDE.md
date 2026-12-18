@@ -48,6 +48,8 @@ to operate the project and the rules that are not in the README. Private/infra n
   /data/autopilot/escalations/queue/; host timer `asteroid-escalate.timer` (10 min) runs `scripts/escalate.sh`:
   `claude -p` with READ-ONLY tools (no Edit/Write/web), 15 min cap, max 2 reports/day, one per job; the report
   (escalations/reports/<job>.md) is pushed to ntfy by `autopilot notify`. Report-only: fixes are done in a normal session.
+  Expected outcomes never escalate (`autopilot.expected_outcome`, 2026-12-19): ades-link rc 4 and `--offline` stops with
+  images not cached go to the daily summary. Stale requests are moved (never deleted) to escalations/skipped_<date>/.
 - Dashboard **Reports** page (`#/reports`): ADES drafts (multi-night from `ades-link` in /data/ades_drafts, single-night
   in runs/*/ades) with copy buttons and orbit; registered submissions (`hunt/submissions.py`, /data/submissions.json)
   with MPC WAMO status, looked up read-only at most once per 20 h (cache /data/mpc_cache/wamo.json; the button forces

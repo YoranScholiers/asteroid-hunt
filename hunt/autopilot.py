@@ -368,9 +368,34 @@ def _job_summary(j, limit=350):
 ESC = DATA / "autopilot" / "escalations"     # queue/ (requests, written here), reports/ (written by the host)
 
 
+OFFLINE_MISSING = "files are not cached; not downloading"     # cli.py / multinight.py, --offline stop
+
+
+def _log_tail(j, n=60):
+    try:
+        return (DATA / (j.get("log") or f"jobs/{j['id']}.log")).read_text(errors="replace").splitlines()[-n:]
+    except OSError:
+        return []
+
+
+def expected_outcome(j):
+    """A short daily-summary line when a 'failed' job is an expected answer, not a breakdown; else None.
+    These never escalate (user, 2026-12-19: the escalation queue filled with them)."""
+    if j.get("cmd") == "ades-link" and j.get("rc") == NOT_MEASURABLE:
+        return "one night too faint to measure (S/N < 5), no draft; the link is probably not real"
+    miss = [ln for ln in _log_tail(j, 15) if OFFLINE_MISSING in ln] if j.get("status") == "failed" else []
+    if miss:
+        miss = miss[-1]
+        return f"offline, nothing downloaded: {miss.split(':', 1)[-1].strip()[:80]} (expected; a later job fetches them)"
+    return None
+
+
 def request_escalation(j, why, log=print):
     """Ask the host-side escalation script (scripts/escalate.sh, run by the notify timer) to let Claude Code look into
-    a failed job and write a plain-language report. Report-only; capped per day on the host side. One per job."""
+    a failed job and write a plain-language report. Report-only; capped per day on the host side. One per job.
+    Expected outcomes (expected_outcome) are never escalated."""
+    if expected_outcome(j):
+        return
     q = ESC / "queue"
     q.mkdir(parents=True, exist_ok=True)
     f = q / f"{j['id']}.json"
@@ -420,9 +445,9 @@ def notify_jobs(cfg, state, jobs, log=print):
         seen.add(j["id"])
         dur = ((j.get("ended") or now) - (j.get("started") or now)) / 60
         what = j.get("label") or j["cmd"]
-        if j["status"] == "failed" and j.get("cmd") == "ades-link" and j.get("rc") == NOT_MEASURABLE:
-            digest(f"{what}: one night too faint to measure (S/N < 5), no draft; the link is probably not real",
-                   "job", log)       # an answer, not a breakdown (user, 2026-12-15: a flood of FAILED pushes)
+        exp = expected_outcome(j) if j["status"] == "failed" else None
+        if exp:                      # an answer, not a breakdown (user, 2026-12-15 / 12-19: floods of FAILED pushes)
+            digest(f"{what}: {exp}", "job", log)
             continue
         if j["status"] == "done":                 # routine: daily summary only
             kind = "test" if any(w in what.lower() for w in ("test", "[worker]", "validation")) else "job"
@@ -593,9 +618,8 @@ def _tick(log, dry):
                     state["pause_until"] = (now + timedelta(days=1)).isoformat()
                     notify(cfg, "asteroid-hunt: archive unavailable",
                            "NOIRLab archive reported a problem; autopilot pauses for 24 h.", log, QUIET)
-                elif j.get("cmd") == "ades-link" and j.get("rc") == NOT_MEASURABLE:   # an answer, not a breakdown
-                    digest(f"{j.get('label')}: one night too faint to measure (S/N < 5), no draft; the link is "
-                           "probably not real", "job", log)
+                elif expected_outcome(j):                 # an answer, not a breakdown: daily summary only
+                    digest(f"{j.get('label')}: {expected_outcome(j)}", "job", log)
                 else:
                     notify(cfg, "asteroid-hunt: job failed", f"{j.get('label')} (rc {j.get('rc')}), see {j.get('log')}", log)
                     request_escalation(j, "autopilot job failed", log)
