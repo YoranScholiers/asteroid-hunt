@@ -324,7 +324,7 @@ def _lead_status(night, cid, lh, fol, ident, bad, codes):
         return 2, _short_id(idt), "mute"
     if "weak_candidates" in codes and lh < WEAK_LH:
         return 4, "weak: likely noise", "mute"
-    for v in ("inconclusive", "unclear", "not seen"):
+    for v in ("inconclusive", "unclear", "taken", "not seen"):
         fu = next((fu for fu in fl if fu["verdict"] == v), None)
         if fu:
             return 3, f"{FOLLOW_WORDS[v]} {_day(fu['night'])}", "mute"
@@ -504,8 +504,9 @@ def _evidence(i, fol):
 
 ID_NEW = "unknown to JPL and MPC"
 FOLLOW_WORDS = {"recovered": "found again", "inconclusive": "maybe seen", "unclear": "not clear",
-                "not seen": "not found"}
-PAGE_WORDS = dict(FOLLOW_WORDS, recovered="found", inconclusive="maybe seen, too faint to be sure",       # object page: full sentences
+                "not seen": "not found", "taken": "another object there"}
+PAGE_WORDS = dict(FOLLOW_WORDS, recovered="found", inconclusive="maybe seen, too faint to be sure",
+                  taken="another object was at that spot, so this look does not count",       # object page: full sentences
                   **{"too shallow": "the images are not deep enough to tell", "off CCD": "it fell outside the images"})
 SNR_SHOWN = ("recovered", "inconclusive")      # a signal-to-noise for 'not found' reads like a detection
 FILTER_ORDER = "grizY"
@@ -560,9 +561,9 @@ def _followups(d, leads_only=True):
         rates = {}
     try:
         _i0 = json.loads((d / "run.json").read_text())
-        night0, filt0 = _i0.get("night"), _i0.get("filter")
+        night0, filt0, ccd0 = _i0.get("night"), _i0.get("filter"), _i0.get("ccdnum")
     except (OSError, ValueError):
-        night0 = filt0 = None
+        night0 = filt0 = ccd0 = None
     seen = {}                    # (id, night, filter) -> index: later tables (follow-up) replace earlier ones
     for name in ("recovery_filters.ecsv", "recovery_colours.ecsv", "recovery.ecsv", "recovery_followup.ecsv"):
         f = d / name
@@ -581,15 +582,24 @@ def _followups(d, leads_only=True):
                 continue
             pngs = ([d / "recovery" / f"{cid:04d}_{night}_{filt}.png"] if filt else []) + \
                 [d / "recovery" / f"{cid:04d}_{night}.png"]
-            v = str(r["verdict"])
+            from .followup import effective_verdict
+            # a spot that belongs to another object is 'taken'; a 'recovered' without a noise control is only
+            # 'inconclusive' (2026-12-19, lead 2022-08-24 c28_mba #20)
+            v, why, taken = effective_verdict(r, t.colnames, rates.get(cid), night0, ccd0, filt0)
             snr = float(r["snr"]) if "snr" in t.colnames and np.isfinite(r["snr"]) else 0.0
+            # without control boxes the noise was never measured (scale 1): that 'S/N' is no signal-to-noise
+            # (2022-08-24 c28_mba #20: 11.2 stored, 4.4 when measured with controls), so it is not shown
+            nocontrol = why == "no noise control"
             if v == "recovered" and _at_edge(r, t.colnames):   # the box caught something outside it
                 v = "inconclusive"
-            if v == "inconclusive" and snr < 5:      # a 3-4 sigma bump in a big box is usually nothing
+            if v == "inconclusive" and snr < 5 and not nocontrol:   # a 3-4 sigma bump in a big box is usually nothing
                 v = "unclear"
-            fu = dict(night=night, filter=filt, verdict=v, snr=snr, usable=_usable_look(r, t.colnames, v),
+            fu = dict(night=night, filter=filt, verdict=v, snr=0.0 if nocontrol else snr,
+                      usable=_usable_look(r, t.colnames, v),
                       ccd=int(r["ccd"]) if "ccd" in t.colnames else None,
                       png=next((p for p in pngs if p.exists()), None), same_as="", other=None)
+            if taken:      # no run name, no position: the other detection's number and night only
+                fu["same_as"] = f"another object (#{taken['id']} of {_day(night)}) was at that spot"
             if v in ("recovered", "inconclusive") and night != night0 and "ra_rec" in t.colnames \
                     and np.isfinite(r["ra_rec"]):
                 hit = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]),
@@ -1280,10 +1290,23 @@ def _redirect(to):
             f'<body><p><a href="{_e(to)}">This page has moved.</a></p></body></html>')
 
 
+LEAK_NEAR = 30      # characters: a printed position keeps RA and Dec together ("ra":348.5264,"dec":-6.0488)
+
+
+def _near(text, a, b, n=LEAK_NEAR):
+    """a and b both occur in text, within n characters of each other."""
+    import re
+    ia = [m.start() for m in re.finditer(re.escape(a), text)]
+    ib = [m.start() for m in re.finditer(re.escape(b), text)]
+    return any(abs(x - y) <= n for x in ia for y in ib)
+
+
 def leaks(files, runs):
     """Text files that would publish a position of an unconfirmed lead or a run name (field centre):
-    [(path, what)]. A position = its RA AND Dec in one file, at 4 decimals as the known-object tables print them
-    (one coordinate alone is not a position: in a field 0.2 deg wide, a known object shares one now and then)."""
+    [(path, what)]. A position = its RA AND Dec next to each other (LEAK_NEAR) in one file, at 4 decimals as the
+    known-object tables print them. One coordinate alone is not a position: in a field 0.2 deg wide, a known object
+    shares one now and then, and on busy nights a lead's RA and Dec each turned up in DIFFERENT known-object rows of
+    the same file (2019-08-31/09-01, export refused from 2026-12-18 on)."""
     pos = []
     for i in runs:
         c = i.get("_cands")
@@ -1297,7 +1320,7 @@ def leaks(files, runs):
     names = {i["_dir"].name for i in runs}
     bad = []
     for path, text in files.items():
-        bad += [(path, what) for ra, dec, what in pos if ra in text and dec in text]
+        bad += [(path, what) for ra, dec, what in pos if ra in text and dec in text and _near(text, ra, dec)]
         bad += [(path, "a run name") for n in names if n in text]
     return bad
 

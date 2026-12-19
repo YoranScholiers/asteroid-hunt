@@ -158,6 +158,16 @@ class TestExport(unittest.TestCase):
             self.X.export(self.out, log=lambda *a: None)
         self.assertEqual(before, self.texts())            # nothing written
 
+    def test_leak_check_needs_ra_and_dec_together(self):
+        """2019-08-31/09-01: a lead's RA and Dec each appeared in a DIFFERENT known-object row of a night file, and
+        the export was refused for a day. Apart = no position; side by side = refused."""
+        X = self.X
+        ra, dec = f"{LEAD_RA:.4f}", f"{LEAD_DEC:.4f}"
+        apart = f'[["x",21.0,30.0,{ra},-9.1111,1.0],' + '["y",21.0,30.0,1.0,2.0,3.0],' * 3 + f'["z",1,2,3.1111,{dec},1.0]]'
+        self.assertFalse(X._near(apart, ra, dec))
+        self.assertTrue(X._near(f'"ra":{ra},"dec":{dec}', ra, dec))
+        self.assertTrue(X._near(f"RA {ra} Dec {dec}", ra, dec))
+
     def test_js_knows_every_group(self):
         js = (Path(self.X.__file__).with_name("site_app.js")).read_text()
         for g in self.X.GROUP.values():

@@ -248,6 +248,24 @@ to operate the project and the rules that are not in the README. Private/infra n
   lead status, side-by-side pairs, a static page per followed-up lead (site/objects/). A follow-up peak that
   coincides (< 5") with the other night's own detection counts as found again (#118 = ah9j2ke5 case).
   Validated by hand on 2019-08-31 -> 09-01: controls 2/2, #19 position 0.4-0.7" from another observer's report.
+- **Found-again checks** (user, 2026-12-19, after lead 2022-08-24 c28_mba #20 was 'found again' on a different object:
+  draft ah6pthem's 08-27 sighting, 4.8" away, moving 11"/h differently, northward instead of southward).
+  `followup.effective_verdict` (used by new_two_night, summary, the MPC check and the site) on top of the stored verdict:
+  (1) **taken**: that night's own search has a real detection (not 'low') within `TAKEN_ARCSEC` 6" of the found spot
+  that does not move like the lead (`rate_allow` = max(3, 0.1·v·gap_days + 0.5) "/h, as `link`), and none that does
+  (a known control also matches by name) -> not found again, daily-summary line "conflict, needs a look";
+  (2) a 'recovered' without a noise control (control_p99 NaN) is only 'inconclusive' (counts only if that night's own
+  search found it); (3) in the discovery filter a 'recovered' > `recover.BRIGHT_MAX` 2.5x the lead's flux is only
+  'inconclusive' (known controls: 0.40-1.56). recover itself: control boxes need >= 80% of the TARGET box's usable
+  fraction (was a fixed 70%: in the crowded 2022-08-24/27 field every control was thrown away, the S/N was never
+  scaled and every lead passed at S/N 5), `MIN_CONTROLS` 50, else no 'recovered'. Recomputed from cached images: #20
+  S/N 11.2 -> 4.4 (controls p99 41), 2019-08-31 c28_mba 09-01 CCD 27 group (15 rows incl. 2015 TL436) unchanged.
+  Crowded fields: controls p99 ~10-50, so faint leads there are 'can't tell' (known 2019 UT67: S/N 10.9 < p99 11.5).
+  `link_conflicts`: before an ades-link draft, a member sighting that another lead's 'recovered' look also claims ->
+  daily-summary line (only ah6pthem of 50 drafts). Old-numbering rows in re-searched 2019-08-31/09-01 runs make
+  stale 'taken' rows (ids point at other leads now): part of the planned cleanup, not of this check.
+- export.leaks: a lead's RA and Dec must be within `LEAK_NEAR` 30 characters (side by side); from 2026-12-18 on every
+  export was refused because a 2019-08-31/09-01 lead's RA and Dec each appeared in DIFFERENT known-object rows.
 - Follow-up FIFO (user, 2026-12-14, `hunt/fuqueue.py`): autopilot step 3b now only ADDS runs to /data/followup/queue.json
   (`followup-queue [--add RUN]` shows it); every unknown lead is followed up (weak/impossible-motion ones only get
   lower priority, #247 of 2019-08-31 at lh 11.3 was real), no per-run cap. Items: plan A -> one `group` per

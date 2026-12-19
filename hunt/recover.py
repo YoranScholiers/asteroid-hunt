@@ -157,6 +157,29 @@ def _groups(night0, filt0, nights, filters):
 
 
 MIN_COVER = 0.7               # a position must be covered (unmasked) in this fraction of the epochs
+CONTROL_FRAC = 0.7             # a control box must be this usable (unblanked) ...
+CONTROL_REL = 0.8              # ... or at least 80% as usable as the target box itself (crowded fields)
+CONTROL_MIN_FRAC = 0.2
+BRIGHT_MAX = 2.5               # flux ratio: found again in the discovery filter at most ~1 mag brighter than found
+MIN_CONTROLS = 50              # of n_control (200) random boxes; fewer = no noise control = can't tell
+
+
+def control_need(target_frac):
+    """Usable fraction a random control box needs, given the target box's own usable fraction."""
+    return max(CONTROL_MIN_FRAC, min(CONTROL_FRAC, CONTROL_REL * float(target_frac)))
+
+
+def judge(peak, p99, fr, lo, hi, at_edge, snr_exp):
+    """Verdict of one look. 'recovered' needs a peak above noise at random places (p99, which must exist),
+    a consistent brightness (flux ratio lo..hi) and a spot off the rim of the box. Without a noise control a
+    good peak is only 'inconclusive' (can't tell)."""
+    if np.isfinite(p99) and peak >= max(5.0, p99) and lo <= fr <= hi and not at_edge:
+        return "recovered"
+    if snr_exp < 4:
+        return "too shallow"
+    if peak < 3 or fr < 0.3:
+        return "not seen"
+    return "inconclusive"
 MIN_SELF_TEMPLATE = 5          # exposures needed for a same-filter, same-night median template
 MIN_MOVE_FWHM = 4.0            # the object must move this many FWHM over those exposures
 
@@ -310,13 +333,16 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
                     continue
             snr, flux, F, E, _ = _box_stack(psis, phis, xy[on], half)
             # empirical noise scaling (reprojection correlates pixels) and look-elsewhere control:
-            # the same box statistic at random places
+            # the same box statistic at random places. A control box must be about as usable as the target box:
+            # a fixed "> 70% unblanked" threw every control away in crowded fields (2022-08-24/27: ~45% usable),
+            # and the threshold then fell back to plain S/N 5 without saying so (2026-12-19).
+            need = control_need(float(np.isfinite(snr).mean()))
             ctrl, ctrl_all = [], []
             for _ in range(n_control):
                 ox, oy = rng.uniform(half + 50, W - half - 50), rng.uniform(half + 50, H - half - 50)
                 cxy = xy[on] - xy[on].mean(0) + [ox, oy]
                 cs, _, _, _, cp = _box_stack(psis, phis, cxy, half)
-                if np.isfinite(cs).mean() > 0.7:
+                if np.isfinite(cs).any() and np.isfinite(cs).mean() >= need:
                     ctrl.append(np.nanmax(cs))
                     ctrl_all.append(cp[np.isfinite(cp)].ravel()[::7])   # noise scale from the plain stack
             scale = 1.4826 * np.nanmedian(np.abs(np.concatenate(ctrl_all))) if ctrl_all else 1.0
@@ -331,20 +357,17 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             Fm = float(np.median(F[np.isfinite(snr_n)]))       # typical coverage in the box
             snr_exp = float(f_disc * np.sqrt(Fm) / scale) if Fm > 0 else np.nan
             fr = float(flux[iy, ix] / f_disc)
-            p99 = float(np.percentile(ctrl, 99)) if len(ctrl) else np.nan
-            pval = float((np.sum(ctrl >= peak) + 1) / (len(ctrl) + 1)) if len(ctrl) else np.nan
-            lo, hi = (0.3, 4.0) if own else (0.4, 2.5)
+            enough = len(ctrl) >= MIN_CONTROLS
+            p99 = float(np.percentile(ctrl, 99)) if enough else np.nan
+            pval = float((np.sum(ctrl >= peak) + 1) / (len(ctrl) + 1)) if enough else np.nan
+            # brightness must fit: another filter can change it a lot (colour), the same filter by < ~1 mag (known
+            # asteroids found again in the discovery filter: flux ratio 0.40-1.56). A same-night template (own) used
+            # to allow up to 4x in the discovery filter too (2022-08-27 c40_mba #38: 'recovered' at 2.8x).
+            lo, hi = (0.3, 4.0) if f != filt else ((0.3 if own else 0.4), BRIGHT_MAX)
             # a best spot on the rim of the box is the box catching something outside it, not the object
             # (2019-07-06 c28_mba #387: S/N 7 at 89.8" in a 90.5" box, not seen on the night in between)
             at_edge = min(ix, iy, snr_n.shape[1] - 1 - ix, snr_n.shape[0] - 1 - iy) <= EDGE_PX
-            if peak >= max(5.0, p99) and lo <= fr <= hi and not at_edge:
-                verdict = "recovered"
-            elif snr_exp < 4:
-                verdict = "too shallow"
-            elif peak < 3 or fr < 0.3:
-                verdict = "not seen"
-            else:
-                verdict = "inconclusive"
+            verdict = judge(peak, p99, fr, lo, hi, at_edge, snr_exp)
             mag = float(c["mag"]) - 2.5 * np.log10(fr) if fr > 0 else np.nan
             # where the best offset puts the object at the mean time of the epochs on the CCD (linear motion)
             pos = wcs.pixel_to_world(*(xy[on].mean(0) + [ix - half, iy - half]))

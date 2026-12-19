@@ -275,6 +275,196 @@ def other_night_match(night, ccd, ra, dec, mjd, rate=None, tol_arcsec=MATCH_ARCS
     return None
 
 
+# ------------------------------------------------------------------ is the found spot someone else's? (2026-12-19)
+# Lead 2022-08-24 c28_mba #20 was 'found again' on 08-27: the forced stack along #20's motion peaked 32" from the
+# prediction, 4.8" from that night's own detection c27_mba #14 (draft ah6pthem with c35_mba #12 of 08-24). #14 moves
+# (-13.4, +5.8)"/h, #20 (-16.2, -4.9)"/h: 11"/h apart, northward instead of southward. The stack had picked up part of
+# a brighter object passing through the box. other_night_match rightly said "not the same object", but "no match" was
+# then read as "a new object". Now a found spot on which the other night's own search has a real detection (not 'low')
+# that does NOT move like the lead, and none that does, is TAKEN: not found again.
+TAKEN_ARCSEC = 6.0       # true identity matches in the old follow-ups: <= 2.5" (63 known controls), #20: 4.8"
+REAL_STATUS = ("PASS", "UNCHECKED", "KNOWN", "REPORTED", "DUP")     # 'low' detections are mostly noise (70k of 95k)
+RATE_FRAC, RATE_ABS = 0.1, 0.5      # as link.link: one object's rate changes this much over the gap (ah6pthem:
+                                    # 3.8"/h in 3 days at 16"/h, allowed 5.3; known controls in old follow-ups <= 2.0)
+
+
+def rate_allow(v, dt_days):
+    """"/h by which one object's in-night rates may differ between two nights dt_days apart (v = its speed)."""
+    return max(MATCH_RATE, RATE_FRAC * float(v) * max(1.0, abs(float(dt_days))) + RATE_ABS)
+
+
+_DETS = {}
+
+
+def night_detections(night, ccd):
+    """[(run, id, status, known_key, mjd, ra, dec, ra_rate, dec_rate, mag)] of the real detections (REAL_STATUS) of
+    that night's own searches on that CCD (both speed ranges), cached per file version."""
+    out = []
+    for d in sorted(RUNS.glob(f"decam_{night}_*_c{int(ccd):02d}*")) if ccd else []:
+        f = d / "candidates.ecsv"
+        if (d / "ARCHIVED").exists() or "inj" in d.name or "scram" in d.name or not f.exists():
+            continue
+        key = (str(f), f.stat().st_mtime)
+        if key not in _DETS:
+            rows = []
+            try:
+                c = Table.read(f)
+                if {"mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate"} <= set(c.colnames):
+                    for r in c:
+                        if str(r["status"]) in REAL_STATUS:
+                            rows.append((d.name, int(r["id"]), str(r["status"]),
+                                         _object_key(_name(r, "known") or _name(r, "jpl_match")),
+                                         float(r["mjd_mid"]), float(r["ra_mid"]), float(r["dec_mid"]),
+                                         float(r["ra_rate"]), float(r["dec_rate"]), float(r["mag"])))
+            except Exception:
+                pass
+            _DETS[key] = rows
+        out += _DETS[key]
+    return out
+
+
+def spot_taken(night, ccd, ra, dec, mjd, rate, dt_days, known=""):
+    """The other night's own search has a real detection within TAKEN_ARCSEC of the found spot (moved to mjd along
+    its own motion) that does not move like the lead (rate_allow), and none that does: dict(run, id, status, sep,
+    dv) of the brightest such detection, else None. A known control is also matched by its own name (a bright
+    asteroid is often detected again, fainter, at a wrong trial speed). rate = the lead's (ra_rate, dec_rate)."""
+    if rate is None or not np.all(np.isfinite([ra, dec, mjd])):
+        return None
+    v = float(np.hypot(*rate))
+    allow = rate_allow(v, dt_days)
+    near, alike = [], False
+    for run, cid, st, kk, m, r0, d0, vr, vd, mag in night_detections(night, ccd):
+        dth = (mjd - m) * 24
+        d1 = d0 + vd * dth / 3600
+        r1 = r0 + vr * dth / 3600 / np.cos(np.radians(d1))
+        sep = float(np.hypot((r1 - ra) * np.cos(np.radians(dec)), d1 - dec) * 3600)
+        if sep > TAKEN_ARCSEC:
+            continue
+        dv = float(np.hypot(vr - rate[0], vd - rate[1]))
+        if dv <= allow or (known and kk and kk == _object_key(known)):
+            alike = True
+            break
+        near.append(dict(run=run, id=cid, status=st, sep=round(sep, 1), dv=round(dv, 1), mag=mag))
+    if alike or not near:
+        return None
+    return min(near, key=lambda x: x["mag"])
+
+
+def has_control(r, cols):
+    """A 'recovered' needs its noise control: the same box statistic at random places of the CCD (control_p99).
+    In crowded fields every control box used to be thrown away (2022-08-24/27: >30% blanked), and the threshold
+    then fell back to plain S/N 5 without saying so. No number = can't tell."""
+    if "control_p99" not in cols:
+        return True                       # tables from before the control existed: judged as they were
+    try:
+        return bool(np.isfinite(float(r["control_p99"])))
+    except (TypeError, ValueError):
+        return False
+
+
+def doubt(r, cols, rate, night0=None, ccd0=None, filt0=None):
+    """(why, taken): why a lead's other-night 'found again' row may not count ('' = no doubt, 'no noise control',
+    'spot taken by <run>#<id> (...)') and the spot_taken dict or None. rate = the lead's own (ra_rate, dec_rate);
+    ccd0 = the CCD for tables without a ccd column (recovery.ecsv: same CCD as the search); filt0 = the discovery
+    filter (in it, a 'recovered' more than ~1 mag brighter than the lead is not trusted: R.BRIGHT_MAX)."""
+    v = str(r["verdict"])
+    if v not in ("recovered", "inconclusive") or str(r["night"]) == night0:
+        return "", None
+    why = ""
+    if v == "recovered" and not has_control(r, cols):
+        why = "no noise control"
+    elif v == "recovered" and filt0 and "filter" in cols and str(r["filter"]) == str(filt0) and \
+            "flux_ratio" in cols and float(r["flux_ratio"]) > R.BRIGHT_MAX:
+        why = f"{float(r['flux_ratio']):.1f}x brighter than the lead"
+    try:
+        ra, dec, mjd = float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"])
+        dt = float(r["dt_days"]) if "dt_days" in cols else 1.0
+        ccd = int(r["ccd"]) if "ccd" in cols else ccd0
+    except (TypeError, ValueError, KeyError):           # old tables without a found position
+        return why, None
+    known = _name(r, "known") if "known" in cols else ""
+    t = spot_taken(str(r["night"]), ccd, ra, dec, mjd, rate, dt, known) if ccd else None
+    if t:
+        from .names import member
+        return (f"spot taken by {member(t['run'], t['id'])} ({t['status'].lower()}, {t['sep']}″ away, "
+                f"moves {t['dv']}″/h differently)"), t
+    return why, None
+
+
+def effective_verdict(r, cols, rate, night0=None, ccd0=None, filt0=None):
+    """(verdict, why, taken): the verdict to act on. A found spot that belongs to another object is 'taken' (not
+    found again); a 'recovered' without a noise control is only 'inconclusive' (it then counts only if that night's
+    own search found the lead there too, like any inconclusive row)."""
+    why, taken = doubt(r, cols, rate, night0, ccd0, filt0)
+    if taken:
+        return "taken", why, taken
+    if why:                                  # no noise control / brightness does not fit: can't tell
+        return "inconclusive", why, None
+    return str(r["verdict"]), why, None
+
+
+def link_conflicts(members):
+    """Sightings of a link ('run#id' members) that another lead's follow-up also claims: a 'recovered' spot (any run
+    of the same field) on that night within TAKEN_ARCSEC of the member, from a lead that is not in the link and does
+    not move like it. ['<member> also claimed by <run>#<id> on <night> (...)']: a conflict to look at (daily
+    summary), not a reason to drop the link (2026-12-19: ah6pthem's 08-27 sighting was also #20's 'found again')."""
+    from .names import parse_member, member
+    out = []
+    mine = set(members)
+    for m in members:
+        run, cid = parse_member(m)
+        try:
+            info = json.loads((RUNS / run / "run.json").read_text())
+            c = Table.read(RUNS / run / "candidates.ecsv")
+            me = c[c["id"] == int(cid)][0]
+        except Exception:
+            continue
+        night = str(info.get("night"))
+        mrate = (float(me["ra_rate"]), float(me["dec_rate"]))
+        for d in sorted(RUNS.glob("decam_*")):
+            f = d / OUT
+            if d.name == run or not f.exists() or (d / "ARCHIVED").exists():
+                continue
+            try:
+                oi = json.loads((d / "run.json").read_text())
+                if (round(float(oi["ra"]), 1), round(float(oi["dec"]), 1)) != \
+                        (round(float(info["ra"]), 1), round(float(info["dec"]), 1)):
+                    continue
+                t = Table.read(f)
+                rates = lead_rates(d.name)
+            except Exception:
+                continue
+            for r in t:
+                if str(r["night"]) != night or str(r["kind"]) != "lead" or str(r["verdict"]) != "recovered" \
+                        or not np.isfinite(r["ra_rec"]):
+                    continue        # only a look that said 'found again' claims the spot ('maybe seen' does not)
+                who = member(d.name, int(r["id"]))
+                if who in mine:
+                    continue
+                dth = (float(r["mjd_rec"]) - float(me["mjd_mid"])) * 24
+                d1 = float(me["dec_mid"]) + mrate[1] * dth / 3600
+                r1 = float(me["ra_mid"]) + mrate[0] * dth / 3600 / np.cos(np.radians(d1))
+                sep = float(np.hypot((r1 - float(r["ra_rec"])) * np.cos(np.radians(d1)), d1 - float(r["dec_rec"])) * 3600)
+                rate = rates.get(int(r["id"]))
+                if sep > TAKEN_ARCSEC or rate is None:
+                    continue
+                dv = float(np.hypot(rate[0] - mrate[0], rate[1] - mrate[1]))
+                dt = float(r["dt_days"]) if "dt_days" in t.colnames else 1.0
+                if dv <= rate_allow(float(np.hypot(*rate)), dt):
+                    continue        # the same object followed up from another lead: agreement, not a conflict
+                out.append(f"{m} also claimed by {who}'s follow-up on {night} ({sep:.1f}″ away, moves "
+                           f"{dv:.1f}″/h differently)")
+    return out
+
+
+def disc_filter(run):
+    """The discovery night's filter of a run (exposures.json), or None."""
+    try:
+        return json.loads((RUNS / run / "exposures.json").read_text())[0]["filter"]
+    except (OSError, ValueError, IndexError, KeyError):
+        return None
+
+
 def lead_rates(run):
     """id -> (ra_rate, dec_rate) "/h of a run's candidates."""
     c = Table.read(RUNS / run / "candidates.ecsv")
@@ -293,9 +483,11 @@ def mpc_other_night(run, t, log=print):
     elif t["mpc_dup_other"].dtype != np.dtype("U60"):       # read back from ECSV as narrow as its longest value
         t["mpc_dup_other"] = t["mpc_dup_other"].astype("U60")
     rates = lead_rates(run)
+    f0 = disc_filter(run)
+    ev = lambda r: effective_verdict(r, t.colnames, rates.get(int(r["id"])), filt0=f0)[0]
     rows = [k for k, r in enumerate(t) if r["kind"] == "lead" and np.isfinite(r["ra_rec"])
             and dup_of(r) == NOT_CHECKED
-            and (r["verdict"] == "recovered" or (r["verdict"] == "inconclusive" and other_night_match(
+            and (ev(r) == "recovered" or (ev(r) == "inconclusive" and other_night_match(
                 str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]),
                 rate=rates.get(int(r["id"])))))]
     if not rows:
@@ -329,7 +521,7 @@ def mpc_other_night(run, t, log=print):
 
 
 # ------------------------------------------------------------------ automatic two-stage follow-up
-def new_two_night(t, rates=None, night0=None):
+def new_two_night(t, rates=None, night0=None, filt0=None):
     """Lead id -> OTHER nights (not night0, the discovery night: stage B also looks at it in other filters) where it
     was found again and not identified (own search there, MPC duplicate check)."""
     out = {}
@@ -337,9 +529,12 @@ def new_two_night(t, rates=None, night0=None):
     for r in t:
         if r["kind"] != "lead" or r["verdict"] not in ("recovered", "inconclusive") or str(r["night"]) == night0:
             continue
+        verdict = effective_verdict(r, t.colnames, rates.get(int(r["id"])), night0, filt0=filt0)[0]
+        if verdict == "taken":
+            continue        # the found spot belongs to another object (2022-08-24 c28_mba #20)
         m = other_night_match(str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]),
                               float(r["mjd_rec"]), rate=rates.get(int(r["id"]))) if np.isfinite(r["ra_rec"]) else None
-        if r["verdict"] == "inconclusive" and not m:
+        if verdict == "inconclusive" and not m:
             continue        # a weak bump counts only if that night's own search found the object there (as the site)
         if m and m[2] not in ("PASS", "UNCHECKED"):
             continue        # that night's search identified it (known / reported by others)
@@ -371,7 +566,7 @@ def auto(run, log=print, notify=True):
     if t is not None:
         t = mpc_other_night(run, t, log)
         t.write(rd / OUT, overwrite=True)
-        found = sorted(new_two_night(t, lead_rates(run), info["night"]))
+        found = sorted(new_two_night(t, lead_rates(run), info["night"], disc_filter(run)))
         rec["stage_a"] = dict(found_again_unknown=found)
     # stage B: those leads only, more nights and every filter
     if found:
@@ -383,7 +578,7 @@ def auto(run, log=print, notify=True):
             t.write(rd / OUT, overwrite=True)
         rec["stage_b"] = dict(ids=found)
         rec["colour_images"] = _colour_images(run, t, found, log)
-    new = new_two_night(t, lead_rates(run), info["night"]) if t is not None else {}
+    new = new_two_night(t, lead_rates(run), info["night"], disc_filter(run)) if t is not None else {}
     rec["new_two_night"] = {str(k): sorted(set(v)) for k, v in new.items()}
     info = json.loads((rd / "run.json").read_text())        # re-read: recover/sanity may have written it
     log(f"auto follow-up of {run}: " + (f"seen on two nights and unknown: {sorted(new)}" if new else
@@ -550,7 +745,7 @@ def remember(sights, label, mem):
 def summary(run, t, new):
     """What the follow-up showed, for the notifications: new pairs (fully checked or not), leads found again that
     turned out to be identified (validation), controls, and leads that got no follow-up image."""
-    out = dict(new_checked=[], new_unchecked=[], identified_again=[], controls=None, not_followed=[])
+    out = dict(new_checked=[], new_unchecked=[], identified_again=[], controls=None, not_followed=[], taken=[])
     leads = {int(r["id"]) for r, k in _leads(run, include_known=False, auto=True) if k == "lead"}
     if t is None:
         out["not_followed"] = sorted(leads)
@@ -571,17 +766,23 @@ def summary(run, t, new):
         if kind == "new_checked":
             remember(sights, f"{run}#{int(cid)}", mem)
     rates = lead_rates(run)
+    night0, filt0 = json.loads((RUNS / run / "run.json").read_text()).get("night"), disc_filter(run)
     for r in t:
         if r["kind"] != "lead" or int(r["id"]) in new or not np.isfinite(r["ra_rec"]):
+            continue
+        verdict, why, _ = effective_verdict(r, t.colnames, rates.get(int(r["id"])), night0, filt0=filt0)
+        if verdict == "taken":          # conflict, needs a look (daily summary): never a discovery
+            out["taken"].append(f"#{int(r['id'])} on {r['night']}: {why}")
             continue
         m = other_night_match(str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]),
                               float(r["mjd_rec"]), rate=rates.get(int(r["id"])))
         dup = dup_of(r)
         who = (m[2].lower() if m and m[2] not in ("PASS", "UNCHECKED") else
                f"reported ({dup.split(',')[0]})" if dup not in (NO_DUP, NOT_CHECKED) else "")
-        if who and (r["verdict"] == "recovered" or m):
+        if who and (verdict == "recovered" or m):
             out["identified_again"].append(f"#{int(r['id'])} {who}")
     out["identified_again"] = sorted(set(out["identified_again"]))
+    out["taken"] = sorted(set(out["taken"]))
     out["controls"] = control_score(t)
     out["not_followed"] = sorted(leads - {int(i) for i in t["id"][t["kind"] == "lead"]})
     return out
@@ -601,7 +802,7 @@ def control_score(t):
             best[key] = (m, int(r["id"]))
     found = set()
     for key, (m, cid) in best.items():
-        if any(r["verdict"] == "recovered" for r in k if int(r["id"]) == cid):
+        if any(r["verdict"] == "recovered" and has_control(r, k.colnames) for r in k if int(r["id"]) == cid):
             found.add(key)
     return [len(found), len(best)]
 
@@ -622,7 +823,9 @@ def _notify(run, rec, log):
     parts = [f"known controls found {c[0]}/{c[1]}" if c else "no known controls",
              f"identified on the other night (pipeline works): {'; '.join(rec['identified_again'])}"
              if rec["identified_again"] else "",
-             f"no follow-up image for {nn(rec['not_followed'])}" if rec["not_followed"] else ""]
+             f"no follow-up image for {nn(rec['not_followed'])}" if rec["not_followed"] else "",
+             "conflict, needs a look (found spot belongs to another object, not counted): "
+             + "; ".join(rec["taken"]) if rec.get("taken") else ""]
     A.digest(f"follow-up done: {run}: " + ". ".join(p for p in parts if p), "followup", log)   # routine: daily summary
 
 

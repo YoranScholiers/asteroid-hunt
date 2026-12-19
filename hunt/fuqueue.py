@@ -227,7 +227,7 @@ def _finish_stage(run, stage, log):
         t = F.mpc_other_night(run, t, log)
         t.write(p, overwrite=True)
     night0 = json.loads((F.RUNS / run / "run.json").read_text())["night"]
-    new = F.new_two_night(t, F.lead_rates(run), night0) if t is not None else {}
+    new = F.new_two_night(t, F.lead_rates(run), night0, F.disc_filter(run)) if t is not None else {}
     if stage == "A" and new:
         ids = sorted(new)
         with _locked() as q:
