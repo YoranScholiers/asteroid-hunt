@@ -261,6 +261,18 @@ to operate the project and the rules that are not in the README. Private/infra n
   scaled and every lead passed at S/N 5), `MIN_CONTROLS` 50, else no 'recovered'. Recomputed from cached images: #20
   S/N 11.2 -> 4.4 (controls p99 41), 2019-08-31 c28_mba 09-01 CCD 27 group (15 rows incl. 2015 TL436) unchanged.
   Crowded fields: controls p99 ~10-50, so faint leads there are 'can't tell' (known 2019 UT67: S/N 10.9 < p99 11.5).
+- **Follow-up gap limit** (user, 2026-12-19): asteroid-speed (cross-CCD, recovery_followup.ecsv) looks only on nights
+  at most `followup.MAX_GAP_DAYS_MBA` 1.5 days from the discovery night (config `followup_max_gap_days_mba` in
+  autopilot/config.json). Why: re-measured 2022-08-24/27 field (3 days, cached images, real noise control): 0 of 25
+  known asteroids found again (straight-line prediction 30-240" off, box 50-90"); 1-day gaps: 55 of 125 controls.
+  1.5 separates adjacent nights (time gaps 0.8-1.25 d) from 2+ nights (>= 1.9 d). `plan` skips the far nights before
+  any archive query (`followup_auto.too_far_nights`), queued pieces over the limit are skipped (status done, `note`),
+  stored looks over the limit read as `FAR` 'too far apart' in `effective_verdict` (not found, not missed: no
+  control count, no two-night, no MPC check, no link conflict; site: "<day> too far apart to check"). Wider gaps count
+  only through both nights' own searches (`link`, unchanged). Slow (TNO-speed) leads on their own CCD keep their
+  +-3 days: Earth-motion curvature ~7-11" at 25-40 AU over 3 days vs boxes 18-31"; control 2019 QE112 (2.6"/h)
+  found again after 2.1 d, 3.4" off. Effect 2026-12-19: 2019-08-31/09-01 unchanged; 11 site leads lost a '2 nights'
+  that rested only on a wide-gap look (2022-08-24/27, 2025-10-11/13); 5 alerts withdrawn.
   `link_conflicts`: before an ades-link draft, a member sighting that another lead's 'recovered' look also claims ->
   daily-summary line (only ah6pthem of 50 drafts). Old-numbering rows in re-searched 2019-08-31/09-01 runs make
   stale 'taken' rows (ids point at other leads now): part of the planned cleanup, not of this check.

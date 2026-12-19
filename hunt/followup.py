@@ -42,6 +42,55 @@ WIDE_GROUPS = 8                        # stage B cap per run (only for leads fou
 MATCH_ARCSEC = 5.0
 MATCH_RATE = 3.0           # "/h: a real match also moves alike (chance neighbours on a busy CCD do not)
 NOT_CHECKED = "?"
+# Nights more than this many days apart are not looked at for asteroid-speed leads (user, 2026-12-19). A straight
+# line from one night misses by 30-240" after 3 days (Earth's and the asteroid's curved motion), more than the search
+# box: in the 2022-08-24/27 field 0 of 25 known asteroids were found again over 3 days, vs 55 of 125 controls on
+# nights 1 day apart. Wider gaps rely on both nights' own searches (link). 1.5 separates adjacent nights (time gaps
+# 0.8-1.25 d) from nights two apart (>= 1.9 d). Config: followup_max_gap_days_mba in autopilot/config.json.
+# Slow (TNO-speed) leads are not limited: their curvature over 3 days is ~7-11" for 25-40 AU, inside their box
+# (18-31"), and the known control 2019 QE112 (2.6"/h) was found again after 2.1 days 3.4" from the prediction.
+MAX_GAP_DAYS_MBA = 1.5
+FAR = "too far apart"
+FAR_WHY = "nights too far apart to predict where it went"
+_GAPCFG = {}
+
+
+def max_gap_mba():
+    """followup_max_gap_days_mba from the autopilot config (re-read when the file changes), else MAX_GAP_DAYS_MBA."""
+    p = RUNS.parent / "autopilot" / "config.json"
+    try:
+        m = p.stat().st_mtime
+    except OSError:
+        m = None
+    if _GAPCFG.get("m") != m or "v" not in _GAPCFG:
+        try:
+            v = float(json.loads(p.read_text()).get("followup_max_gap_days_mba", MAX_GAP_DAYS_MBA))
+        except (OSError, ValueError, TypeError, AttributeError):
+            v = MAX_GAP_DAYS_MBA
+        _GAPCFG.update(m=m, v=v)
+    return _GAPCFG["v"]
+
+
+def too_far(dt_days, limit=None):
+    """True when an asteroid-speed look spans more than the allowed gap (days)."""
+    try:
+        return abs(float(dt_days)) > (max_gap_mba() if limit is None else limit)
+    except (TypeError, ValueError):
+        return False
+
+
+def night_gap(night, night0):
+    """Days between two night dates ('YYYY-MM-DD'); NaN if either is not a date (then never too far)."""
+    try:
+        return float(Time(str(night)).mjd - Time(str(night0)).mjd)
+    except (ValueError, TypeError):
+        return float("nan")
+
+
+def far_row(r, cols):
+    """A cross-CCD (asteroid-speed) look of recovery_followup.ecsv over too wide a gap. Rows of the other tables
+    (slow leads on their own CCD, other filters of the discovery night) have no 'kind' column: never far."""
+    return "kind" in cols and "dt_days" in cols and str(r["verdict"]) != "off CCD" and too_far(r["dt_days"])
 NO_DUP = "none"      # MPC duplicate check ran and found nothing ("" was used before: it comes back from ECSV masked)
 
 
@@ -122,13 +171,22 @@ def _one_control_each(leads):
     return [(r, kind) for r, kind in leads if kind != "known" or int(r["id"]) in keep]
 
 
-def plan(run, nights=None, days=2, include_known=True, min_lh=0.0, filters=None, ids=None, auto=False, log=print):
+def plan(run, nights=None, days=2, include_known=True, min_lh=0.0, filters=None, ids=None, auto=False, log=print,
+         skipped=None):
     """[(night, filter, ccd, [ids], [kinds])] for the other nights of the field. filters: None = the discovery
-    filter on the other nights; 'all' = also every other broad-band filter, on the discovery night too."""
+    filter on the other nights; 'all' = also every other broad-band filter, on the discovery night too.
+    Nights further than max_gap_mba() days from the discovery night are skipped (added to `skipped`, if given)."""
     info = json.loads((RUNS / run / "run.json").read_text())
     disc = json.loads((RUNS / run / "exposures.json").read_text())
     filt = disc[0]["filter"]
     nights = list(nights or R._nights_around(info["night"], days))
+    far = [n for n in nights if too_far(night_gap(n, info["night"]))]
+    if far:
+        log(f"   skipped {', '.join(far)}: {FAR_WHY} (more than {max_gap_mba():g} days from the discovery night; "
+            "those nights count only through their own searches)")
+        if skipped is not None:
+            skipped.extend(far)
+        nights = [n for n in nights if n not in far]
     leads = _leads(run, include_known, min_lh, ids=ids, auto=auto)
     log(f"{run}: {sum(k == 'lead' for _, k in leads)} unknown asteroid leads, "
         f"{sum(k == 'known' for _, k in leads)} known asteroids as controls")
@@ -205,11 +263,11 @@ def do_group(run, n, f, c, ids_, kinds, max_exp=AUTO_EXP, log=print):
 
 
 def run_followup(run, nights=None, days=2, max_groups=6, max_exp=20, include_known=True, min_lh=0.0, log=print,
-                 filters=None, ids=None, auto=False):
+                 filters=None, ids=None, auto=False, skipped=None):
     """Plan, download, then recover each (night, filter, CCD) group; merged into recovery_followup.ecsv."""
     from .gpulock import gpu_lock
     info = json.loads((RUNS / run / "run.json").read_text())
-    groups = plan(run, nights, days, include_known, min_lh, filters, ids, auto, log)
+    groups = plan(run, nights, days, include_known, min_lh, filters, ids, auto, log, skipped)
     if not groups:
         log("follow-up: no leads to look for")
         return None
@@ -394,7 +452,10 @@ def doubt(r, cols, rate, night0=None, ccd0=None, filt0=None):
 def effective_verdict(r, cols, rate, night0=None, ccd0=None, filt0=None):
     """(verdict, why, taken): the verdict to act on. A found spot that belongs to another object is 'taken' (not
     found again); a 'recovered' without a noise control is only 'inconclusive' (it then counts only if that night's
-    own search found the lead there too, like any inconclusive row)."""
+    own search found the lead there too, like any inconclusive row). An asteroid-speed look over more than
+    max_gap_mba() days is FAR ('too far apart'): neither found nor not found."""
+    if far_row(r, cols):                     # the prediction cannot be trusted over this gap: not a look at all
+        return FAR, FAR_WHY, None
     why, taken = doubt(r, cols, rate, night0, ccd0, filt0)
     if taken:
         return "taken", why, taken
@@ -436,7 +497,7 @@ def link_conflicts(members):
                 continue
             for r in t:
                 if str(r["night"]) != night or str(r["kind"]) != "lead" or str(r["verdict"]) != "recovered" \
-                        or not np.isfinite(r["ra_rec"]):
+                        or not np.isfinite(r["ra_rec"]) or far_row(r, t.colnames):
                     continue        # only a look that said 'found again' claims the spot ('maybe seen' does not)
                 who = member(d.name, int(r["id"]))
                 if who in mine:
@@ -530,8 +591,8 @@ def new_two_night(t, rates=None, night0=None, filt0=None):
         if r["kind"] != "lead" or r["verdict"] not in ("recovered", "inconclusive") or str(r["night"]) == night0:
             continue
         verdict = effective_verdict(r, t.colnames, rates.get(int(r["id"])), night0, filt0=filt0)[0]
-        if verdict == "taken":
-            continue        # the found spot belongs to another object (2022-08-24 c28_mba #20)
+        if verdict in ("taken", FAR):
+            continue        # the found spot belongs to another object (2022-08-24 c28_mba #20) / no real look
         m = other_night_match(str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]),
                               float(r["mjd_rec"]), rate=rates.get(int(r["id"]))) if np.isfinite(r["ra_rec"]) else None
         if verdict == "inconclusive" and not m:
@@ -561,7 +622,8 @@ def auto(run, log=print, notify=True):
         rec["slow"] = dict(ids=slow, recovered=sorted({int(r["id"]) for r in ts if r["verdict"] == "recovered"})
                            if ts is not None and len(ts) else [])
     # stage A: asteroid leads, discovery filter, nights within +-AUTO_DAYS
-    t = run_followup(run, days=AUTO_DAYS, max_groups=AUTO_GROUPS, max_exp=AUTO_EXP, auto=True, log=log)
+    far = []
+    t = run_followup(run, days=AUTO_DAYS, max_groups=AUTO_GROUPS, max_exp=AUTO_EXP, auto=True, log=log, skipped=far)
     found = []
     if t is not None:
         t = mpc_other_night(run, t, log)
@@ -572,7 +634,7 @@ def auto(run, log=print, notify=True):
     if found:
         log(f"stage B for leads found again and unknown: {found}")
         tb = run_followup(run, days=WIDE_DAYS, max_groups=WIDE_GROUPS, max_exp=AUTO_EXP, filters="all", ids=found,
-                          include_known=False, auto=True, log=log)
+                          include_known=False, auto=True, log=log, skipped=far)
         if tb is not None:
             t = mpc_other_night(run, tb, log)
             t.write(rd / OUT, overwrite=True)
@@ -580,6 +642,7 @@ def auto(run, log=print, notify=True):
         rec["colour_images"] = _colour_images(run, t, found, log)
     new = new_two_night(t, lead_rates(run), info["night"], disc_filter(run)) if t is not None else {}
     rec["new_two_night"] = {str(k): sorted(set(v)) for k, v in new.items()}
+    rec["too_far_nights"] = sorted(set(far))
     info = json.loads((rd / "run.json").read_text())        # re-read: recover/sanity may have written it
     log(f"auto follow-up of {run}: " + (f"seen on two nights and unknown: {sorted(new)}" if new else
                                         "no new two-night objects"))
@@ -771,6 +834,8 @@ def summary(run, t, new):
         if r["kind"] != "lead" or int(r["id"]) in new or not np.isfinite(r["ra_rec"]):
             continue
         verdict, why, _ = effective_verdict(r, t.colnames, rates.get(int(r["id"])), night0, filt0=filt0)
+        if verdict == FAR:              # no real look: says nothing about identity either
+            continue
         if verdict == "taken":          # conflict, needs a look (daily summary): never a discovery
             out["taken"].append(f"#{int(r['id'])} on {r['night']}: {why}")
             continue
@@ -790,8 +855,11 @@ def summary(run, t, new):
 
 def control_score(t):
     """[recovered, measured] known objects, one per object (its brightest row; tables written before
-    _one_control_each still hold the faint copies). 'off CCD' rows were not looked at and do not count."""
+    _one_control_each still hold the faint copies). 'off CCD' and 'too far apart' rows were not looked at and do
+    not count."""
     k = t[(t["kind"] == "known") & (t["verdict"] != "off CCD")] if "kind" in t.colnames else t[:0]
+    if len(k):                  # looks over too wide a gap were no real look either
+        k = k[[not far_row(r, k.colnames) for r in k]]
     if not len(k):
         return None
     mag = np.asarray(k["mag_disc"], float) if "mag_disc" in k.colnames else np.zeros(len(k))

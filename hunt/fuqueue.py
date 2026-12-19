@@ -133,7 +133,7 @@ def run_next(log=print):
     with _locked() as q:
         for i in q["items"]:
             if i["key"] == item["key"]:
-                i.update(status="done", ended=_now())
+                i.update(status="done", ended=_now(), **({"note": item["note"]} if item.get("note") else {}))
         for n in new_items:
             _add(q, **n)
         left = [i for i in q["items"] if i["run"] == item["run"] and i["status"] in ("queued", "running")]
@@ -177,15 +177,18 @@ def run_chain(minutes=20, log=print, usage=None, stop=None):
 def _do(item, log):
     run = item["run"]
     if item["type"] == "plan":
-        out = []
+        out, far = [], []
         if item["stage"] == "A":
             slow = [int(r["id"]) for r, k in F._leads(run, include_known=False, fast=False, auto=True) if k == "lead"]
             if slow:
                 out.append(dict(type="slow", run=run, stage="A", ids=slow))
-            groups = F.plan(run, days=F.AUTO_DAYS, auto=True, log=log)
+            groups = F.plan(run, days=F.AUTO_DAYS, auto=True, log=log, skipped=far)
         else:
             groups = F.plan(run, days=F.WIDE_DAYS, filters="all", ids=item["ids"], include_known=False,
-                            auto=True, log=log)
+                            auto=True, log=log, skipped=far)
+        if far:     # recorded with the run: those nights count only through their own searches
+            old = (json.loads((F.RUNS / run / "run.json").read_text()).get("followup_auto") or {})
+            _mark_run(run, too_far_nights=sorted(set(old.get("too_far_nights") or []) | set(far)))
         for n, f, c, ids_, kinds in groups:
             out.append(dict(type="group", run=run, stage=item["stage"], night=n, filter=f, ccd=int(c),
                             ids=[int(i) for i in ids_], kinds=list(kinds)))
@@ -213,6 +216,12 @@ def _do(item, log):
             R.recover(run, **kw)
         return []
     if item["type"] == "group":
+        info = json.loads((F.RUNS / run / "run.json").read_text())
+        if F.too_far(F.night_gap(item["night"], info.get("night"))):   # planned before the limit existed
+            log(f"   {item['night']}: {F.FAR_WHY} (more than {F.max_gap_mba():g} days from the discovery night): "
+                "skipped, nothing downloaded (the item stays in the list as done)")
+            item["note"] = f"skipped: {F.FAR_WHY}"
+            return []
         F.do_group(run, item["night"], item["filter"], item["ccd"], item["ids"], item["kinds"], F.AUTO_EXP, log)
         return []
     raise ValueError(f"unknown item type {item['type']}")

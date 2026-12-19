@@ -324,8 +324,10 @@ def _lead_status(night, cid, lh, fol, ident, bad, codes):
         return 2, _short_id(idt), "mute"
     if "weak_candidates" in codes and lh < WEAK_LH:
         return 4, "weak: likely noise", "mute"
-    for v in ("inconclusive", "unclear", "taken", "not seen"):
+    for v in ("inconclusive", "unclear", "taken", "not seen", "too far apart"):
         fu = next((fu for fu in fl if fu["verdict"] == v), None)
+        if fu and v == "too far apart":     # no real look (more than ~1 day for an asteroid): said plainly
+            return 3, f"{_day(fu['night'])} too far apart to check", "mute"
         if fu:
             return 3, f"{FOLLOW_WORDS[v]} {_day(fu['night'])}", "mute"
     return 3, "not in JPL/MPC" if idt == ID_NEW else (idt or "not checked"), "mute"
@@ -504,9 +506,12 @@ def _evidence(i, fol):
 
 ID_NEW = "unknown to JPL and MPC"
 FOLLOW_WORDS = {"recovered": "found again", "inconclusive": "maybe seen", "unclear": "not clear",
-                "not seen": "not found", "taken": "another object there"}
+                "not seen": "not found", "taken": "another object there",
+                "too far apart": "not checked (nights too far apart)"}
 PAGE_WORDS = dict(FOLLOW_WORDS, recovered="found", inconclusive="maybe seen, too faint to be sure",
                   taken="another object was at that spot, so this look does not count",       # object page: full sentences
+                  **{"too far apart": "not checked: this night is too far from the discovery night to predict where "
+                                      "it went, so only that night's own search counts"},
                   **{"too shallow": "the images are not deep enough to tell", "off CCD": "it fell outside the images"})
 SNR_SHOWN = ("recovered", "inconclusive")      # a signal-to-noise for 'not found' reads like a detection
 FILTER_ORDER = "grizY"
@@ -538,7 +543,7 @@ def _usable_look(r, cols, verdict):
     A look that found it again is always shown."""
     if verdict == "recovered":
         return True
-    if verdict == "too shallow":
+    if verdict in ("too shallow", "too far apart"):    # too far apart: the picture shows a wrong spot
         return False
     for col, lim in (("masked_frac", LOOK_MASK_MAX), ("masked_centre", LOOK_CENTRE_MAX)):
         if col in cols:
@@ -743,7 +748,8 @@ def _object_data(i, r, cid, fol, out, mag, imgs, lead):
         img = full = grey = None
         if fu["png"] is not None and not fu.get("usable", True):
             grey = ("too faint for that night's images" if fu["verdict"] == "too shallow" else
-                    "mostly blanked there (bright star or detector edge)")
+                    "too far from the discovery night to predict where it went" if fu["verdict"] == "too far apart"
+                    else "mostly blanked there (bright star or detector edge)")
         elif fu["png"] is not None:
             full, small = f"fu_full_{k}_{fu['png'].name}", f"fu_{k}_{fu['png'].stem}.png"
             _copy(fu["png"], out / "img" / full)
@@ -760,6 +766,7 @@ def _object_data(i, r, cid, fol, out, mag, imgs, lead):
         if same and word == "found":
             word = "seen"
         what = (f"Same night, other filter ({fu['filter']}): {word}" if same else
+                f"Filter {fu['filter']}: {word}" if fu["verdict"] == "too far apart" else
                 f"Looked for where its motion predicts, filter {fu['filter']}: {word}")
         how = ([f"signal {fu['snr']:.0f} times the noise"] if fu.get("snr") and fu["verdict"] in SNR_SHOWN else []) + \
             ([f"detector {fu['ccd']}"] if fu.get("ccd") else [])

@@ -48,8 +48,13 @@ class TestTaken(unittest.TestCase):
         F._DETS.clear()
         self.p = mock.patch.object(F, "RUNS", self.runs)
         self.p.start()
+        # these numbers span 3 days, beyond the follow-up's ~1-day limit (test_followup_gap): lifted here so the
+        # 'taken' logic itself is still tested on them (it also guards link_conflicts and older tables)
+        self.g = mock.patch.object(F, "max_gap_mba", return_value=99.0)
+        self.g.start()
 
     def tearDown(self):
+        self.g.stop()
         self.p.stop()
         self.tmp.cleanup()
 
