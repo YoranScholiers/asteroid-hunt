@@ -107,7 +107,7 @@ def rank(cfg=None, exclude=()):
     for r in sorted(rows, key=lambda r: (r["night"], -r["n"])):     # deepest first per date: it is the one kept
         for f in fields:
             if abs(f[0]["dec"] - r["dec"]) < 0.1 and \
-                    abs(f[0]["ra"] - r["ra"]) * math.cos(math.radians(r["dec"])) < 0.1:
+                    abs((f[0]["ra"] - r["ra"] + 180) % 360 - 180) * math.cos(math.radians(r["dec"])) < 0.1:
                 f.append(r)
                 break
         else:
@@ -280,6 +280,9 @@ def _new_links(state):
         key = names.join_members((r["run"], r["id"]) for r in g)
         if key in seen:
             continue
+        from .provenance import link_conflict
+        if link_conflict(DATA / "runs", g):
+            continue
         seen.add(key)
         if any((DATA / "runs" / str(r) / "ARCHIVED").exists() for r in g["run"]):
             continue          # an archived run (prototype search) in it: not a result to act on
@@ -314,14 +317,12 @@ def _links_message(links, queued_ok):
 
 def _links_text(links, queued_ok):
     if len(links) == 1:
-        key, nn, mag, rate = links[0]
-        return (f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}."
+        _, nn, mag, rate = links[0]
+        return (f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h)."
                 + (" An ADES draft + orbit job is queued (Reports page when done)." if queued_ok else "")
                 + " Check the dashboard / Links page.")
-    fields = sorted({names.parse_member(names.split_members(k)[0])[0].rsplit("_c", 1)[0].replace("decam_", "") for k, *_ in links})
     mags = [m for _, _, m, _ in links]
-    return (f"{len(links)} unknown objects linked over several nights (mag {min(mags):.1f}-{max(mags):.1f}), "
-            f"field(s): {', '.join(fields)}."
+    return (f"{len(links)} unknown objects linked over several nights (mag {min(mags):.1f}-{max(mags):.1f})."
             + (" ADES drafts + orbits are queued (Reports page when done)." if queued_ok else "")
             + " Check the dashboard / Links page.")
 
@@ -511,6 +512,29 @@ def refresh_site(jobs, log=print):
         log(f"site export failed: {e!r}")
 
 
+def _dispatch_links(cfg, state, log):
+    links = _new_links(state)
+    queued = []
+    for key, nn, mag, rate in links:
+        try:     # measured astrometry (ADES draft, never submitted) + orbit, as a normal queued job
+            members = link_members(key)
+            from .followup import existing_draft, link_conflicts
+            have = existing_draft(members)
+            if have:          # same object as a draft we already have (renumbered after a re-search)
+                digest(f"link {', '.join(members)}: same object as draft {have}; no new draft", "job", log)
+                continue
+            for c in link_conflicts(members):      # a sighting another lead's follow-up also claims (2026-12-19)
+                digest(f"conflict, needs a look: {c}", "job", log)
+            submit("ades-link", members, f"ADES draft + orbit, object over {nn} nights")
+            queued.append((key, nn, mag, rate))
+        except Exception as e:
+            state["links_notified"].remove(key)  # retry dispatch on the next notify tick
+            log(f"could not queue ades-link: {e!r}")
+    if queued:
+        notify(cfg, "asteroid-hunt: object on several nights" if len(queued) == 1 else
+               f"asteroid-hunt: {len(queued)} objects on several nights", _links_message(queued, True), log, HIGH)
+
+
 def _notify_tick(log):
     cfg = config()
     state = _load(STATE, {})
@@ -526,25 +550,7 @@ def _notify_tick(log):
         push_escalation_reports(cfg, state, log)
     except Exception as e:
         log(f"escalation reports: {e!r}")
-    links = _new_links(state)
-    queued_ok = True
-    for key, nn, mag, rate in links:
-        try:     # measured astrometry (ADES draft, never submitted) + orbit, as a normal queued job
-            members = link_members(key)
-            from .followup import existing_draft, link_conflicts
-            have = existing_draft(members)
-            if have:          # same object as a draft we already have (renumbered after a re-search)
-                digest(f"link {', '.join(members)}: same object as draft {have}; no new draft", "job", log)
-                continue
-            for c in link_conflicts(members):      # a sighting another lead's follow-up also claims (2026-12-19)
-                digest(f"conflict, needs a look: {c}", "job", log)
-            submit("ades-link", members, f"ADES draft + orbit, object over {nn} nights")
-        except Exception as e:
-            queued_ok = False
-            log(f"could not queue ades-link: {e!r}")
-    if links:
-        notify(cfg, "asteroid-hunt: object on several nights" if len(links) == 1 else
-               f"asteroid-hunt: {len(links)} objects on several nights", _links_message(links, queued_ok), log, HIGH)
+    _dispatch_links(cfg, state, log)
     try:                                      # what the MPC did with our reports (one cached lookup per day)
         from . import submissions
         _, changes = submissions.check(log=log)
@@ -599,11 +605,7 @@ def _tick(log, dry):
     now = datetime.now(timezone.utc)
     today = now.date().isoformat()
 
-    # 1. notifications
-    links = _new_links(state)
-    if links:
-        notify(cfg, "asteroid-hunt: object on several nights" if len(links) == 1 else
-               f"asteroid-hunt: {len(links)} objects on several nights", _links_message(links, False), log, HIGH)
+    # Only the notification worker claims links and queues their drafts.
     try:
         jobs = _api("/jobs")
     except Exception as e:

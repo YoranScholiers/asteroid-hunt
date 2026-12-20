@@ -262,10 +262,14 @@ def run_detail(name):
     if (d / "images.ecsv").exists():
         n_img = sum(1 for ln in (d / "images.ecsv").read_text().splitlines() if ln and not ln.startswith("#")) - 1
     ades = sorted(str(p.relative_to(DATA)) for p in (d / "ades").glob("*")) if (d / "ades").exists() else []
-    recovery = read_table(d / "recovery.ecsv")[0] if (d / "recovery.ecsv").exists() else []
-    for r in recovery:
-        png = d / "recovery" / f"{int(r['id']):04d}_{r['night']}.png"
-        r["png"] = str(png.relative_to(DATA)) if png.exists() else ""
+    from .export import _followups
+    recovery = []
+    for looks in _followups(d, leads_only=False, dashboard=True).values():
+        for look in looks:
+            row = {k: None if getattr(v, "mask", False) else v for k, v in look["measurement"].items()}
+            row.update({k: look[k] for k in ("night", "filter", "verdict", "snr", "same_as")})
+            row["png"] = str(look["png"].relative_to(DATA)) if look["png"] else ""
+            recovery.append(clean(row))
     links = []
     lf = DATA / "links" / "links.ecsv"
     if lf.exists():
@@ -400,6 +404,9 @@ def needs_you():
         sub = json.loads(SUBMITTED.read_text()) if SUBMITTED.exists() else {}
     except Exception:
         sub = {}
+    from astropy.table import Table
+    from .provenance import link_conflict
+    table = Table.read(lf)
     rows = clean(read_table(lf)[0])
     out, done, hold = [], [], []
     held = _held()
@@ -418,6 +425,7 @@ def needs_you():
         elif "REPORTED" in {r["status"] for r in g} or not any(r["status"] in ("PASS", "UNCHECKED") for r in g):
             continue                      # already reported by someone else
         else:
+            item["conflict"] = link_conflict(DATA / "runs", table[table["link"] == lid])
             item["key"] = hold_key(keys)
             if item["key"] in held:       # put on hold by the user: listed apart, back when the link changes
                 item["hold"] = held[item["key"]]

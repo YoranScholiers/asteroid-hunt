@@ -31,6 +31,7 @@ from astropy.time import Time
 
 from . import decam as D
 from . import recover as R
+from .provenance import current_rows
 
 RUNS = Path("/data/runs")
 MIN_RATE = 6.0             # "/h: asteroid leads (cross-CCD); slower leads stay on their CCD: plain recover
@@ -90,6 +91,8 @@ def night_gap(night, night0):
 def far_row(r, cols):
     """A cross-CCD (asteroid-speed) look of recovery_followup.ecsv over too wide a gap. Rows of the other tables
     (slow leads on their own CCD, other filters of the discovery night) have no 'kind' column: never far."""
+    if "slow" in cols and not np.ma.is_masked(r["slow"]) and r["slow"]:
+        return False
     return "kind" in cols and "dt_days" in cols and str(r["verdict"]) != "off CCD" and too_far(r["dt_days"])
 NO_DUP = "none"      # MPC duplicate check ran and found nothing ("" was used before: it comes back from ECSV masked)
 
@@ -228,6 +231,30 @@ def plan(run, nights=None, days=2, include_known=True, min_lh=0.0, filters=None,
     return out
 
 
+def preserve_table(path):
+    """Keep immutable snapshots of prior follow-up results, including stale rows."""
+    import hashlib
+    if not path.exists():
+        return
+    content = path.read_bytes()
+    dest = path.parent / "history" / (path.stem + "-" + hashlib.sha256(content).hexdigest() + path.suffix)
+    dest.parent.mkdir(exist_ok=True)
+    if not dest.exists():
+        dest.write_bytes(content)
+
+
+def save_followup(path, table):
+    import tempfile
+    preserve_table(path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".ecsv", delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        table.write(tmp, overwrite=True)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _merge(run, t):
     """Add/replace rows (id, night, filter) in recovery_followup.ecsv."""
     p = RUNS / run / OUT
@@ -239,8 +266,17 @@ def _merge(run, t):
             keep = [i for i, r in enumerate(old) if key(r) not in new]
             if keep:
                 t = vstack([old[keep], t], metadata_conflicts="silent", join_type="outer")
-    t.write(p, overwrite=True)
+    save_followup(p, t)
     return t
+
+
+def merge_slow(run, t, ccd):
+    """Use the same identity and reporting pipeline, retaining the slow gap policy."""
+    if t is None or not len(t):
+        return None
+    t = t.copy()
+    t["kind"], t["ccd"], t["slow"] = "lead", int(ccd), True
+    return _merge(run, t)
 
 
 def _kw(n, f, c, ids_, max_exp, log):
@@ -311,26 +347,19 @@ def other_night_match(night, ccd, ra, dec, mjd, rate=None, tol_arcsec=MATCH_ARCS
     """The other night's own blind search may have found the object too: (run, id, status) or None. rate =
     (ra_rate, dec_rate) in "/h of the lead: the match must move alike (2019-08-31 -> 09-01 CCD 35: true matches agree
     to 0.5"/h, chance neighbours within 10" differed by 20-68"/h)."""
-    for d in sorted(RUNS.glob(f"decam_{night}_*_c{int(ccd):02d}*")) if ccd else []:
-        if (d / "ARCHIVED").exists() or "inj" in d.name or "scram" in d.name or not (d / "candidates.ecsv").exists():
+    matches = []
+    for run, cid, status, _, m, r0, d0, vr, vd, _ in night_detections(night, ccd):
+        if status == "DUP":
             continue
-        try:
-            c = Table.read(d / "candidates.ecsv")
-        except Exception:
-            continue
-        if not {"mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate"} <= set(c.colnames) or not len(c):
-            continue
-        dth = (mjd - np.asarray(c["mjd_mid"], float)) * 24
-        cd = np.asarray(c["dec_mid"], float) + np.asarray(c["dec_rate"], float) * dth / 3600
-        cr = np.asarray(c["ra_mid"], float) + np.asarray(c["ra_rate"], float) * dth / 3600 / np.cos(np.radians(cd))
-        sep = np.hypot((cr - ra) * np.cos(np.radians(dec)), cd - dec) * 3600
-        if rate is not None:
-            dv = np.hypot(np.asarray(c["ra_rate"], float) - rate[0], np.asarray(c["dec_rate"], float) - rate[1])
-            sep = np.where(dv < tol_rate, sep, np.inf)
-        k = int(np.argmin(sep))
-        if sep[k] < tol_arcsec:
-            return d.name, int(c["id"][k]), str(c["status"][k])
-    return None
+        dt = (mjd - m) * 24
+        cd = d0 + vd * dt / 3600
+        cr = r0 + vr * dt / 3600 / np.cos(np.radians(cd))
+        sep = np.hypot(((cr - ra + 180) % 360 - 180) * np.cos(np.radians(dec)), cd - dec) * 3600
+        dv = np.hypot(vr - rate[0], vd - rate[1]) if rate is not None else 0
+        if sep < tol_arcsec and dv < tol_rate:
+            # Do not let a different search mode hide an identity match.
+            matches.append((status not in ("KNOWN", "REPORTED"), sep, dv, run, cid, status))
+    return min(matches)[3:] if matches else None
 
 
 # ------------------------------------------------------------------ is the found spot someone else's? (2026-12-19)
@@ -395,7 +424,7 @@ def spot_taken(night, ccd, ra, dec, mjd, rate, dt_days, known=""):
         dth = (mjd - m) * 24
         d1 = d0 + vd * dth / 3600
         r1 = r0 + vr * dth / 3600 / np.cos(np.radians(d1))
-        sep = float(np.hypot((r1 - ra) * np.cos(np.radians(dec)), d1 - dec) * 3600)
+        sep = float(np.hypot(((r1 - ra + 180) % 360 - 180) * np.cos(np.radians(dec)), d1 - dec) * 3600)
         if sep > TAKEN_ARCSEC:
             continue
         dv = float(np.hypot(vr - rate[0], vd - rate[1]))
@@ -488,10 +517,10 @@ def link_conflicts(members):
                 continue
             try:
                 oi = json.loads((d / "run.json").read_text())
-                if (round(float(oi["ra"]), 1), round(float(oi["dec"]), 1)) != \
-                        (round(float(info["ra"]), 1), round(float(info["dec"]), 1)):
+                if (round(float(oi["ra"]) % 360, 1) % 360, round(float(oi["dec"]), 1)) != \
+                        (round(float(info["ra"]) % 360, 1) % 360, round(float(info["dec"]), 1)):
                     continue
-                t = Table.read(f)
+                t = current_rows(d, Table.read(f))
                 rates = lead_rates(d.name)
             except Exception:
                 continue
@@ -505,7 +534,7 @@ def link_conflicts(members):
                 dth = (float(r["mjd_rec"]) - float(me["mjd_mid"])) * 24
                 d1 = float(me["dec_mid"]) + mrate[1] * dth / 3600
                 r1 = float(me["ra_mid"]) + mrate[0] * dth / 3600 / np.cos(np.radians(d1))
-                sep = float(np.hypot((r1 - float(r["ra_rec"])) * np.cos(np.radians(d1)), d1 - float(r["dec_rec"])) * 3600)
+                sep = float(np.hypot(((r1 - float(r["ra_rec"]) + 180) % 360 - 180) * np.cos(np.radians(d1)), d1 - float(r["dec_rec"])) * 3600)
                 rate = rates.get(int(r["id"]))
                 if sep > TAKEN_ARCSEC or rate is None:
                     continue
@@ -532,6 +561,23 @@ def lead_rates(run):
     return {int(r["id"]): (float(r["ra_rate"]), float(r["dec_rate"])) for r in c}
 
 
+def supporting_match(row, rate, night0=None, filt0=None):
+    """Whether the measurement can support a sighting, and its blind-search match."""
+    required = {"kind", "verdict", "night", "ccd", "ra_rec", "dec_rec", "mjd_rec"}
+    if not required.issubset(row.colnames):
+        return False, None
+    if row["kind"] != "lead" or row["verdict"] not in ("recovered", "inconclusive"):
+        return False, None
+    verdict = effective_verdict(row, row.colnames, rate, night0, filt0=filt0)[0]
+    if verdict not in ("recovered", "inconclusive"):
+        return False, None
+    position = tuple(float(row[k]) for k in ("ra_rec", "dec_rec", "mjd_rec"))
+    if not np.all(np.isfinite(position)):
+        return False, None
+    match = other_night_match(str(row["night"]), row["ccd"], *position, rate=rate)
+    return verdict == "recovered" or match is not None, match
+
+
 def mpc_other_night(run, t, log=print):
     """MPC duplicate check (CND) of leads found again, at their other-night positions: one position per exposure of
     that night in that filter (reporters use start or middle times; the CND window is at most 60 s). Column `mpc_dup_other`:
@@ -539,18 +585,24 @@ def mpc_other_night(run, t, log=print):
     from . import mpc as M
     info = json.loads((RUNS / run / "run.json").read_text())
     c = Table.read(RUNS / run / "candidates.ecsv")
+    valid = current_rows(RUNS / run, t)
+    if len(valid) != len(t):
+        log(f"Excluded {len(t) - len(valid)} stale follow-up rows from identity checks")
+    t = valid
+    if "cnd_midpoint" not in t.colnames:
+        t["cnd_midpoint"] = np.zeros(len(t), dtype=bool)
+    # Legacy negatives used centre + half an exposure. Preserve all positive evidence.
     if "mpc_dup_other" not in t.colnames:
         t["mpc_dup_other"] = np.array([NOT_CHECKED] * len(t), dtype="U60")
     elif t["mpc_dup_other"].dtype != np.dtype("U60"):       # read back from ECSV as narrow as its longest value
         t["mpc_dup_other"] = t["mpc_dup_other"].astype("U60")
+    for i, row in enumerate(t):
+        if dup_of(row) == NO_DUP and not midpoint_checked(row):
+            t["mpc_dup_other"][i] = NOT_CHECKED
     rates = lead_rates(run)
     f0 = disc_filter(run)
-    ev = lambda r: effective_verdict(r, t.colnames, rates.get(int(r["id"])), filt0=f0)[0]
-    rows = [k for k, r in enumerate(t) if r["kind"] == "lead" and np.isfinite(r["ra_rec"])
-            and dup_of(r) == NOT_CHECKED
-            and (ev(r) == "recovered" or (ev(r) == "inconclusive" and other_night_match(
-                str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]),
-                rate=rates.get(int(r["id"])))))]
+    rows = [k for k, r in enumerate(t) if dup_of(r) == NOT_CHECKED
+            and supporting_match(r, rates.get(int(r["id"])), info["night"], f0)[0]]
     if not rows:
         return t
     lines, who = [], []
@@ -560,19 +612,22 @@ def mpc_other_night(run, t, log=print):
         ex = [e for e in D.find_exposures(str(r["night"]), info.get("proposal"), info["ra"], info["dec"])
               if e["filter"] == r["filter"]]
         for e in ex:
-            m = Time(e["date"]).mjd + float(e["exptime"]) / 2 / 86400
+            m = Time(e["date"]).mjd  # NOIRLab dateobs_center
             dth = (m - float(r["mjd_rec"])) * 24
             dec = float(r["dec_rec"]) + float(cc["dec_rate"]) * dth / 3600
             ra = float(r["ra_rec"]) + float(cc["ra_rate"]) * dth / 3600 / np.cos(np.radians(dec))
             mag = float(r["mag_cal"]) if np.isfinite(r["mag_cal"]) else float(r["mag"])
             lines.append(M.obs80(f"ah{int(r['id']):05d}", m, ra, dec, mag, str(r["filter"])[:1], "W84"))
             who.append(k)
+    if not lines:
+        return t
     try:
         dups = M.cnd_lines(lines, time_separation_s=60, log=log)   # MPC CND allows <= 60 s
     except Exception as e:
         log(f"MPC check at the other-night positions failed: {e!r}")
         return t
-    for k in rows:
+    for k in set(who):
+        t["cnd_midpoint"][k] = True
         t["mpc_dup_other"][k] = NO_DUP
     for i, desig in dups.items():
         k = who[i]
@@ -582,27 +637,29 @@ def mpc_other_night(run, t, log=print):
 
 
 # ------------------------------------------------------------------ automatic two-stage follow-up
+def midpoint_checked(row):
+    return ("cnd_midpoint" in row.colnames and not np.ma.is_masked(row["cnd_midpoint"])
+            and bool(row["cnd_midpoint"]))
+
+
 def new_two_night(t, rates=None, night0=None, filt0=None):
     """Lead id -> OTHER nights (not night0, the discovery night: stage B also looks at it in other filters) where it
     was found again and not identified (own search there, MPC duplicate check)."""
     out = {}
     rates = rates or {}
+    identified = {int(r["id"]) for r in t if r["kind"] == "lead" and dup_of(r) not in (NO_DUP, NOT_CHECKED)}
     for r in t:
-        if r["kind"] != "lead" or r["verdict"] not in ("recovered", "inconclusive") or str(r["night"]) == night0:
+        if str(r["night"]) == night0:
             continue
-        verdict = effective_verdict(r, t.colnames, rates.get(int(r["id"])), night0, filt0=filt0)[0]
-        if verdict in ("taken", FAR):
-            continue        # the found spot belongs to another object (2022-08-24 c28_mba #20) / no real look
-        m = other_night_match(str(r["night"]), r["ccd"], float(r["ra_rec"]), float(r["dec_rec"]),
-                              float(r["mjd_rec"]), rate=rates.get(int(r["id"]))) if np.isfinite(r["ra_rec"]) else None
-        if verdict == "inconclusive" and not m:
-            continue        # a weak bump counts only if that night's own search found the object there (as the site)
-        if m and m[2] not in ("PASS", "UNCHECKED"):
-            continue        # that night's search identified it (known / reported by others)
-        if dup_of(r) not in (NO_DUP, NOT_CHECKED):
-            continue        # the MPC already has observations there (reported by others)
-        out.setdefault(int(r["id"]), []).append(str(r["night"]))
-    return out
+        cid = int(r["id"])
+        supported, m = supporting_match(r, rates.get(cid), night0, filt0)
+        if not supported:
+            continue
+        if m and m[2] in ("KNOWN", "REPORTED"):
+            identified.add(cid)
+            continue
+        out.setdefault(cid, []).append(str(r["night"]))
+    return {cid: sorted(set(nights)) for cid, nights in out.items() if cid not in identified}
 
 
 def auto(run, log=print, notify=True):
@@ -619,15 +676,18 @@ def auto(run, log=print, notify=True):
         R.recover(run, fetch_only=True, **kw)
         with gpu_lock(f"recover {run}", log):
             ts = R.recover(run, **kw)
+        merge_slow(run, ts, info["ccdnum"])
         rec["slow"] = dict(ids=slow, recovered=sorted({int(r["id"]) for r in ts if r["verdict"] == "recovered"})
                            if ts is not None and len(ts) else [])
     # stage A: asteroid leads, discovery filter, nights within +-AUTO_DAYS
     far = []
     t = run_followup(run, days=AUTO_DAYS, max_groups=AUTO_GROUPS, max_exp=AUTO_EXP, auto=True, log=log, skipped=far)
+    if t is None and slow and (rd / OUT).exists():
+        t = Table.read(rd / OUT)
     found = []
     if t is not None:
         t = mpc_other_night(run, t, log)
-        t.write(rd / OUT, overwrite=True)
+        save_followup(rd / OUT, t)
         found = sorted(new_two_night(t, lead_rates(run), info["night"], disc_filter(run)))
         rec["stage_a"] = dict(found_again_unknown=found)
     # stage B: those leads only, more nights and every filter
@@ -637,7 +697,7 @@ def auto(run, log=print, notify=True):
                           include_known=False, auto=True, log=log, skipped=far)
         if tb is not None:
             t = mpc_other_night(run, tb, log)
-            t.write(rd / OUT, overwrite=True)
+            save_followup(rd / OUT, t)
         rec["stage_b"] = dict(ids=found)
         rec["colour_images"] = _colour_images(run, t, found, log)
     new = new_two_night(t, lead_rates(run), info["night"], disc_filter(run)) if t is not None else {}
@@ -654,12 +714,15 @@ def auto(run, log=print, notify=True):
     return rec
 
 
-def fully_checked(t, cid, nights):
-    """True when every identity check of lead cid on those nights answered: the MPC duplicate check at the
-    other-night positions ran (NO_DUP = none) for at least one sighting per night."""
-    for n in nights:
-        rows = [r for r in t if int(r["id"]) == cid and str(r["night"]) == n and r["kind"] == "lead"]
-        if not any(dup_of(r) == NO_DUP for r in rows):
+def fully_checked(t, cid, nights, rate=None, filt0=None):
+    """All supporting recoveries must have a successful midpoint check."""
+    rows = [r for r in t if int(r["id"]) == cid and r["kind"] == "lead"]
+    if not nights or any(dup_of(r) not in (NO_DUP, NOT_CHECKED) for r in rows):
+        return False
+    for night in nights:
+        supporting = [r for r in rows if str(r["night"]) == night
+                      and supporting_match(r, rate, filt0=filt0)[0]]
+        if not supporting or any(dup_of(r) != NO_DUP or not midpoint_checked(r) for r in supporting):
             return False
     return True
 
@@ -742,9 +805,9 @@ def sightings(run, cid, t):
         out.append(dict(mjd=float(r["mjd_mid"]), ra=float(r["ra_mid"]), dec=float(r["dec_mid"])))
     except Exception:
         pass
+    filt = disc_filter(run) if t is not None else None
     for r in t if t is not None else []:
-        if int(r["id"]) == cid and r["kind"] == "lead" and r["verdict"] in ("recovered", "inconclusive") \
-                and np.isfinite(r["ra_rec"]):
+        if int(r["id"]) == cid and supporting_match(r, rate, filt0=filt)[0]:
             out.append(dict(mjd=float(r["mjd_rec"]), ra=float(r["ra_rec"]), dec=float(r["dec_rec"])))
     return out, rate
 
@@ -756,7 +819,7 @@ def _sep_moved(a, b, rate):
     cd = np.cos(np.radians(a["dec"]))
     ra = a["ra"] + vra * dt / 3600 / cd
     dec = a["dec"] + vdec * dt / 3600
-    return float(np.hypot((ra - b["ra"]) * cd, dec - b["dec"]) * 3600)
+    return float(np.hypot(((ra - b["ra"] + 180) % 360 - 180) * cd, dec - b["dec"]) * 3600)
 
 
 def seen_before(sights, rate, mem):
@@ -809,13 +872,25 @@ def summary(run, t, new):
     """What the follow-up showed, for the notifications: new pairs (fully checked or not), leads found again that
     turned out to be identified (validation), controls, and leads that got no follow-up image."""
     out = dict(new_checked=[], new_unchecked=[], identified_again=[], controls=None, not_followed=[], taken=[])
-    leads = {int(r["id"]) for r, k in _leads(run, include_known=False, auto=True) if k == "lead"}
+    leads = {int(r["id"]) for fast in (True, False)
+             for r, k in _leads(run, include_known=False, fast=fast, auto=True) if k == "lead"}
     if t is None:
         out["not_followed"] = sorted(leads)
         return out
     ours = own_reports(run)
     mem = alert_memory()
+    rates = lead_rates(run)
+    info = json.loads((RUNS / run / "run.json").read_text())
+    night0, filt0 = info.get("night"), disc_filter(run)
+    checks = info.get("mpc_check") or {}
+    discovery_checked = set()
+    if checks.get("jpl_ok") and checks.get("cnd_ok"):
+        candidates = Table.read(RUNS / run / "candidates.ecsv")
+        discovery_checked = {int(r["id"]) for r in candidates if _name(r, "mpc_dup") == "0"
+                             and not _name(r, "jpl_possible")}
     for cid, nights in new.items():
+        if int(cid) not in leads:
+            continue
         if int(cid) in ours:            # our own MPC report (still unpublished there): validation, not a discovery
             out["identified_again"].append(f"#{int(cid)} our report {ours[int(cid)]}")
             continue
@@ -824,12 +899,11 @@ def summary(run, t, new):
         if before:                      # same object as an earlier alert / our report, under another lead number
             out["identified_again"].append(f"#{int(cid)} same object as {before}")
             continue
-        kind = "new_checked" if fully_checked(t, cid, nights) else "new_unchecked"
+        complete = cid in discovery_checked and fully_checked(t, cid, nights, rates.get(cid), filt0)
+        kind = "new_checked" if complete else "new_unchecked"
         out[kind].append(int(cid))
         if kind == "new_checked":
             remember(sights, f"{run}#{int(cid)}", mem)
-    rates = lead_rates(run)
-    night0, filt0 = json.loads((RUNS / run / "run.json").read_text()).get("night"), disc_filter(run)
     for r in t:
         if r["kind"] != "lead" or int(r["id"]) in new or not np.isfinite(r["ra_rec"]):
             continue
@@ -885,8 +959,7 @@ def _notify(run, rec, log):
         A.notify(cfg, title, text, log, A.URGENT, click=url)
     if rec["new_unchecked"]:
         A.notify(cfg, "asteroid-hunt: object on two nights, checks incomplete",
-                 f"{run}: {nn(rec['new_unchecked'])} found again, but the MPC duplicate check at the other-night "
-                 "position did not answer: not yet a discovery. Rerun decam-autofollow on this run later.", log, A.HIGH)
+                 f"{nn(rec['new_unchecked'])} found again. Identity checks are incomplete. Review in the dashboard.", log, A.HIGH)
     c = rec.get("controls")
     parts = [f"known controls found {c[0]}/{c[1]}" if c else "no known controls",
              f"identified on the other night (pipeline works): {'; '.join(rec['identified_again'])}"
@@ -914,7 +987,7 @@ def _lead_alert(run, cid, other_nights, cfg):
     what = "asteroid" if float(info.get("settings", {}).get("vmin_arcsec_h") or 0) >= 6 else "slow-moving object"
     others = " and ".join(day(n) for n in sorted(other_nights or [])) or "another night"
     text = (f"Lead #{cid} ({what} search, {day(info['night'])}, detector {info.get('ccdnum')}) was seen again on "
-            f"{others}, and no catalogue or report has it."
+            f"{others}. Unmatched in checks so far."
             + (f" Magnitude {mag:.1f}, moving {rate:.0f}\u2033 per hour." if mag is not None else "")
             + " Tap to see every sighting. Looks like junk? Press J on it in the dashboard's Review page.")
     base = str(cfg.get("site_url") or "").rstrip("/")

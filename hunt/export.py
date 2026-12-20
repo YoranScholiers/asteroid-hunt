@@ -279,7 +279,7 @@ def _shown(run, cid, alias):
         a = Table.read(RUNS / run / "candidates.ecsv")
         b = k["_cands"]
         r = a[a["id"] == cid][0]
-        d = np.hypot((np.asarray(b["ra_mid"], float) - float(r["ra_mid"])) * np.cos(np.radians(float(r["dec_mid"]))),
+        d = np.hypot(((np.asarray(b["ra_mid"], float) - float(r["ra_mid"]) + 180) % 360 - 180) * np.cos(np.radians(float(r["dec_mid"]))),
                      np.asarray(b["dec_mid"], float) - float(r["dec_mid"])) * 3600
         j = int(np.argmin(d))
         return (k["_dir"].name, int(b["id"][j])) if d[j] < 2.0 else (None, None)
@@ -313,12 +313,17 @@ def _lead_status(night, cid, lh, fol, ident, bad, codes):
     if cid in bad:
         return 5, "artefact (impossible motion)", "mute"
     if rec:
-        sa = rec[0]["same_as"]
+        if any(fu.get("duplicate") for fu in fl):
+            return 1, "2 nights · possible prior report", "mute"
+        sa = next((fu["same_as"] for fu in rec if fu["same_as"] and "unknown there too" not in fu["same_as"]),
+                  rec[0]["same_as"])
         who = sa.split(", ", 1)[1] if sa.startswith("= #") and ", " in sa else (sa.split(" (")[0] if sa else "")
         if who and who != "unknown there too":
             return 1, f"2 nights · {_short_id(who)}", "mute"
         if idt and idt != ID_NEW:
             return 1, f"2 nights · {_short_id(idt)}", "mute"
+        if not idt or any(fu.get("checked") is False for fu in rec):
+            return 1, "2 nights · checks incomplete", "mute"
         return 0, "2 nights · new?", "red"
     if idt and idt not in (ID_NEW, "identity check incomplete"):
         return 2, _short_id(idt), "mute"
@@ -555,7 +560,7 @@ def _usable_look(r, cols, verdict):
     return True
 
 
-def _followups(d, leads_only=True):
+def _followups(d, leads_only=True, dashboard=False):
     """Lead id -> [dict(night, ccd, verdict, png)] from the run's other-night looks: recovery.ecsv (same CCD) and
     recovery_followup.ecsv (decam-followup: whichever CCD the lead moved to). Images: recovery/<id>_<night>[_f].png."""
     out = {}
@@ -575,7 +580,8 @@ def _followups(d, leads_only=True):
         if not f.exists():
             continue
         try:
-            t = Table.read(f)
+            from .provenance import current_rows
+            t = current_rows(d, Table.read(f))
         except Exception:
             continue
         for r in t:
@@ -601,23 +607,29 @@ def _followups(d, leads_only=True):
                 v = "unclear"
             fu = dict(night=night, filter=filt, verdict=v, snr=0.0 if nocontrol else snr,
                       usable=_usable_look(r, t.colnames, v),
-                      ccd=int(r["ccd"]) if "ccd" in t.colnames else None,
+                      ccd=int(r["ccd"]) if "ccd" in t.colnames else ccd0,
                       png=next((p for p in pngs if p.exists()), None), same_as="", other=None)
+            from .followup import dup_of, NO_DUP, NOT_CHECKED, midpoint_checked
+            dup = dup_of(r)
+            fu["duplicate"] = dup not in (NO_DUP, NOT_CHECKED)
+            fu["checked"] = dup == NO_DUP and midpoint_checked(r)
             if taken:      # no run name, no position: the other detection's number and night only
                 fu["same_as"] = f"another object (#{taken['id']} of {_day(night)}) was at that spot"
             if v in ("recovered", "inconclusive") and night != night0 and "ra_rec" in t.colnames \
                     and np.isfinite(r["ra_rec"]):
                 hit = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]),
                                rate=rates.get(cid))
-                from .followup import dup_of, NO_DUP, NOT_CHECKED
-                dup = dup_of(r)
-                if not hit and dup not in (NO_DUP, NOT_CHECKED):    # MPC duplicate check at the other-night position
+                if fu["duplicate"]:    # MPC duplicate check at the other-night position
                     hit = (f"already reported by others ({dup.split(',')[0]})", None, None)
                 if hit:
                     fu["same_as"], fu["other"] = hit[0], ((hit[1], hit[2]) if hit[1] else None)
                     # the other night's own blind search detected something at the very spot the follow-up
-                    # points to: two independent methods agree, so it counts as found again
+                    # points to. These methods can share exposures.
                     fu["verdict"] = "recovered"
+            if dashboard:
+                # Kept private and never included in the exported object data.
+                fu["measurement"] = {col: r[col] for col in ("id", "status", "known", "n_exp", "dt_days",
+                                     "snr_exp", "control_p99", "flux_ratio", "offset_arcsec") if col in t.colnames}
             k = (cid, night, filt)
             lst = out.setdefault(cid, [])
             if k in seen:
@@ -652,7 +664,7 @@ def _same_as(night, ccd, ra, dec, mjd, rate=None):
     run, oid, st = m
     ident = _identity(RUNS / run).get(oid, "")
     who = ("already reported by others" if st == "REPORTED" else ident if ident and ident != ID_NEW
-           else "unknown there too" if st in ("PASS", "UNCHECKED") else ident)
+           else "unknown there too" if st in ("PASS", "UNCHECKED") else "catalogue match")
     return f"= #{oid} of {_day(night)}" + (f", {who}" if who else ""), run, oid
 
 
@@ -983,7 +995,8 @@ def _merge_same(leads, objs):
         if EV_RANK[b["ev"]] < EV_RANK[me["ev"]]:
             me.update(ev=b["ev"], sightings=b["sightings"], nights=b["nights"], filters=b["filters"], on=b["on"],
                       why=[f"same object as lead #{b['id']} of {b['day']}"] + b["why"])
-        if b["rank"] < me["rank"]:
+        # A stronger signal cannot clear a prior identity or incomplete check.
+        if b["rank"] < me["rank"] and me["rank"] not in (1, 2):
             me.update(st=b["st"], cls=b["cls"], grp=b["grp"], rank=b["rank"])
         if o:
             o["dl"] = [[a, (me["st"] if a == "Status" else f"{me['ev']}: " + "; ".join(me["why"]) if a == "Evidence"

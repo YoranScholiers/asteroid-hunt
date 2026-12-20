@@ -171,8 +171,8 @@ pages.overview = async (app) => {
     const memb = l => l.members.map(m => `<a href="#/run/${encodeURIComponent(m.run)}?c=${m.id}">${esc(m.night)} #${m.id}</a> (mag ${fmt(m.mag,1)})` +
       (m.junk ? ` <span class="warnc" title="You marked this lead junk, but it links up with another night: maybe a mistake">marked junk by you: mistake?</span>` : "")).join(" + ");
     const needsHtml = (nd.links.length
-      ? nd.links.map(l => `<div style="margin:6px 0"><b class="warnc">Unknown object seen on ${l.nights} nights</b> · ` +
-          memb(l) + ` <span class="mute small">→ ask Claude to check it and draft an MPC report</span> ` +
+      ? nd.links.map(l => `<div style="margin:6px 0"><b class="warnc">Candidate link across ${l.nights} nights</b> · ` +
+          memb(l) + ` <span class="mute small">${l.conflict ? "Review required. Candidate records changed or a prior report was found." : "Check the observations and identities before drafting."}</span> ` +
           `<button class="hold" data-k="${esc(l.key)}" title="Move it out of this list until the object gets a new sighting">Put on hold</button></div>`).join("") +
           (nd.links.length > 1 ? `<div style="margin-top:6px"><button id="holdall">Put all on hold</button></div>` : "")
       : `<div class="okc">Nothing. The search runs by itself; you get a phone notification when something needs you.</div>`) +
@@ -353,7 +353,7 @@ pages.run = async (app, name, params) => {
   }
   if (R.recovery.length) {
     const vc = v => v==="recovered"?"okc":v==="not seen"?"err":v==="inconclusive"?"warnc":"mute";
-    $("#rec").innerHTML = table(R.recovery, [{t:"#",k:"id",num:1,d:0},{t:"status",k:"status"},{t:"known",k:"known"},{t:"night",k:"night"},
+    $("#rec").innerHTML = table(R.recovery, [{t:"#",k:"id",num:1,d:0},{t:"status",k:"status"},{t:"known",k:"known"},{t:"night",k:"night"},{t:"filter",k:"filter"},{t:"identity",k:"same_as"},
       {t:"exp",k:"n_exp",num:1,d:0},{t:"Δt (d)",k:"dt_days",num:1,d:2},{t:"verdict",f:r=>`<span class="${vc(r.verdict)}">${esc(r.verdict)}</span>`},
       {t:"S/N",k:"snr",num:1,d:1},{t:"expected",k:"snr_exp",num:1,d:1},{t:"control 99%",k:"control_p99",num:1,d:1},
       {t:"flux ratio",k:"flux_ratio",num:1,d:2},{t:"offset \"",k:"offset_arcsec",num:1,d:1},

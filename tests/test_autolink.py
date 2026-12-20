@@ -62,9 +62,9 @@ class TestAutoLink(unittest.TestCase):
                  ("decam_2019-07-06_308.8_-19.2_c40_mba#22+decam_2019-07-07_308.8_-19.2_c40_mba#6", 2, 23.4, 27.3)]
         m = autopilot._links_message(links, True)
         self.assertIn("2 unknown objects", m)
-        self.assertIn("2019-07-06_308.8_-19.2", m)
+        self.assertNotIn("2019-07-06_308.8_-19.2", m)
         self.assertNotIn("#", m)                       # no candidate ids in the grouped message
-        self.assertIn("c29_mba#5", autopilot._links_message(links[:1], True))
+        self.assertNotIn("c29_mba#5", autopilot._links_message(links[:1], True))
 
 
 if __name__ == "__main__":

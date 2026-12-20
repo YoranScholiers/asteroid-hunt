@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import followup as F
+from .provenance import generation
 
 DIR = Path("/data/followup")
 QUEUE = DIR / "queue.json"
@@ -74,7 +75,7 @@ def enqueue_run(run, log=print):
     with _locked() as q:
         if run in q["runs"] and q["runs"][run].get("state") != "done":
             return False
-        q["runs"][run] = dict(state="A", added=_now())
+        q["runs"][run] = dict(state="A", added=_now(), generation=generation(F.RUNS / run))
         _add(q, type="plan", run=run, stage="A")
     _mark_run(run, mode="fifo", queued=_now())
     log(f"follow-up queue: added {run}")
@@ -115,9 +116,24 @@ def run_next(log=print):
             log("follow-up queue: nothing to do")
             return None
         item.update(status="running", started=_now(), attempts=item["attempts"] + 1)
+    return _execute(item, log)
+
+
+def _execute(item, log):
     log(f"follow-up item {item['key']}: {item['type']} {item['run']}")
+    finishing = item["type"] == "finish"
     try:
-        new_items = _do(item, log)
+        with _locked() as q:
+            run = q["runs"].get(item["run"], {})
+        if run.get("generation") and run["generation"] != generation(F.RUNS / item["run"]):
+            raise ValueError("candidate generation changed; review and replan follow-up")
+        if finishing:
+            # A crash after the transition must not enqueue stage B a second time.
+            if run.get("state") == item["stage"]:
+                _finish_stage(item["run"], item["stage"], log)
+            new_items = []
+        else:
+            new_items = _do(item, log)
     except F.D.ArchiveDown:
         with _locked() as q:
             for i in q["items"]:
@@ -136,10 +152,16 @@ def run_next(log=print):
                 i.update(status="done", ended=_now(), **({"note": item["note"]} if item.get("note") else {}))
         for n in new_items:
             _add(q, **n)
-        left = [i for i in q["items"] if i["run"] == item["run"] and i["status"] in ("queued", "running")]
-        stage = q["runs"].get(item["run"], {}).get("state")
-    if not left:
-        _finish_stage(item["run"], stage, log)
+        left = any(i["run"] == item["run"] and i["status"] in ("queued", "running", "failed")
+                   for i in q["items"])
+        finish = None
+        if not finishing and not left:
+            # Commit the retryable finaliser and completion of the last piece atomically.
+            finish = _add(q, type="finish", run=item["run"], stage=q["runs"][item["run"]]["state"])
+            finish.update(status="running", started=_now(), attempts=1)
+    if finish:
+        _execute(finish, log)
+    if finishing or finish:
         item["finished_stage"] = True
     return item
 
@@ -213,7 +235,8 @@ def _do(item, log):
         kw = dict(ids=item["ids"], nights=R._nights_around(info["night"], F.AUTO_DAYS), log=log, max_exp=F.AUTO_EXP)
         R.recover(run, fetch_only=True, **kw)
         with gpu_lock(f"recover {run}", log):
-            R.recover(run, **kw)
+            t = R.recover(run, **kw)
+        F.merge_slow(run, t, info["ccdnum"])
         return []
     if item["type"] == "group":
         info = json.loads((F.RUNS / run / "run.json").read_text())
@@ -234,15 +257,15 @@ def _finish_stage(run, stage, log):
     t = Table.read(p) if p.exists() else None
     if t is not None:
         t = F.mpc_other_night(run, t, log)
-        t.write(p, overwrite=True)
+        F.save_followup(p, t)
     night0 = json.loads((F.RUNS / run / "run.json").read_text())["night"]
     new = F.new_two_night(t, F.lead_rates(run), night0, F.disc_filter(run)) if t is not None else {}
     if stage == "A" and new:
         ids = sorted(new)
+        _mark_run(run, stage_a=dict(found_again_unknown=ids))
         with _locked() as q:
             q["runs"][run]["state"] = "B"
             _add(q, type="plan", run=run, stage="B", ids=ids)
-        _mark_run(run, stage_a=dict(found_again_unknown=ids))
         log(f"stage A of {run} done; stage B queued for {ids}")
         return
     rec = dict(time=_now(), mode="fifo", new_two_night={str(k): sorted(set(v)) for k, v in new.items()})
@@ -250,11 +273,11 @@ def _finish_stage(run, stage, log):
         rec["colour_images"] = F._colour_images(run, t, sorted(new), log)
     rec.update(F.summary(run, t, new))
     _mark_run(run, **rec)
+    F._notify(run, rec, log)
     with _locked() as q:
         q["runs"][run]["state"] = "done"
     log(f"follow-up of {run} finished: new {rec['new_checked']}, unchecked {rec['new_unchecked']}, "
         f"identified again {rec['identified_again']}")
-    F._notify(run, rec, log)
 
 
 # ------------------------------------------------------------------ the pacing (called every few minutes)

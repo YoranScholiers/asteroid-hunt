@@ -134,7 +134,8 @@ class TestQueueSkip(unittest.TestCase):
             Q.run_next(log=lambda *a: None)
         self.assertEqual(done, ["2022-08-25"])        # the adjacent night still runs
         items = json.loads((self.dir / "queue.json").read_text())["items"]
-        self.assertEqual(len(items), 2)               # nothing deleted
+        self.assertEqual([i["type"] for i in items], ["group", "group", "finish"])
+        self.assertEqual(items[2]["status"], "done")
         self.assertEqual(items[0]["status"], "done")
         self.assertIn(F.FAR_WHY, items[0]["note"])
         self.assertNotIn("note", items[1])

@@ -544,6 +544,7 @@ def _ades_decam(a, run, log):
     if refine:
         log(f"night made of separate visits ({gaps.max():.1f} h gap): each segment looks for the object within "
             f"{refine} px of the search line")
+    measured = {}
     for cid in a.ids:
         tr = Table.read(run / "cands" / f"{cid:04d}_astrometry.csv")
         track = np.column_stack([tr["x"], tr["y"]])
@@ -564,7 +565,7 @@ def _ades_decam(a, run, log):
         if a.horizons:
             from astroquery.jplhorizons import Horizons
             e = Horizons(id=a.horizons, location=st.mpc_code, epochs=list(mt["mjd"] + 2400000.5)).ephemerides()
-            dra = (mt["ra"] - e["RA"]) * np.cos(np.radians(mt["dec"])) * 3600
+            dra = ((mt["ra"] - e["RA"] + 180) % 360 - 180) * np.cos(np.radians(mt["dec"])) * 3600
             ddec = (mt["dec"] - e["DEC"]) * 3600
             mt["dRA_arcsec"], mt["dDec_arcsec"] = np.round(dra, 3), np.round(ddec, 3)
             mt["V_horizons"] = e["V"]
@@ -577,9 +578,12 @@ def _ades_decam(a, run, log):
             log(f"candidate {cid}: VALIDATION ERRORS: {sorted(set(errs))}")
             continue
         name = f"{cid:04d}_{tsub}" + ("_DRAFT_NOT_FOR_SUBMISSION" if draft else "") + ".psv"
-        (outdir / name).write_text(AD.to_psv(header, recs))
+        text = AD.to_psv(header, recs)
+        (outdir / name).write_text(text)
+        measured[cid] = (text, draft, [float(m["mjd"]) for m in meas])
         log(f"candidate {cid}: {len(recs)} positions, SNR {min(m['snr'] for m in meas):.0f}-"
             f"{max(m['snr'] for m in meas):.0f} -> {outdir / name}")
+    return measured
 
 
 def combine_psv(texts):
@@ -592,38 +596,56 @@ def combine_psv(texts):
     return "\n".join(lines) + "\n"
 
 
+def _observing_nights(epochs, survey):
+    if survey == "cfht":
+        from .cfht import night_of
+        return {night_of(mjd) for mjd in epochs}
+    # DECam nights start on the evening of caldat. Use noon UTC to avoid
+    # splitting an observing night at midnight.
+    return {Time(mjd - .5, format="mjd").iso[:10] for mjd in epochs}
+
+
 def cmd_ades_link(a):
     """ADES draft (measured astrometry, all nights, one trkSub) + Find_Orb orbit for one linked object.
     members: run#id ... Writes $DATA/ades_drafts/<trksub>_<nights>.psv and .orbit.txt. Never submits."""
     from . import ades as AD
     from . import orbit
-    from .names import parse_member
+    from .names import member, parse_member
     members = [parse_member(m) for m in a.members]
     tsub = a.trksub or AD.trksub(*members[0])
-    texts, nights, draft = [], [], False
+    texts, nights, draft, successful = [], set(), False, []
     for run, cid in members:
         rdir = RUNS / run
         o = argparse.Namespace(run=run, ids=[cid], header="/work/config/ades_header.yaml", min_snr=a.min_snr,
                                segments=a.segments, rms_floor=a.rms_floor, trksub=tsub, horizons=None)
         log = _log_to(rdir / "ades" / "log.txt")
-        _ades_decam(o, rdir, log)
-        out = sorted((rdir / "ades").glob(f"{cid:04d}_{tsub}*.psv"), key=lambda p: p.stat().st_mtime)
-        if not out:
-            print(f"!! {run} #{cid}: no positions reached S/N {a.min_snr}; left out", flush=True)
+        measured = _ades_decam(o, rdir, log)
+        info = json.loads((rdir / "run.json").read_text())
+        night = info.get("night")
+        if cid not in measured or not night:
+            print(f"!! {run} #{cid}: no valid measurement with observing night; left out", flush=True)
             continue
-        draft |= "DRAFT" in out[-1].name
-        texts.append(out[-1].read_text())
-        nights.append(json.loads((rdir / "run.json").read_text()).get("night", ""))
-    if len(texts) < 2:      # a normal outcome, not a failure: exit code NOT_MEASURABLE (no push, daily summary)
+        text, is_draft, epochs = measured[cid]
+        if _observing_nights(epochs, info.get("survey")) != {night}:
+            print("Observation epochs disagree with the run night; review required", flush=True)
+            sys.exit(NOT_MEASURABLE)
+        if night in nights:
+            print("Multiple measurements from one observing night require review", flush=True)
+            sys.exit(NOT_MEASURABLE)
+        draft |= is_draft
+        texts.append(text)
+        nights.add(night)
+        successful.append((run, cid))
+    if len(nights) < 2:
         print("fewer than two nights with measurable positions: no combined draft "
               "(a link that one night cannot confirm is probably not a real object)", flush=True)
         sys.exit(NOT_MEASURABLE)
-    dest = Path("/data/ades_drafts")
+    dest = RUNS.parent / "ades_drafts"
     dest.mkdir(parents=True, exist_ok=True)
-    stem = f"{tsub}_{'+'.join(sorted(set(nights)))}" + ("_DRAFT_NOT_FOR_SUBMISSION" if draft else "")
+    stem = f"{tsub}_{'+'.join(sorted(nights))}" + ("_DRAFT_NOT_FOR_SUBMISSION" if draft else "")
     psv = combine_psv(texts)
     (dest / f"{stem}.psv").write_text(psv)
-    (dest / f"{stem}.members.json").write_text(json.dumps([f"{r}#{i}" for r, i in members]))
+    (dest / f"{stem}.members.json").write_text(json.dumps([member(r, i) for r, i in successful]))
     print(f"ADES draft -> {dest / stem}.psv ({len(nights)} nights). Nothing has been submitted.", flush=True)
     if orbit.available():
         o = orbit.fit([psv])
@@ -645,7 +667,8 @@ def cmd_ades(a):
     run = Path(a.run if a.run.startswith("/") else RUNS / a.run)
     log = _log_to(run / "ades" / "log.txt")
     if json.loads((run / "run.json").read_text()).get("survey") in ("decam", "cfht"):
-        return _ades_decam(a, run, log)
+        _ades_decam(a, run, log)
+        return
     meta_f = run / "images.ecsv"
     if meta_f.exists():
         meta = Table.read(meta_f)
@@ -683,7 +706,7 @@ def cmd_ades(a):
         if a.horizons:
             from astroquery.jplhorizons import Horizons
             e = Horizons(id=a.horizons, location=st.mpc_code, epochs=list(mt["mjd"] + 2400000.5)).ephemerides()
-            dra = (mt["ra"] - e["RA"]) * np.cos(np.radians(mt["dec"])) * 3600
+            dra = ((mt["ra"] - e["RA"] + 180) % 360 - 180) * np.cos(np.radians(mt["dec"])) * 3600
             ddec = (mt["dec"] - e["DEC"]) * 3600
             mt["dRA_arcsec"], mt["dDec_arcsec"] = np.round(dra, 3), np.round(ddec, 3)
             mt["V_horizons"] = e["V"]
