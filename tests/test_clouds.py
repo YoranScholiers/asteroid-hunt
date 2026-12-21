@@ -11,13 +11,13 @@ H, W = 640, 1280
 ZP, EXP = 30.0, 90.0
 
 
-def night(n=30, cloudy=(), stars=200, seed=0, dim=0.0, patch=0.0, star_frac=1.0, sky=1.0):
+def night(n=30, cloudy=(), stars=200, seed=0, dim=0.0, patch=0.0, star_frac=1.0, sky=1.0, noise=1.0):
     """Measurements of n exposures with a fixed galaxy-like pattern; the `cloudy` ones get the given faults."""
     rng = np.random.default_rng(seed)
     field = rng.normal(0, 3.0, (H // 64, W // 64)).repeat(64, 0).repeat(64, 1)
     q, zp = [], []
     for k in range(n):
-        img = (field + rng.normal(0, 10.0, (H, W))).astype(np.float32)
+        img = (field + rng.normal(0, 10.0 * (noise if k in cloudy else 1.0), (H, W))).astype(np.float32)
         img += np.linspace(0, 20.0 * k / n, W, dtype=np.float32)            # a gradient growing through the night
         bad = k in cloudy
         if bad and patch:
@@ -48,6 +48,16 @@ class TestAssess(unittest.TestCase):
     def test_one_weak_sign_is_not_a_cloud(self):
         self.assertEqual(self.cloudy(cloudy={3, 9}, star_frac=0.6)[0], set())               # bad seeing
         self.assertEqual(self.cloudy(cloudy={3, 9}, sky=2.5)[0], set())                     # moonlight
+        self.assertEqual(self.cloudy(cloudy={3, 9}, sky=2.5, star_frac=0.6)[0], set())      # twilight: fewer stars too
+        self.assertEqual(self.cloudy(cloudy={3, 9}, dim=0.22, star_frac=0.6)[0], {3, 9})
+
+    def test_mostly_cloudy_night(self):
+        """The clear exposures are the reference, also when they are the minority (2019-07-08: 40 of 121)."""
+        bad = set(range(20))
+        found, a = self.cloudy(cloudy=bad, dim=1.5, patch=15.0, noise=4.0)
+        self.assertEqual(found, bad)
+        self.assertLess(np.nanmax(a["patchy"][20:]), 2.0)
+        self.assertGreater(np.nanmin(a["patchy"][:20]), 2.0)
 
     def test_exposure_times_differ(self):
         q, zp, ex = night()
@@ -59,16 +69,21 @@ class TestAssess(unittest.TestCase):
         self.assertLess(abs(a["dim"][0]), 0.1)
 
     def test_limits(self):
-        q, zp, ex = night(cloudy=range(18), dim=0.8)          # thr = 80th percentile: still the clear ones
-        a = clouds.assess(q, zp, ex)
-        self.assertEqual(a["cloudy"].sum(), 18)
-        self.assertEqual(clouds.leave_out(a).sum(), 12)       # 40% of 30
-        noisy = np.arange(30) < 6
-        d = clouds.leave_out(a, already=noisy)
-        self.assertEqual(d.sum(), 12)
-        self.assertTrue(d[noisy].all())
-        few = {k: (v[:11] if hasattr(v, "__len__") else v) for k, v in a.items()}
-        self.assertEqual(clouds.leave_out(few).sum(), 1)      # at least MIN_KEEP stay
+        def a(noise, cloudy):
+            return dict(noise=np.array(noise, float), cloudy=np.array(cloudy, bool))
+        thick = a([10.0] * 15 + [1.0] * 35, [1] * 15 + [0] * 35)       # hardly any signal in them: all go
+        self.assertEqual(set(np.flatnonzero(clouds.leave_out(thick))), set(range(15)))
+        thin = a([1.2] * 15 + [1.0] * 35, [1] * 15 + [0] * 35)         # each holds ~1.5% of the signal
+        self.assertEqual(clouds.leave_out(thin).sum(), 3)
+        mixed = a([1.2, 9.0, 1.2, 5.0] + [1.0] * 26, [1] * 4 + [0] * 26)            # the noisiest go first
+        self.assertEqual(set(np.flatnonzero(clouds.leave_out(mixed)))  & {1, 3}, {1, 3})
+        many = a([50.0] * 80 + [1.0] * 20, [1] * 80 + [0] * 20)
+        self.assertEqual(clouds.leave_out(many).sum(), 60)             # MAX_DROP
+        few = a([50.0] * 20 + [1.0] * 12, [1] * 20 + [0] * 12)
+        self.assertEqual(clouds.leave_out(few).sum(), 12)              # MIN_KEEP stay
+        noisy = np.arange(100) < 20
+        d = clouds.leave_out(many, already=noisy)
+        self.assertEqual((d.sum(), d[noisy].all()), (60, True))
 
     def test_no_information(self):
         q, _, ex = night(n=12)
@@ -88,7 +103,7 @@ class TestStack(unittest.TestCase):
     """The option in the loader: right exposures out, recorded, and nothing changes without it."""
 
     def stack(self, quality, **kw):
-        n, rng = 20, np.random.default_rng(1)
+        n, rng = 40, np.random.default_rng(1)
         res = [(rng.normal(0, 1 + 0.01 * k, (64, 64)).astype(np.float32), 58000 + k / 500, 4.0, EXP, ZP) for k in range(n)]
         seen = {}
 
@@ -101,14 +116,14 @@ class TestStack(unittest.TestCase):
         return seen["n"], "\n".join(log)
 
     def test_with_and_without(self):
-        q, _, _ = night(n=20, cloudy={0, 1}, star_frac=0.1)
-        self.assertEqual(self.stack(None)[0], 20)
-        self.assertEqual(self.stack(None, drop_noisy=0.2)[0], 16)
-        n, log = self.stack(q, drop_noisy=0.2)              # noisiest = 16..19, cloudy = 0, 1
-        self.assertEqual(n, 14)
+        q, _, _ = night(n=40, cloudy={0, 1}, star_frac=0.1, noise=5.0)
+        self.assertEqual(self.stack(None)[0], 40)
+        self.assertEqual(self.stack(None, drop_noisy=0.2)[0], 32)
+        n, log = self.stack(q, drop_noisy=0.2)              # noisiest = the last 8, cloudy = 0, 1
+        self.assertEqual(n, 30)
         self.assertIn("drop-noisy 0.2 + cloud-check v", log)
         self.assertIn("left out: e0: stars missing", log)
-        self.assertEqual(self.stack(q)[0], 18)
+        self.assertEqual(self.stack(q)[0], 38)
 
     def test_record_and_option(self):
         r = decam.cleaning_record(0.2, dropped=6, cloudy=2)

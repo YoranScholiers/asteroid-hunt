@@ -63,9 +63,7 @@ def _bases(names):
 
 def _one(p, ccd, hdr, shape):
     r, q = D._load_one(p[0], p[1], ccd, hdr, shape, quality=True)
-    n = r[0][::8, ::8]
-    noise = 1.4826 * np.nanmedian(np.abs(n - np.nanmedian(n)))
-    return r[1:], q, float(noise)
+    return r[1:], q
 
 
 def survey(names, jobs, need):
@@ -82,22 +80,23 @@ def survey(names, jobs, need):
         ok = [(e, p) for e, p in zip(ex, paths) if p is not None and D._file_ccdnum(p[0]) == ccd]
         hdr, shape = D.reference_grid(ok[len(ok) // 2][1][0])
         res = Parallel(n_jobs=jobs)(delayed(_one)(p, ccd, hdr, shape) for _, p in ok)
-        good = [k for k, (r, _, _) in enumerate(res) if np.isfinite(r[3])]   # no zero point: only a search rescues those
+        good = [k for k, (r, _) in enumerate(res) if np.isfinite(r[3])]   # no zero point: only a search rescues those
         if len(good) < 10:
             print(f"{name}: only {len(good)} calibrated exposures, skipped")
             continue
         a = clouds.assess([res[k][1] for k in good], [res[k][0][3] for k in good], [res[k][0][2] for k in good])
-        noise = np.array([res[k][2] for k in good])
+        noise, signal = a["noise"], 1 / a["noise"] ** 2
         noisy = noise > np.quantile(noise, 1 - D.DROP_NOISY)
         out = clouds.leave_out(a, already=noisy)
         for j, k in enumerate(good):
             rows.append(dict(run=name, night=str(i["night"]), ccd=ccd, exposure=ok[k][0]["name"], mjd=res[k][0][0],
                              fwhm=res[k][0][1], noise=noise[j] / np.median(noise),
-                             **{c: float(a[c][j]) for c in ("dim", "stars", "sky", "patchy", "score")},
+                             **{c: float(a[c][j]) for c in ("dim", "stars", "sky", "patchy")},
                              cloudy=bool(a["cloudy"][j]), noisy=bool(noisy[j]), extra=bool(out[j] and not noisy[j]),
                              why=a["why"][j] or "-"))
         print(f"{name}: {len(good)}/{len(ok)} calibrated | cloudy {int(a['cloudy'].sum())}, left out on top of the "
-              f"noisiest {int((out & ~noisy).sum())} | max: dim {np.nanmax(a['dim']):.2f} mag, stars down to "
+              f"noisiest {int((out & ~noisy).sum())} "
+              f"({signal[out & ~noisy].sum() / signal[~noisy].sum():.1%} of the signal) | max: dim {np.nanmax(a['dim']):.2f} mag, stars down to "
               f"{np.nanmin(a['stars']):.0%}, sky {np.nanmax(a['sky']):.2f}x, patchiness {np.nanmedian(a['patchy']):.1f} "
               f"median {np.nanmax(a['patchy']):.1f} max | {time.time() - t0:.0f} s", flush=True)
     if rows:

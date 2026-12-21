@@ -11,19 +11,28 @@ compared with the night's own clear exposures (so moonlight, filter and field do
   patchy  uneven sky on 64-px scales after removing the field's own pattern and a plane (1 = pure noise).
 
 One strong sign is enough (much light or most stars lost); weaker signs only count when two agree, because bad seeing
-also hides stars and the Moon also brightens the sky.
+also hides stars and the Moon also brightens the sky. Fewer stars in a brighter sky is one sign, not two: moonrise and
+twilight do exactly that.
+
+Which cloudy exposures go: the noisiest first, as long as together they hold at most MAX_LOSS of the night's signal.
+A search weighs an exposure by 1/noise^2, so thick cloud costs almost no depth to leave out, thin cloud does.
+
+Version 2 (2026-12-21, after a survey of 34 cached fields, before any A/B test): the sky pattern comes from the
+clear exposures (on mostly cloudy nights the median pattern was the cloudy one, and the clear exposures looked
+patchy); the signal limit; stars + sky no longer count as two signs (it flagged twilight on 2025-10-11/13).
 """
 import numpy as np
 
-VERSION = 1              # goes into run.json `cleaning`: raise it when a rule or limit below changes
+VERSION = 2              # goes into run.json `cleaning`: raise it when a rule or limit below changes
 BLOCK = 64               # px
-DIM = 0.30               # mag lost: cloudy (airmass alone costs < ~0.2 within a night)
+DIM, DIM_WEAK = 0.30, 0.15   # mag lost (airmass alone costs < ~0.2 within a night)
 STARS_STRONG, STARS_WEAK = 0.40, 0.70
 SKY = 1.5
 PATCHY = 2.0             # x the night's median, and
 PATCHY_MIN = 3.0         # x the pure-noise level
-MAX_DROP = 0.4           # never leave out more than this share (the worst go first)
-MIN_KEEP = 10            # exposures
+MAX_LOSS = 0.05          # of the night's signal (sum of 1/noise^2): ~0.03 mag of depth
+MAX_DROP = 0.6           # never leave out more than this share, and
+MIN_KEEP = 20            # keep this many (a search needs enough points along a track)
 
 
 def block_medians(img, b=BLOCK):
@@ -54,13 +63,14 @@ def _mad(x):
     return 1.4826 * np.nanmedian(np.abs(x - np.nanmedian(x)))
 
 
-def _patchiness(quality, b=BLOCK):
+def _patchiness(quality, clear, b=BLOCK):
     maps = np.stack([q["blocks"] for q in quality])
     seen = np.isfinite(maps).sum(0) >= max(3, len(maps) // 2)     # blocks most exposures cover
     if seen.sum() < 10:
         return np.full(len(quality), np.nan)
     v = maps[:, seen]
-    d = v - np.nanmedian(v, axis=0)                               # the field's own pattern (galaxies, flat errors)
+    with np.errstate(all="ignore"):
+        d = v - np.nanmedian(v[clear], axis=0)                    # the field's own pattern (galaxies, flat errors)
     yy, xx = np.nonzero(seen)
     P = np.column_stack([xx, yy, np.ones(len(xx))]).astype(float)
     white = np.sqrt(np.pi / 2) / np.sqrt(b * b / 4)               # scatter of a block median / pixel noise
@@ -87,27 +97,34 @@ def assess(quality, zp, exptime):
     rate = np.array([q["sky"] for q in quality], float) / exptime
     mid = np.nanmedian(rate)
     sky = rate / mid if mid > 0 else np.ones(n)                   # already sky-subtracted images: no information
-    patchy = _patchiness(quality)
+    noise = np.array([q["noise"] for q in quality], float)
+    clear = np.argsort(np.where(np.isfinite(noise), noise, np.inf), kind="stable")[:max(5, n // 4)]   # the quietest
+    patchy = _patchiness(quality, clear)
     pmed = np.nanmedian(patchy) if np.isfinite(patchy).any() else np.nan
     with np.errstate(invalid="ignore"):
         strong = np.column_stack([dim > DIM, stars < STARS_STRONG])
-        weak = np.column_stack([stars < STARS_WEAK, sky > SKY, patchy > max(PATCHY * pmed, PATCHY_MIN)])
-        score = np.nansum([np.clip(dim / DIM, 0, None), np.clip((1 - stars) / (1 - STARS_WEAK), 0, None),
-                           np.clip((sky - 1) / (SKY - 1), 0, None),
-                           np.clip(patchy / max(PATCHY * pmed, PATCHY_MIN), 0, None)], axis=0)
-    cloudy = strong.any(1) | (weak.sum(1) >= 2)
-    why = [", ".join(w for w, on in zip(("light lost", "stars missing", "stars missing", "bright sky", "patchy sky"),
-                                        (*strong[k], weak[k][0] and not strong[k][1], *weak[k][1:])) if on)
-           for k in range(n)]
-    return dict(dim=dim, stars=stars, sky=sky, patchy=patchy, cloudy=cloudy, score=score, why=why)
+        weak = np.column_stack([dim > DIM_WEAK, stars < STARS_WEAK, sky > SKY,
+                                patchy > max(PATCHY * pmed, PATCHY_MIN)])
+    cloudy = strong.any(1) | ((weak.sum(1) >= 2) & (weak[:, 0] | weak[:, 3]))
+    words = ("light lost", "stars missing", "bright sky", "patchy sky")
+    why = [", ".join(w for w, on in zip(words, row) if on) for row in weak]
+    return dict(dim=dim, stars=stars, sky=sky, patchy=patchy, noise=noise, cloudy=cloudy, why=why)
 
 
 def leave_out(a, already=None):
-    """Which exposures to leave out: the cloudy ones, worst first, within MAX_DROP and MIN_KEEP.
-    already: exposures another rule leaves out anyway; they count towards both limits."""
+    """Which exposures to leave out: the cloudy ones, noisiest first, within MAX_LOSS, MAX_DROP and MIN_KEEP.
+    already: exposures another rule leaves out anyway (they count towards MAX_DROP and MIN_KEEP)."""
     n = len(a["cloudy"])
     drop = np.zeros(n, bool) if already is None else np.asarray(already, bool).copy()
     room = min(int(MAX_DROP * n), n - MIN_KEEP) - int(drop.sum())
-    todo = [k for k in np.argsort(-a["score"], kind="stable") if a["cloudy"][k] and not drop[k]]
-    drop[todo[:max(room, 0)]] = True
+    signal = np.nan_to_num(1.0 / np.asarray(a["noise"], float) ** 2)
+    budget = MAX_LOSS * signal[~drop].sum()
+    for k in np.argsort(signal, kind="stable"):
+        if not a["cloudy"][k] or drop[k]:
+            continue
+        budget -= signal[k]
+        if room <= 0 or budget < 0:
+            break
+        drop[k] = True
+        room -= 1
     return drop
