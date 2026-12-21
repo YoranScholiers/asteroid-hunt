@@ -48,3 +48,33 @@ Both versions used the same cached CCDs and masks, seed 1 and at most 20 target 
 - Slow recoveries join the identity workflow on new runs. Historical runs marked complete are not automatically requeued. Do not mass-retry queries. Review the affected objects first and use cached answers where possible.
 - Multiple successful measurements from one night stop automatic draft assembly pending human reconciliation. This can defer legitimate multi-filter or overlapping-detector data. A successful fit does not independently confirm identity.
 - No external notification or identity service was exercised. Validate the public export, notification delivery, outstanding identity checks, failure recovery and capacity on isolated data before deployment. Link competition, curvature, brightness and orbit residual calibration belong to the subsequent scientific review.
+
+## Follow-up queue fixes (2026-12-21, branch fix/phase3a-followup)
+
+A review of this branch found four problems in the follow-up queue. All are fixed. The tests are in
+tests/test_fuqueue_rounds.py and fail on the code before the fix.
+
+- **Fingerprint.** `provenance.generation()` hashed the bytes of candidates.ecsv. The identity check rewrites
+  that file (status, known, jpl_*, mpc_dup), so every run that was identity-checked again failed its follow-up
+  for good: neither retry nor enqueue_run could restart it. Now the fingerprint covers exposures.json plus the
+  sorted id, mjd_mid, ra_mid, dec_mid, ra_rate and dec_rate values (only the columns that exist). It survives an
+  astropy read/write round trip and is cached per file (inode, mtime, size). If the candidates really changed,
+  the run's unfinished pieces become `stale` (kept, never run), the run state becomes `stale`, one
+  daily-summary line is written, and `enqueue_run` starts a new round. The autopilot does that by itself after
+  a revet, because a revet drops `followup_auto` and `needs_auto` picks the run up again. There is no loop: the
+  new round marks run.json again. `retry` refuses such a piece with a plain message.
+- **Failed piece.** A piece that failed twice blocked the wrap-up of its stage forever (no MPC check, no stage
+  B, no notification). Now only queued and running pieces are waited for. When the last piece is the one that
+  fails for good, a queued wrap-up is added in the same locked update. That happens in `_execute`, and also when
+  `kick` gives up on an abandoned `running` piece. There is never a second wrap-up, and a wrap-up waits while
+  its run still has pieces to do. A failed wrap-up stays failed until Retry. The number of left-out pieces
+  goes to run.json `followup_auto.failed_pieces`, the daily summary, the Automation page and the run page.
+- **Rounds.** Every `enqueue_run` starts a numbered round. Pieces carry the round and the fingerprint. Only
+  current-round pieces count for the wrap-up, the warning and Retry. A piece that finishes after its round was
+  replaced plans nothing more. Queues written before rounds (no `round` key) keep working as one round.
+- **Alerts.** A lead that ends 'checks incomplete' is now remembered too (`checked: false` in
+  /data/followup/alerted.json; old entries count as checked). If it is seen again and still unchecked, it
+  goes only to the daily summary. When it is later fully checked, it gets exactly one urgent alert. Two leads
+  of one object in one wrap-up get one alert. The memory is saved only after the notification went out. A crash
+  before that sends the alert again on retry, so an alert is never lost. A crash after it does not repeat the
+  alert and does not rename the lead "same object as" itself.
