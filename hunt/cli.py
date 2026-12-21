@@ -618,8 +618,9 @@ def cmd_ades_link(a):
     from .provenance import link_identity, IDENTIFIED, UNKNOWN
     from .submissions import own_members
     ident, why = link_identity(RUNS, [member(r, i) for r, i in members], own=own_members())
-    if ident == UNKNOWN:
-        print(f"!! can't read the current candidate of a member ({why}): no draft", flush=True)
+    if ident == UNKNOWN:      # details (member names) on their own line in the private job log, never on the '!!' line
+        print(f"members whose current candidate can't be read: {why}", flush=True)
+        print("!! can't read the current candidate of a linked lead: no draft", flush=True)
         sys.exit(1)
     if ident == IDENTIFIED:
         if not getattr(a, "even_if_identified", False):

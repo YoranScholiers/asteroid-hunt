@@ -202,9 +202,10 @@ def notify(cfg, title, msg, log=print, priority=NORMAL, click=None):
     """Push to ntfy. click = the page the phone opens when the message is tapped (ntfy 'Click' header).
     Returns False when the push failed (ntfy down), else True (also when no ntfy_url is configured: nothing to
     retry then)."""
-    log(f"notify (p{priority}): {title}: {msg}" + (f" [tap: {click}]" if click else ""))
+    log(f"notify (p{priority}): {title}: {msg}" + (f" [tap: {click}]" if click else ""))   # full text: private log
     if not cfg.get("ntfy_url"):
         return True
+    title, msg = _public(title, msg)
     try:
         h = {"Title": title, "Tags": "telescope", "Priority": str(int(priority))}
         if click:
@@ -217,6 +218,26 @@ def notify(cfg, title, msg, log=print, priority=NORMAL, click=None):
     except Exception as e:
         log(f"ntfy failed: {e!r}")
         return False
+
+
+TITLE_MAX, MSG_MAX = 120, 3500
+GENERIC = ("asteroid-hunt: something new", "Details on the dashboard (this message could not be checked for "
+           "private details, so its text is not sent).")
+
+
+def _public(title, msg):
+    """The last gate before a push leaves this computer (2026-12-22 review): run names, run#id leads, field keys,
+    coordinates and host paths become plain words or are removed (names.public_text), BEFORE the length cuts;
+    if that fails or anything is left, only a generic text is sent, never the original."""
+    try:
+        t = names.public_text(title)[:TITLE_MAX]
+        m = names.public_text(msg)[:MSG_MAX]
+        t, m = names.public_text(t), names.public_text(m)          # a cut can't leave a half name either
+        if names.is_public(t) and names.is_public(m):
+            return t, m
+    except Exception:
+        pass
+    return GENERIC
 
 
 # Daily digest (user, 2026-12-15: "too many useless notifs"): routine results (finished jobs, tests, follow-up
@@ -232,7 +253,7 @@ def digest(line, kind="job", log=print):
     try:
         DIGEST.parent.mkdir(parents=True, exist_ok=True)
         with DIGEST.open("a") as f:
-            f.write(json.dumps(dict(t=time.time(), kind=kind, line=line[:300])) + "\n")
+            f.write(json.dumps(dict(t=time.time(), kind=kind, line=line[:2000])) + "\n")   # private; cut when sent
     except OSError as e:
         log(f"digest write failed: {e!r}")
 
@@ -252,11 +273,11 @@ def send_digest(cfg, state, log=print, now=None):
     counts = {}
     for i in items:
         counts[i["kind"]] = counts.get(i["kind"], 0) + 1
-    names = dict(job="jobs finished", test="tests finished", followup="follow-up results", other="other notes")
-    head = ", ".join(f"{n} {names.get(k, k)}" for k, n in sorted(counts.items()))
-    lines = [i["line"] for i in items if i["kind"] != "test"][-DIGEST_LINES:]
+    kinds = dict(job="jobs finished", test="tests finished", followup="follow-up results", other="other notes")
+    head = ", ".join(f"{n} {kinds.get(k, k)}" for k, n in sorted(counts.items()))
+    lines = [names.public_text(i["line"])[:300] for i in items if i["kind"] != "test"][-DIGEST_LINES:]
     msg = head + ". Details on the dashboard." + ("\n- " + "\n- ".join(lines) if lines else "")
-    notify(cfg, "asteroid-hunt: daily summary", msg[:3500], log, QUIET)
+    notify(cfg, "asteroid-hunt: daily summary", msg, log, QUIET)
     DIGEST.write_text("")
     return True
 
@@ -366,12 +387,42 @@ def _job_summary(j, limit=350):
                 lines.append("verdicts: " + ", ".join(f"{k} {v}" for k, v in Counter(t["verdict"]).most_common()))
         except Exception:
             pass
-    if j.get("status") == "failed":
-        err = [ln for ln in tail if "Error" in ln or "error:" in ln or "!!" in ln]
-        if err:
-            lines.append(err[-1].strip()[:200])
+    if j.get("status") == "failed":       # never a raw log line in a push: one of a few plain reasons
+        lines = [failure_reason(j, tail)]
     msg = "\n".join(dict.fromkeys(lines))
     return msg[:limit] + ("..." if len(msg) > limit else "")
+
+
+REASONS = (     # (words in the log, plain reason): the first that matches; the full text stays in the job log
+    (("ArchiveDown", "archive unavailable", "unavailable (", "HTTPError", "ConnectionError", "Max retries"),
+     "an archive was unavailable"),
+    (("MemoryError", "out of memory", "OutOfMemory", "CUDA error: out of memory", "Killed"), "out of memory"),
+    (("can't read the current candidate",), "a linked candidate could not be read"),
+    (("images not cached", "are not cached", "not on disk", "FileNotFoundError", "No such file"), "files not on disk"),
+    (("Timeout", "timed out", "KeyboardInterrupt", "interrupted", "cancel"), "timed out or was interrupted"),
+)
+
+
+def failure_reason(j, tail=None):
+    """Plain reason for a failed job, from a fixed list (2026-12-22 review: a raw error line carried a run name)."""
+    if tail is None:
+        tail = _log_tail(j, 40)
+    text = "\n".join(tail[-40:])
+    if j.get("rc") in (-9, 137) and "Killed" not in text:
+        return "stopped (killed, probably out of memory)"
+    for words, reason in REASONS:
+        if any(w in text for w in words):
+            return reason
+    return "stopped with an error"
+
+
+def _failed_text(j):
+    from .jobwords import describe
+    try:
+        what = describe(j)["title"]
+    except Exception:
+        what = "a job"
+    return what, f"{failure_reason(j)}. Details on the dashboard, job {j.get('id', '?')}."
 
 
 ESC = DATA / "autopilot" / "escalations"     # queue/ (requests, written here), reports/ (written by the host)
@@ -432,7 +483,7 @@ def push_escalation_reports(cfg, state, log=print):
             continue
         txt = f.read_text(errors="replace").strip()
         head = next((ln.strip("# ").strip() for ln in txt.splitlines() if ln.strip()), "report")
-        notify(cfg, f"asteroid-hunt: Claude looked into: {head}"[:120],
+        notify(cfg, f"asteroid-hunt: Claude looked into: {head}",       # notify cuts after removing private names
                txt[:900] + ("\n... (full report: autopilot/escalations/reports/" + f.name + ")" if len(txt) > 900 else ""),
                log, NORMAL)
         done.add(f.name)
@@ -465,8 +516,8 @@ def notify_jobs(cfg, state, jobs, log=print):
             first = (_job_summary(j) or "").split("\n")[0]
             digest(f"{what}: {first}" if first else what, kind, log)
         else:
-            notify(cfg, f"asteroid-hunt: FAILED: {what}"[:120], f"{dur:.0f} min. " + (_job_summary(j) or "(no summary)"),
-                   log, NORMAL)
+            plain, why = _failed_text(j)          # no raw label or log line: run names hold the field's position
+            notify(cfg, f"asteroid-hunt: FAILED: {plain}", f"{dur:.0f} min. {why}", log, NORMAL)
         if j["status"] == "failed" and j.get("rc") != 3 and not j.get("cancel_requested"):
             request_escalation(j, "job failed", log)
     state["manual_jobs_notified"] = sorted(seen)[-500:]
@@ -642,7 +693,8 @@ def _tick(log, dry):
                 elif expected_outcome(j):                 # an answer, not a breakdown: daily summary only
                     digest(f"{j.get('label')}: {expected_outcome(j)}", "job", log)
                 else:
-                    notify(cfg, "asteroid-hunt: job failed", f"{j.get('label')} (rc {j.get('rc')}), see {j.get('log')}", log)
+                    plain, why = _failed_text(j)
+                    notify(cfg, "asteroid-hunt: job failed", f"{plain} (started by the autopilot): {why}", log)
                     request_escalation(j, "autopilot job failed", log)
     state["jobs_seen"] = sorted(seen_jobs)[-500:]
 

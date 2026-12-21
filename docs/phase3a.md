@@ -100,3 +100,14 @@ tests/test_fuqueue_rounds.py and fail on the code before the fix.
   label. An unreadable candidate list no longer stops the notify tick. Not covered: an identity found only under
   another run of the same detection (TNO-speed and asteroid-speed runs of one CCD, mpc-check per run) unless
   `link` put both runs' detections in the same link.
+- **No private names in pushes** (2026-12-22, review finding). Run names hold the field centre and run#id leads
+  point at unconfirmed objects, and ntfy may be a public server. `autopilot.notify` is the one place that posts
+  to ntfy (a test checks it), and it sends title and text through `names.public_text` before cutting them:
+  run names and leads become plain words ('31 Aug 2019, detector 28 #189'), and field keys, RA/Dec (decimal or
+  sexagesimal) and host paths are removed. Magnitudes, speeds, dates, trkSubs, S/N and counts stay. If the
+  filter fails or something is left over, only a generic text goes out. The full text stays in the private
+  logs and in digest.jsonl (now kept up to 2000 characters, cut only when sent). A failed job's push never
+  copies a log line or its label: it gives the job's plain title, one of a few fixed reasons (archive
+  unavailable, out of memory, files not on disk, a linked candidate could not be read, timed out or
+  interrupted, stopped with an error) and the job id. Nothing else reads digest.jsonl, and the status page
+  and the site don't use notification text.

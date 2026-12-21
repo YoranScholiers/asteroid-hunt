@@ -52,3 +52,53 @@ def safe_filename(s, limit=200):
 def url_part(s):
     """One path segment or query value for a URL: '+' becomes %2B (a bare '+' in a query reads as a space)."""
     return urllib.parse.quote(str(s), safe="")
+
+
+# ------------------------------------------------------------------ text that leaves this computer (phone pushes)
+# Run names hold the field centre (RA/Dec) and run#id members point at unconfirmed leads, so a push (ntfy may be a
+# public server) never carries them: they become plain words, e.g. '31 Aug 2019, detector 28 #189' (2026-12-22
+# review). Coordinates, bare field keys and host paths are removed. Magnitudes, speeds, dates, trkSubs, S/N and
+# counts stay. public_text() is idempotent; autopilot.notify runs every title and message through it.
+_MON = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_NUM = r"\d{1,3}(?:\.\d+)?"
+_SNUM = r"[+-]?\d{1,2}(?:\.\d+)?"
+_RUN_RE = re.compile(r"\b(?:decam|cfht|ztf|multi)_(\d{4})-(\d\d)-(\d\d)(?:\+\d+n)?_" + _NUM + "_" + _SNUM
+                     + r"_c(\d{1,2})(?:_[A-Za-z0-9-]+)*(?:#(\d+))?")
+_LEFTOVER_RE = re.compile(r"\b(?:decam|cfht|ztf|multi)_[^\s,;:)\]}'\"]*")      # cut, odd or unknown run names
+_FIELD_RE = re.compile(r"\b(\d{4})-(\d\d)-(\d\d)(?:\+\d+n)?_" + _NUM + "_" + _SNUM + r"(?:_c(\d{1,2}))?\b")
+_RADEC_UNDERSCORE_RE = re.compile(r"(?<![\w.])" + _NUM + "_" + _SNUM + r"(?![\w.])")
+_LABELLED_RE = re.compile(r"\b((?:ra|dec)(?:_mid|_rec|_deg)?)\s*(?:[=:]\s*|\s+(?=[+-]?\d+\.))[+-]?\d+(?:\.\d+)?(?:\s*(?:deg|°))?",
+                          re.I)
+_PAIR_RE = re.compile(r"(?<![\w.])\d{1,3}\.\d{3,}\s*[,/ ]\s*[+-]?\d{1,2}\.\d{3,}(?![\w.])")
+_SEXA_RE = re.compile(r"\b\d{1,2}[:h ]\d{2}[:m ]\d{2}(?:\.\d+)?s?\s*,?\s*[+-]\d{1,2}[:d° ]\d{2}[:'′ ]\d{2}(?:\.\d+)?\"?"
+                      r"|\b\d{1,2}h\d{2}m\d{2}(?:\.\d+)?s\s*,?\s*[+-]?\d{1,2}d\d{2}m\d{2}(?:\.\d+)?s?")
+_PATH_RE = re.compile(r"(?:\$DATA_DIR|\$DATA|/data|/home|/mnt|/tmp|/work|/opt|/srv|/var|/root)/[^\s,;)\]}'\"]*")
+
+
+def _date_words(y, m, d):
+    return f"{int(d)} {_MON[int(m) - 1]} {y}" if 1 <= int(m) <= 12 else f"{y}-{m}-{d}"
+
+
+def public_text(text):
+    """Text safe to send off this computer: no run names, run#id members, field keys, RA/Dec or host paths."""
+    s = str(text)
+    s = re.sub(r"%2[Bb]", "+", re.sub(r"%23", "#", s))          # url-quoted members (names.url_part)
+
+    def run(m):
+        y, mo, d, ccd, cid = m.groups()
+        return f"{_date_words(y, mo, d)}, detector {int(ccd)}" + (f" #{cid}" if cid else "")
+    s = _RUN_RE.sub(run, s)
+    s = re.sub(r"(#\d+)\+(?=\d{1,2} [A-Z][a-z]{2} \d{4}, detector)", r"\1 + ", s)    # '+'-joined link keys
+    s = _LEFTOVER_RE.sub("a run", s)
+    s = _FIELD_RE.sub(lambda m: _date_words(*m.groups()[:3]) + (f", detector {int(m.group(4))}" if m.group(4) else ""), s)
+    s = _SEXA_RE.sub("(position withheld)", s)
+    s = _PAIR_RE.sub("(position withheld)", s)
+    s = _LABELLED_RE.sub(lambda m: m.group(1) + " (withheld)", s)
+    s = _RADEC_UNDERSCORE_RE.sub("", s)
+    s = _PATH_RE.sub("(a file)", s)
+    return s
+
+
+def is_public(text):
+    """True if public_text would change nothing (used by tests and as a last check before sending)."""
+    return public_text(text) == str(text)
