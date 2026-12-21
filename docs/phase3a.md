@@ -86,3 +86,17 @@ tests/test_fuqueue_rounds.py and fail on the code before the fix.
   run.json `followup_auto`, stage-B plan, notification), it checks under the queue lock that its round is
   still the run's current one, and otherwise stops without writing. A changed fingerprint seen by a piece of an
   older round marks only that piece stale, never the newer round.
+- **Link members identified after linking** (2026-12-22, review finding). links.ecsv keeps each member's
+  status/known from link time, and the fingerprint above ignores annotations on purpose. So before acting on a
+  link, `provenance.link_identity` reads every member's CURRENT row in its run's candidates.ecsv: identified =
+  status KNOWN/REPORTED, a non-empty `known` or `jpl_match`, or `mpc_dup` > 0 (`jpl_possible` alone does not
+  count, as before); a missing run, file or row is 'unknown' and never read as fine. A 'low' member is judged the
+  same way: being below the cut does not block, being identified does. Used in: the new-link check (no alert,
+  no draft, not marked as notified; unknown is looked at again on the next tick), right before the ades-link job
+  is queued, when the ades-link job starts (it may wait for hours: exit 5 = expected outcome, one daily-summary
+  line, no FAILED push; by hand `--even-if-identified` drafts anyway; our own MPC report coming back as
+  REPORTED/mpc_dup does not block a redraft of our own object, a designation does), the dashboard's Needs you
+  (listed apart under "Identified after linking" with what it is now) and the site's "seen on several nights"
+  label. An unreadable candidate list no longer stops the notify tick. Not covered: an identity found only under
+  another run of the same detection (TNO-speed and asteroid-speed runs of one CCD, mpc-check per run) unless
+  `link` put both runs' detections in the same link.

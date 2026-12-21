@@ -65,6 +65,7 @@ def _open_run(name, opts):
 
 
 NOT_MEASURABLE = 4   # ades-link: an object's positions are too faint on one of its nights (autopilot: no alarm)
+IDENTIFIED_NOW = 5   # ades-link: a member was identified (mpc-check) after linking: no draft (autopilot: no alarm)
 
 
 def _jd(s):
@@ -612,6 +613,20 @@ def cmd_ades_link(a):
     from . import orbit
     from .names import member, parse_member
     members = [parse_member(m) for m in a.members]
+    # The job may wait in the queue for hours after the link was made: read the members' CURRENT identity.
+    # Our own MPC reports coming back (REPORTED / mpc_dup) don't block a redraft of our own objects.
+    from .provenance import link_identity, IDENTIFIED, UNKNOWN
+    from .submissions import own_members
+    ident, why = link_identity(RUNS, [member(r, i) for r, i in members], own=own_members())
+    if ident == UNKNOWN:
+        print(f"!! can't read the current candidate of a member ({why}): no draft", flush=True)
+        sys.exit(1)
+    if ident == IDENTIFIED:
+        if not getattr(a, "even_if_identified", False):
+            print(f"a member is identified now ({why}): no draft. Nothing is wrong; to draft it anyway, run "
+                  "ades-link again with --even-if-identified", flush=True)
+            sys.exit(IDENTIFIED_NOW)
+        print(f"note: drafting although a member is identified now ({why}), as asked", flush=True)
     tsub = a.trksub or AD.trksub(*members[0])
     texts, nights, draft, successful = [], set(), False, []
     for run, cid in members:
@@ -1477,6 +1492,8 @@ def main(argv=None):
     al.add_argument("--min-snr", type=float, default=5.0)
     al.add_argument("--segments", type=int, default=3)
     al.add_argument("--rms-floor", type=float, default=0.15)
+    al.add_argument("--even-if-identified", action="store_true",
+                    help="draft even if a member was identified (KNOWN/REPORTED) after linking")
     al.set_defaults(func=cmd_ades_link)
 
     ob = sub.add_parser("orbit", help="orbit fit with Find_Orb for one object's ADES PSV file(s) (nights of one link)")

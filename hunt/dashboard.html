@@ -172,18 +172,21 @@ pages.overview = async (app) => {
       (m.junk ? ` <span class="warnc" title="You marked this lead junk, but it links up with another night: maybe a mistake">marked junk by you: mistake?</span>` : "")).join(" + ");
     const needsHtml = (nd.links.length
       ? nd.links.map(l => `<div style="margin:6px 0"><b class="warnc">Candidate link across ${l.nights} nights</b> · ` +
-          memb(l) + ` <span class="mute small">${l.conflict ? "Review required. Candidate records changed or a prior report was found." : "Check the observations and identities before drafting."}</span> ` +
+          memb(l) + ` <span class="mute small">${l.conflict ? "Review required. Candidate records changed or a prior report was found." : "Check the observations and identities before drafting."}${l.identity ? " Now: " + esc(l.identity) + "." : ""}</span> ` +
           `<button class="hold" data-k="${esc(l.key)}" title="Move it out of this list until the object gets a new sighting">Put on hold</button></div>`).join("") +
           (nd.links.length > 1 ? `<div style="margin-top:6px"><button id="holdall">Put all on hold</button></div>` : "")
       : `<div class="okc">Nothing. The search runs by itself; you get a phone notification when something needs you.</div>`) +
       (held.length ? `<details style="margin-top:8px"><summary class="small mute">On hold: ${held.length} object(s)</summary>` +
           held.map(l => `<div class="small" style="margin:4px 0">${memb(l)} <span class="mute">· ${esc(l.hold.reason)}, ${ago(l.hold.since)}</span> ` +
           `<button class="unhold" data-k="${esc(l.key)}">Back to the list</button></div>`).join("") + `</details>` : "");
+    const idn = nd.identified || [];
+    const idHtml = idn.length ? `<details style="margin-top:8px"><summary class="small mute">Identified after linking: ${idn.length} object(s), nothing to do</summary>` +
+        idn.map(l => `<div class="small" style="margin:4px 0">${memb(l)} <span class="mute">· now ${esc(l.identity || "identified")}</span></div>`).join("") + `</details>` : "";
     const subHtml = nd.submitted.length ? `<div class="small mute" style="margin-top:8px">Reported by you: ` +
         nd.submitted.map(l => `${l.members.map(m => `${esc(m.night)} #${m.id}`).join(" + ")} (${esc(l.note)})`).join("; ") + `</div>` : "";
     setHTML(app, `
     <h2>Overview</h2>
-    <div class="card" style="margin-bottom:14px"><div class="k">Needs you</div>${needsHtml}${subHtml}</div>
+    <div class="card" style="margin-bottom:14px"><div class="k">Needs you</div>${needsHtml}${idHtml}${subHtml}</div>
     <div class="grid">
       <div class="card"><div class="k">IRSA (ZTF archive)</div><div class="v">${irsaTxt}</div>
         <div class="small mute">${esc(ir.detail)} ${ir.checked ? "· " + ago(ir.checked) : ""}</div>

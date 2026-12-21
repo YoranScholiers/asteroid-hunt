@@ -14,8 +14,9 @@ def _run(root, name, night, archived=False):
     d = root / "runs" / name
     d.mkdir(parents=True)
     (d / "run.json").write_text(json.dumps(dict(survey="decam", night=night, settings={})))
-    Table(dict(id=[1], status=["PASS"], known=[""], lh=[30.0], mag=[23.0], mjd_mid=[58727.0], ra_mid=[348.0],
-               dec_mid=[-6.0], ra_rate=[0.001], dec_rate=[0.0])).write(d / "candidates.ecsv")
+    ids = [1, 5, 6, 7, 8]     # the leads the links below name (links act on members' CURRENT rows, 2026-12-22)
+    Table(dict(id=ids, status=["PASS"] * 5, known=[""] * 5, lh=[30.0] * 5, mag=[23.0] * 5, mjd_mid=[58727.0] * 5,
+               ra_mid=[348.0] * 5, dec_mid=[-6.0] * 5, ra_rate=[0.001] * 5, dec_rate=[0.0] * 5)).write(d / "candidates.ecsv")
     if archived:
         (d / "ARCHIVED").write_text("archived (prototype)")
 

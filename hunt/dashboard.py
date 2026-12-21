@@ -399,16 +399,16 @@ def needs_you():
     (Single-night candidates and sanity checks are information, not to-dos.)"""
     lf = DATA / "links" / "links.ecsv"
     if not lf.exists():
-        return dict(links=[], submitted=[], on_hold=[])
+        return dict(links=[], submitted=[], on_hold=[], identified=[])
     try:
         sub = json.loads(SUBMITTED.read_text()) if SUBMITTED.exists() else {}
     except Exception:
         sub = {}
     from astropy.table import Table
-    from .provenance import link_conflict
+    from .provenance import link_conflict, link_identity, IDENTIFIED, UNKNOWN
     table = Table.read(lf)
     rows = clean(read_table(lf)[0])
-    out, done, hold = [], [], []
+    out, done, hold, ident_now = [], [], [], []
     held = _held()
     for lid in sorted({r["link"] for r in rows}):
         g = [r for r in rows if r["link"] == lid]
@@ -425,14 +425,23 @@ def needs_you():
         elif "REPORTED" in {r["status"] for r in g} or not any(r["status"] in ("PASS", "UNCHECKED") for r in g):
             continue                      # already reported by someone else
         else:
-            item["conflict"] = link_conflict(DATA / "runs", table[table["link"] == lid])
+            # links.ecsv keeps the identity at link time: a member identified since (mpc-check) is not an
+            # unknown object any more, so it is listed apart with what it is now (2026-12-22)
+            ident, why = link_identity(DATA / "runs", keys)
+            if why:
+                from .names import parse_member
+                item["identity"] = "; ".join(f"#{parse_member(k)[1]}: {', '.join(v)}" for k, v in why.items())
+            if ident == IDENTIFIED:
+                ident_now.append(item)
+                continue
+            item["conflict"] = ident == UNKNOWN or link_conflict(DATA / "runs", table[table["link"] == lid])
             item["key"] = hold_key(keys)
             if item["key"] in held:       # put on hold by the user: listed apart, back when the link changes
                 item["hold"] = held[item["key"]]
                 hold.append(item)
             else:
                 out.append(item)
-    return dict(links=out, submitted=done, on_hold=hold)
+    return dict(links=out, submitted=done, on_hold=hold, identified=ident_now)
 
 
 ON_HOLD = DATA / "on_hold.json"        # "Needs you" items the user put aside: {key: {"reason", "since"}} (2026-12-15)

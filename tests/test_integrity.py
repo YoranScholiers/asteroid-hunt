@@ -146,6 +146,7 @@ class Integrity(unittest.TestCase):
         args = SimpleNamespace(members=["sample#1", "second#1"], trksub="test", min_snr=5, segments=2, rms_floor=.15)
         other = self.root / "second"
         (other / "ades").mkdir(parents=True)
+        self.c.write(other / "candidates.ecsv")          # ades-link reads the members' current rows first
         (other / "ades/0001_test.psv").write_text("stale")
         for night, result in [("2000-01-03", {}), ("2000-01-02", {1: ("new", False, [51546.1])})]:
             (other / "run.json").write_text(json.dumps(dict(night=night)))
@@ -169,6 +170,9 @@ class Integrity(unittest.TestCase):
         for directory in ("second", "third"):
             (self.root / directory).mkdir()
             (self.root / directory / "run.json").write_text(json.dumps(dict(night="2000-01-03")))
+            t = self.c.copy()
+            t["id"] = [3 if directory == "third" else 1]
+            t.write(self.root / directory / "candidates.ecsv")
         fresh = [{1: ("a|b\n1|2\n", False, [51546.1])}, {}, {3: ("a|b\n3|4\n", True, [51547.1])}]
         with patch.object(cli, "_ades_decam", side_effect=fresh), patch("hunt.orbit.available", return_value=False):
             cli.cmd_ades_link(args)

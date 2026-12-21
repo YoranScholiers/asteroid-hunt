@@ -284,8 +284,12 @@ def _new_links(state):
         key = names.join_members((r["run"], r["id"]) for r in g)
         if key in seen:
             continue
-        from .provenance import link_conflict
+        from .provenance import link_conflict, link_identity, OK
         if link_conflict(DATA / "runs", g):
+            continue
+        # links.ecsv holds the identity AT LINK TIME: a member identified since (mpc-check) gets no alert and no
+        # draft; one that can't be read is withheld and looked at again next tick. Neither is claimed.
+        if link_identity(DATA / "runs", names.split_members(key))[0] != OK:
             continue
         seen.add(key)
         if any((DATA / "runs" / str(r) / "ARCHIVED").exists() for r in g["run"]):
@@ -388,6 +392,8 @@ def expected_outcome(j):
     These never escalate (user, 2026-12-19: the escalation queue filled with them)."""
     if j.get("cmd") == "ades-link" and j.get("rc") == NOT_MEASURABLE:
         return "one night too faint to measure (S/N < 5), no draft; the link is probably not real"
+    if j.get("cmd") == "ades-link" and j.get("rc") == IDENTIFIED_NOW:
+        return "a member was identified after linking (known or already reported), no draft"
     miss = [ln for ln in _log_tail(j, 15) if OFFLINE_MISSING in ln] if j.get("status") == "failed" else []
     if miss:
         miss = miss[-1]
@@ -467,6 +473,7 @@ def notify_jobs(cfg, state, jobs, log=print):
 
 
 NOT_MEASURABLE = 4      # = cli.NOT_MEASURABLE (ades-link: too faint on one night)
+IDENTIFIED_NOW = 5      # = cli.IDENTIFIED_NOW (ades-link: a member was identified after linking)
 
 
 class _StateLock:
@@ -529,6 +536,12 @@ def _dispatch_links(cfg, state, log):
                 continue
             for c in link_conflicts(members):      # a sighting another lead's follow-up also claims (2026-12-19)
                 digest(f"conflict, needs a look: {c}", "job", log)
+            from .provenance import link_identity, OK
+            ident, why = link_identity(DATA / "runs", members)     # can change after _new_links read it
+            if ident != OK:   # not claimed: an identified link stays quiet, an unreadable one is tried next tick
+                state["links_notified"].remove(key)
+                log(f"link {key}: not queued, member identity is {ident} now ({why})")
+                continue
             submit("ades-link", members, f"ADES draft + orbit, object over {nn} nights")
             queued.append((key, nn, mag, rate))
         except Exception as e:

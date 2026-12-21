@@ -1261,6 +1261,10 @@ def _links_data(finds):
     t = Table.read(LINKS)
     if len(t) == 0 or "run" not in t.colnames:
         return []
+    from .names import member
+    from .provenance import link_identity, IDENTIFIED, UNKNOWN
+    from .submissions import own_members
+    own = own_members()
     rows = []
     for g in sorted(set(t["link"])):
         m = t[t["link"] == g]
@@ -1269,8 +1273,17 @@ def _links_data(finds):
         find = next((f for f in finds if f.get("image") and any(
             (str(r["run"]), int(r["id"])) == (f["image"]["run"], int(f["image"]["id"])) for r in m)), None)
         st = set(np.asarray(m["status"]).astype(str))
+        # links.ecsv keeps the identity at link time; a member identified since must not be shown as 'unconfirmed'
+        ident, why = link_identity(RUNS, [member(str(r["run"]), int(r["id"])) for r in m], own=own)
+        names_now = sorted({w.split("=", 1)[1] for v in why.values() for w in v
+                            if w.startswith(("known=", "jpl_match="))})
+        if not known and names_now:
+            known = ", ".join(names_now)
+        if ident == IDENTIFIED:
+            st.add("REPORTED")          # identified now without a designation: an MPC duplicate
         label = (known or (f'{find["title"]} (see Finds)' if find else None)
-                 or ("reported earlier by others" if "REPORTED" in st else "unconfirmed"))
+                 or ("reported earlier by others" if "REPORTED" in st else
+                     "not checked again yet" if ident == UNKNOWN else "unconfirmed"))
         rows.append([label, [_date(x) for x in sorted(set(np.asarray(m["night"]).astype(str)))], len(m)])
     return rows
 
