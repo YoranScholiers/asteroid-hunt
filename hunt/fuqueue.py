@@ -63,6 +63,30 @@ def _add(q, **item):
     return item
 
 
+OPEN = ("queued", "running")
+
+
+def _open_left(q, run):
+    """Pieces of this run that can still run. 'failed' ones are not waited for (they get a warning instead)."""
+    return any(i["run"] == run and i["status"] in OPEN for i in q["items"])
+
+
+def failed_pieces(q, run):
+    """Pieces of the run's follow-up that failed for good (not the wrap-up step): shown as a warning."""
+    return sum(1 for i in q["items"] if i["run"] == run and i["status"] == "failed" and i["type"] != "finish")
+
+
+def _add_finish(q, run):
+    """Queue the wrap-up of the run's current stage, unless one is already waiting or failed (never two: a failed
+    wrap-up stays failed until Retry)."""
+    r = q["runs"].get(run) or {}
+    if r.get("state") not in ("A", "B"):
+        return None
+    if any(i["run"] == run and i["type"] == "finish" and i["status"] in OPEN + ("failed",) for i in q["items"]):
+        return None
+    return _add(q, type="finish", run=run, stage=r["state"])
+
+
 def _mark_run(run, **fields):
     p = F.RUNS / run / "run.json"
     info = json.loads(p.read_text())
@@ -139,6 +163,9 @@ def run_next(log=print):
         # stage B (a lead was found again on another night: a possible discovery) goes before everything else,
         # so a started object is finished first instead of waiting behind every other run's stage A
         queued = [i for i in q["items"] if i["status"] == "queued"]
+        # a wrap-up waits while its run still has pieces to do (e.g. a failed piece was retried, or planned more)
+        busy = {i["run"] for i in q["items"] if i["status"] in OPEN and i["type"] != "finish"}
+        queued = [i for i in queued if i["type"] != "finish" or i["run"] not in busy]
         item = next((i for i in queued if i.get("stage") == "B"), queued[0] if queued else None)
         if item is None:
             log("follow-up queue: nothing to do")
@@ -179,6 +206,8 @@ def _execute(item, log):
             for i in q["items"]:
                 if i["key"] == item["key"]:
                     i.update(status="queued" if i["attempts"] < MAX_ATTEMPTS else "failed", error=repr(e)[:300])
+                    if i["status"] == "failed" and not finishing and not _open_left(q, item["run"]):
+                        _add_finish(q, item["run"])     # the last piece failed for good: the stage still ends
         raise
     with _locked() as q:
         for i in q["items"]:
@@ -186,13 +215,12 @@ def _execute(item, log):
                 i.update(status="done", ended=_now(), **({"note": item["note"]} if item.get("note") else {}))
         for n in new_items:
             _add(q, **n)
-        left = any(i["run"] == item["run"] and i["status"] in ("queued", "running", "failed")
-                   for i in q["items"])
         finish = None
-        if not finishing and not left:
+        if not finishing and not _open_left(q, item["run"]):
             # Commit the retryable finaliser and completion of the last piece atomically.
-            finish = _add(q, type="finish", run=item["run"], stage=q["runs"][item["run"]]["state"])
-            finish.update(status="running", started=_now(), attempts=1)
+            finish = _add_finish(q, item["run"])
+            if finish:
+                finish.update(status="running", started=_now(), attempts=1)
     if finish:
         _execute(finish, log)
     if finishing or finish:
@@ -302,7 +330,10 @@ def _finish_stage(run, stage, log):
             _add(q, type="plan", run=run, stage="B", ids=ids)
         log(f"stage A of {run} done; stage B queued for {ids}")
         return
-    rec = dict(time=_now(), mode="fifo", new_two_night={str(k): sorted(set(v)) for k, v in new.items()})
+    with _locked() as q:
+        failed = failed_pieces(q, run)
+    rec = dict(time=_now(), mode="fifo", new_two_night={str(k): sorted(set(v)) for k, v in new.items()},
+               failed_pieces=failed)
     if stage == "B" and t is not None:
         rec["colour_images"] = F._colour_images(run, t, sorted(new), log)
     rec.update(F.summary(run, t, new))
@@ -331,6 +362,10 @@ def kick(cfg, state, jobs, submit, log=print, force=False):
         for i in q["items"]:
             if i["status"] == "running":       # its job is gone
                 i["status"] = "queued" if i["attempts"] < MAX_ATTEMPTS else "failed"
+                if i["status"] == "failed":
+                    i.setdefault("error", "its job ended without finishing it (twice)")
+                    if i["type"] != "finish" and not _open_left(q, i["run"]):
+                        _add_finish(q, i["run"])
         todo = [i for i in q["items"] if i["status"] == "queued"]
     if not todo:
         return "nothing waiting"

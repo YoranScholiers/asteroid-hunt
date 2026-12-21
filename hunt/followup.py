@@ -966,7 +966,9 @@ def _notify(run, rec, log):
              if rec["identified_again"] else "",
              f"no follow-up image for {nn(rec['not_followed'])}" if rec["not_followed"] else "",
              "conflict, needs a look (found spot belongs to another object, not counted): "
-             + "; ".join(rec["taken"]) if rec.get("taken") else ""]
+             + "; ".join(rec["taken"]) if rec.get("taken") else "",
+             f"WARNING: {rec['failed_pieces']} piece(s) failed twice and were left out, so this result may be "
+             "incomplete (Retry on the dashboard's Automation page)" if rec.get("failed_pieces") else ""]
     A.digest(f"follow-up done: {run}: " + ". ".join(p for p in parts if p), "followup", log)   # routine: daily summary
 
 
