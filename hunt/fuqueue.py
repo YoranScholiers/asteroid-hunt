@@ -364,8 +364,10 @@ def _finish_stage(run, stage, log):
     if stage == "B" and t is not None:
         rec["colour_images"] = F._colour_images(run, t, sorted(new), log)
     rec.update(F.summary(run, t, new))
+    memory = rec.pop("_memory", [])         # positions: never in run.json
     _mark_run(run, **rec)
     F._notify(run, rec, log)
+    F.remember_entries(memory)              # only after the push: a crash before it re-alerts, never loses one
     with _locked() as q:
         q["runs"][run]["state"] = "done"
     log(f"follow-up of {run} finished: new {rec['new_checked']}, unchecked {rec['new_unchecked']}, "

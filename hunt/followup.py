@@ -707,10 +707,12 @@ def auto(run, log=print, notify=True):
     log(f"auto follow-up of {run}: " + (f"seen on two nights and unknown: {sorted(new)}" if new else
                                         "no new two-night objects"))
     rec.update(summary(run, t, new))
+    memory = rec.pop("_memory", [])
     info["followup_auto"] = rec
     (rd / "run.json").write_text(json.dumps(info, indent=1, default=str))
     if notify:
         _notify(run, rec, log)
+        remember_entries(memory)        # only after the push went out
     return rec
 
 
@@ -778,9 +780,15 @@ def _ades_sightings_file(f):
 
 def alert_memory():
     """[(label, [sightings])]: earlier alerts and our own MPC reports."""
+    return [(label, sights) for label, sights, _ in _memory()]
+
+
+def _memory():
+    """[(label, [sightings], checked)]. checked=False: alerted as 'checks incomplete' only (2026-12-21); entries
+    written before that flag existed were all fully checked alerts, and our own reports count as checked."""
     mem = []
     try:
-        mem = [(e["label"], e["sightings"]) for e in json.loads(ALERTED.read_text())]
+        mem = [(e["label"], e["sightings"], bool(e.get("checked", True))) for e in json.loads(ALERTED.read_text())]
     except (OSError, ValueError, KeyError):
         pass
     try:
@@ -788,10 +796,15 @@ def alert_memory():
         for sub in json.loads(SUBS.read_text()) if SUBS.exists() else []:
             sg = _ades_sightings(sub.get("trksub", ""))
             if sg:
-                mem.append((f"our report {sub['trksub']}", sg))
+                mem.append((f"our report {sub['trksub']}", sg, True))
     except (OSError, ValueError):
         pass
     return mem
+
+
+def memory_hits(sights, rate, mem):
+    """[(label, checked)] of every remembered object this lead would be (same test as seen_before)."""
+    return [(label, checked) for label, old, checked in mem if seen_before(sights, rate, [(label, old)])]
 
 
 def sightings(run, cid, t):
@@ -853,6 +866,29 @@ def existing_draft(members):
     return None
 
 
+def remember_entries(entries):
+    """Persist what was alerted: call only AFTER the notification went out (a crash before that must not make the
+    retried wrap-up think the lead was already alerted). Same label again: sightings refreshed, and 'checked' can
+    only go from False to True."""
+    if not entries:
+        return
+    try:
+        cur = json.loads(ALERTED.read_text()) if ALERTED.exists() else []
+    except (OSError, ValueError):
+        cur = []
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for e in entries:
+        old = next((c for c in cur if c.get("label") == e["label"]), None)
+        if old is None:
+            cur.append(dict(label=e["label"], sightings=e["sightings"], checked=bool(e["checked"]), time=now))
+        else:
+            old.update(sightings=e["sightings"], checked=bool(old.get("checked", True) or e["checked"]), updated=now)
+    ALERTED.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ALERTED.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cur, indent=0))
+    tmp.replace(ALERTED)
+
+
 def remember(sights, label, mem):
     if not sights:
         return
@@ -870,15 +906,18 @@ def remember(sights, label, mem):
 
 def summary(run, t, new):
     """What the follow-up showed, for the notifications: new pairs (fully checked or not), leads found again that
-    turned out to be identified (validation), controls, and leads that got no follow-up image."""
-    out = dict(new_checked=[], new_unchecked=[], identified_again=[], controls=None, not_followed=[], taken=[])
+    turned out to be identified (validation), controls, and leads that got no follow-up image.
+    push_checked / push_unchecked: the leads to push now (not alerted before at that level); `_memory`: what to
+    remember once the push went out (remember_entries; holds positions, so never store it in run.json)."""
+    out = dict(new_checked=[], new_unchecked=[], identified_again=[], controls=None, not_followed=[], taken=[],
+               push_checked=[], push_unchecked=[], _memory=[])
     leads = {int(r["id"]) for fast in (True, False)
              for r, k in _leads(run, include_known=False, fast=fast, auto=True) if k == "lead"}
     if t is None:
         out["not_followed"] = sorted(leads)
         return out
     ours = own_reports(run)
-    mem = alert_memory()
+    mem = _memory()
     rates = lead_rates(run)
     info = json.loads((RUNS / run / "run.json").read_text())
     night0, filt0 = info.get("night"), disc_filter(run)
@@ -894,16 +933,28 @@ def summary(run, t, new):
         if int(cid) in ours:            # our own MPC report (still unpublished there): validation, not a discovery
             out["identified_again"].append(f"#{int(cid)} our report {ours[int(cid)]}")
             continue
+        own = f"{run}#{int(cid)}"
         sights, rate = sightings(run, int(cid), t)
-        before = seen_before(sights, rate, mem)
-        if before:                      # same object as an earlier alert / our report, under another lead number
-            out["identified_again"].append(f"#{int(cid)} same object as {before}")
+        hits = memory_hits(sights, rate, mem)
+        if any(label == own and checked for label, checked in hits):
+            out["new_checked"].append(int(cid))     # this very lead was alerted before (e.g. retried wrap-up)
+            continue
+        others = sorted({label for label, checked in hits if checked and label != own})
+        if others:                      # same object as an earlier alert / our report, under another lead number
+            out["identified_again"].append(f"#{int(cid)} same object as {others[0]}")
             continue
         complete = cid in discovery_checked and fully_checked(t, cid, nights, rates.get(cid), filt0)
-        kind = "new_checked" if complete else "new_unchecked"
-        out[kind].append(int(cid))
-        if kind == "new_checked":
-            remember(sights, f"{run}#{int(cid)}", mem)
+        if complete:                    # first time fully checked: one urgent alert
+            out["new_checked"].append(int(cid))
+            out["push_checked"].append(int(cid))
+        else:
+            out["new_unchecked"].append(int(cid))
+            if hits:                    # already told 'checks incomplete': daily summary only
+                continue
+            out["push_unchecked"].append(int(cid))
+        if sights:
+            mem.append((own, sights, complete))         # a second lead of the same object here: no second alert
+            out["_memory"].append(dict(label=own, sightings=sights, checked=complete))
     for r in t:
         if r["kind"] != "lead" or int(r["id"]) in new or not np.isfinite(r["ra_rec"]):
             continue
@@ -954,14 +1005,18 @@ def _notify(run, rec, log):
     from . import autopilot as A
     cfg = A.config()
     nn = lambda ids: ", ".join(f"#{i}" for i in sorted(ids))
-    for cid in sorted(rec["new_checked"]):     # one tappable message per lead (user, 2026-12-16)
+    push_checked = rec.get("push_checked", rec["new_checked"])
+    push_unchecked = rec.get("push_unchecked", rec["new_unchecked"])
+    for cid in sorted(push_checked):     # one tappable message per lead (user, 2026-12-16)
         title, text, url = _lead_alert(run, int(cid), rec.get("new_two_night", {}).get(str(cid)), cfg)
         A.notify(cfg, title, text, log, A.URGENT, click=url)
-    if rec["new_unchecked"]:
+    if push_unchecked:
         A.notify(cfg, "asteroid-hunt: object on two nights, checks incomplete",
-                 f"{nn(rec['new_unchecked'])} found again. Identity checks are incomplete. Review in the dashboard.", log, A.HIGH)
+                 f"{nn(push_unchecked)} found again. Identity checks are incomplete. Review in the dashboard.", log, A.HIGH)
+    told = sorted(set(rec["new_unchecked"]) - set(push_unchecked))
     c = rec.get("controls")
     parts = [f"known controls found {c[0]}/{c[1]}" if c else "no known controls",
+             f"seen on two nights again, identity checks still incomplete (told before): {nn(told)}" if told else "",
              f"identified on the other night (pipeline works): {'; '.join(rec['identified_again'])}"
              if rec["identified_again"] else "",
              f"no follow-up image for {nn(rec['not_followed'])}" if rec["not_followed"] else "",

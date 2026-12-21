@@ -298,5 +298,93 @@ class Rounds(QueueBase):
         self.assertIn("nothing planned from it", q["items"][1]["note"])
 
 
+LOOK = dict(id=1, night="2000-01-03", filter="g", dt_days=1., kind="lead", ccd=5, ra_rec=0., dec_rec=0.,
+            mjd_rec=51546., mag=22., mag_cal=22., verdict="recovered", flux_ratio=1., control_p99=5., snr=8.)
+
+
+class Alerts(QueueBase):
+    def setUp(self):
+        super().setUp()
+        self.complete = False
+        self.where = {1: 0., 2: 0., 3: 1.}         # leads 1 and 2: the same object; 3 another one
+        self.pushes = []
+        info = json.loads((self.d / "run.json").read_text())
+        info["mpc_check"] = dict(jpl_ok=True, cnd_ok=True)
+        (self.d / "run.json").write_text(json.dumps(info))
+        t = Table.read(self.d / "candidates.ecsv")
+        t["mpc_dup"] = ["0", "0"]
+        t.add_row(dict(id=3, status="PASS", known="", ra_mid=1., dec_mid=0., mjd_mid=51545.2, ra_rate=2.,
+                       dec_rate=0., mpc_dup="0"))
+        t.write(self.d / "candidates.ecsv", overwrite=True)
+        sights = lambda run, cid, t: ([dict(mjd=51545.2, ra=self.where[cid], dec=0.)], (2., 0.))
+        for mod, key, val in [
+                (F, "ALERTED", self.root / "alerted.json"), (F, "_leads", lambda *a, **k: [(dict(id=i), "lead")
+                                                                                        for i in (1, 2, 3)]),
+                (F, "own_reports", lambda run: {}), (F, "sightings", sights), (F, "disc_filter", lambda run: "g"),
+                (F, "other_night_match", lambda *a, **k: None), (F, "lead_rates", lambda run: {}),
+                (F, "fully_checked", lambda *a, **k: self.complete), (F, "_lead_alert", lambda *a: ("t", "x", None)),
+                (F, "mpc_other_night", lambda run, t, log: t), (F, "save_followup", lambda *a: None),
+                (F, "_colour_images", lambda *a: []), (A, "config", lambda: {}),
+                (A, "notify", lambda cfg, title, text, log, prio, **k: self.pushes.append(prio))]:
+            p = patch.object(mod, key, val)
+            p.start()
+            self.addCleanup(p.stop)
+        Table(rows=[LOOK]).write(self.d / F.OUT)
+        with Q._locked() as q:
+            q["runs"]["sample"] = dict(state="B")
+
+    def finish(self, ids=(1,), notify_fails=False):
+        with patch.object(F, "new_two_night", return_value={i: ["2000-01-03"] for i in ids}):
+            if notify_fails:
+                with patch.object(F, "_notify", side_effect=RuntimeError("ntfy down")):
+                    with self.assertRaises(RuntimeError):
+                        Q._finish_stage("sample", "B", lambda *a: None)
+            else:
+                Q._finish_stage("sample", "B", lambda *a: None)
+        return json.loads((self.d / "run.json").read_text())["followup_auto"]
+
+    def test_unchecked_remembered_then_one_checked_alert(self):     # A4
+        rec = self.finish()
+        self.assertEqual((rec["new_unchecked"], self.pushes), ([1], [A.HIGH]))
+        rec = self.finish()                      # seen again, still unchecked: daily summary only
+        self.assertEqual((rec["new_unchecked"], self.pushes), ([1], [A.HIGH]))
+        self.assertIn("told before", self.digests[-1])
+        self.complete = True
+        rec = self.finish()                      # now fully checked: exactly one urgent alert
+        self.assertEqual((rec["new_checked"], self.pushes), ([1], [A.HIGH, A.URGENT]))
+        rec = self.finish()
+        self.assertEqual((rec["new_checked"], rec["identified_again"], self.pushes),
+                         ([1], [], [A.HIGH, A.URGENT]))
+        self.assertNotIn("_memory", rec)                                 # positions never in run.json
+        saved = json.loads(F.ALERTED.read_text())
+        self.assertEqual([(e["label"], e["checked"]) for e in saved], [("sample#1", True)])
+
+    def test_two_leads_of_one_object_one_alert(self):
+        self.complete = True
+        rec = self.finish(ids=(1, 2, 3))
+        self.assertEqual(self.pushes, [A.URGENT, A.URGENT])               # lead 1 (= lead 2) and lead 3
+        self.assertEqual(rec["identified_again"], ["#2 same object as sample#1"])
+
+    def test_crash_between_summary_and_notify_does_not_lose_alert(self):
+        self.complete = True
+        self.finish(notify_fails=True)
+        self.assertFalse(F.ALERTED.exists())
+        rec = self.finish()                      # the retried wrap-up
+        self.assertEqual((rec["new_checked"], self.pushes), ([1], [A.URGENT]))
+
+    def test_crash_after_notify_does_not_repeat_or_rename(self):
+        self.complete = True
+        self.finish()
+        with Q._locked() as q:                   # crash before the state was set: wrap-up retried
+            q["runs"]["sample"]["state"] = "B"
+        rec = self.finish()
+        self.assertEqual((rec["new_checked"], rec["identified_again"], self.pushes), ([1], [], [A.URGENT]))
+
+    def test_old_memory_entries_count_as_checked(self):
+        F.ALERTED.write_text(json.dumps([dict(label="other#7", sightings=[dict(mjd=51545.2, ra=0., dec=0.)])]))
+        rec = self.finish()
+        self.assertEqual((rec["identified_again"], self.pushes), (["#1 same object as other#7"], []))
+
+
 if __name__ == "__main__":
     unittest.main()
