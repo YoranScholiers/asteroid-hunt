@@ -710,9 +710,9 @@ def auto(run, log=print, notify=True):
     memory = rec.pop("_memory", [])
     info["followup_auto"] = rec
     (rd / "run.json").write_text(json.dumps(info, indent=1, default=str))
-    if notify:
-        _notify(run, rec, log)
-        remember_entries(memory)        # only after the push went out
+    if notify:                          # nothing sent = nothing remembered (a later real alert must still go out)
+        sent = _notify(run, rec, log)
+        remember_entries([e for e in memory if e["label"] in sent])     # only pushes that really went out
     return rec
 
 
@@ -868,8 +868,10 @@ def existing_draft(members):
 
 def remember_entries(entries):
     """Persist what was alerted: call only AFTER the notification went out (a crash before that must not make the
-    retried wrap-up think the lead was already alerted). Same label again: sightings refreshed, and 'checked' can
-    only go from False to True."""
+    retried wrap-up think the lead was already alerted). An entry is the same as a remembered one only if it has
+    the same label AND lies where that one would be (seen_before, with the lead's rate): after a re-search
+    renumbers a run, run#5 can be another object, and that one is added as a new entry (the old one is kept).
+    The same object again: sightings refreshed, and 'checked' can only go from False to True."""
     if not entries:
         return
     try:
@@ -878,7 +880,8 @@ def remember_entries(entries):
         cur = []
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     for e in entries:
-        old = next((c for c in cur if c.get("label") == e["label"]), None)
+        old = next((c for c in cur if c.get("label") == e["label"]
+                    and seen_before(e["sightings"], e.get("rate"), [(c["label"], c.get("sightings") or [])])), None)
         if old is None:
             cur.append(dict(label=e["label"], sightings=e["sightings"], checked=bool(e["checked"]), time=now))
         else:
@@ -927,7 +930,10 @@ def summary(run, t, new):
         candidates = Table.read(RUNS / run / "candidates.ecsv")
         discovery_checked = {int(r["id"]) for r in candidates if _name(r, "mpc_dup") == "0"
                              and not _name(r, "jpl_possible")}
-    for cid, nights in new.items():
+    complete_of = {cid: cid in discovery_checked and fully_checked(t, cid, nights, rates.get(cid), filt0)
+                   for cid, nights in new.items()}
+    # fully checked leads first: one object with two leads, one checked and one not, gets one (urgent) alert
+    for cid, nights in sorted(new.items(), key=lambda kv: (not complete_of[kv[0]], kv[0])):
         if int(cid) not in leads:
             continue
         if int(cid) in ours:            # our own MPC report (still unpublished there): validation, not a discovery
@@ -943,7 +949,7 @@ def summary(run, t, new):
         if others:                      # same object as an earlier alert / our report, under another lead number
             out["identified_again"].append(f"#{int(cid)} same object as {others[0]}")
             continue
-        complete = cid in discovery_checked and fully_checked(t, cid, nights, rates.get(cid), filt0)
+        complete = complete_of[cid]
         if complete:                    # first time fully checked: one urgent alert
             out["new_checked"].append(int(cid))
             out["push_checked"].append(int(cid))
@@ -954,7 +960,7 @@ def summary(run, t, new):
             out["push_unchecked"].append(int(cid))
         if sights:
             mem.append((own, sights, complete))         # a second lead of the same object here: no second alert
-            out["_memory"].append(dict(label=own, sightings=sights, checked=complete))
+            out["_memory"].append(dict(label=own, sightings=sights, checked=complete, rate=rate))
     for r in t:
         if r["kind"] != "lead" or int(r["id"]) in new or not np.isfinite(r["ra_rec"]):
             continue
@@ -1007,12 +1013,20 @@ def _notify(run, rec, log):
     nn = lambda ids: ", ".join(f"#{i}" for i in sorted(ids))
     push_checked = rec.get("push_checked", rec["new_checked"])
     push_unchecked = rec.get("push_unchecked", rec["new_unchecked"])
+    sent, unsent = set(), []
     for cid in sorted(push_checked):     # one tappable message per lead (user, 2026-12-16)
         title, text, url = _lead_alert(run, int(cid), rec.get("new_two_night", {}).get(str(cid)), cfg)
-        A.notify(cfg, title, text, log, A.URGENT, click=url)
+        if A.notify(cfg, title, text, log, A.URGENT, click=url) is not False:
+            sent.add(f"{run}#{int(cid)}")
+        else:
+            unsent.append(int(cid))
     if push_unchecked:
-        A.notify(cfg, "asteroid-hunt: object on two nights, checks incomplete",
-                 f"{nn(push_unchecked)} found again. Identity checks are incomplete. Review in the dashboard.", log, A.HIGH)
+        if A.notify(cfg, "asteroid-hunt: object on two nights, checks incomplete",
+                    f"{nn(push_unchecked)} found again. Identity checks are incomplete. Review in the dashboard.",
+                    log, A.HIGH) is not False:
+            sent |= {f"{run}#{int(cid)}" for cid in push_unchecked}
+        else:
+            unsent += [int(cid) for cid in push_unchecked]
     told = sorted(set(rec["new_unchecked"]) - set(push_unchecked))
     c = rec.get("controls")
     parts = [f"known controls found {c[0]}/{c[1]}" if c else "no known controls",
@@ -1023,8 +1037,11 @@ def _notify(run, rec, log):
              "conflict, needs a look (found spot belongs to another object, not counted): "
              + "; ".join(rec["taken"]) if rec.get("taken") else "",
              f"WARNING: {rec['failed_pieces']} piece(s) failed twice and were left out, so this result may be "
-             "incomplete (Retry on the dashboard's Automation page)" if rec.get("failed_pieces") else ""]
+             "incomplete (Retry on the dashboard's Automation page)" if rec.get("failed_pieces") else "",
+             f"WARNING: the phone message for {nn(unsent)} could NOT be sent (ntfy failed); not remembered, so the "
+             "next wrap-up of this run sends it" if unsent else ""]
     A.digest(f"follow-up done: {run}: " + ". ".join(p for p in parts if p), "followup", log)   # routine: daily summary
+    return sent
 
 
 def _lead_alert(run, cid, other_nights, cfg):

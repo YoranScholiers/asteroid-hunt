@@ -151,7 +151,7 @@ class FailedPieces(QueueBase):
                 raise RuntimeError("piece fails")
             return []
         with patch.object(Q, "_do", side_effect=do), \
-                patch.object(Q, "_finish_stage", side_effect=lambda run, stage, log: fin.append(stage)):
+                patch.object(Q, "_finish_stage", side_effect=lambda run, stage, log, **k: fin.append(stage)):
             for _ in range(calls):
                 try:
                     out.append(bool(Q.run_next(log=lambda *a: None)))
@@ -219,7 +219,7 @@ class FailedPieces(QueueBase):
             next(i for i in q["items"] if i["key"] == a).update(status="queued", attempts=0)  # as if retried
         order = []
         with patch.object(Q, "_do", side_effect=lambda item, log: order.append(item["type"]) or []), \
-                patch.object(Q, "_finish_stage", side_effect=lambda run, stage, log: order.append("finish")):
+                patch.object(Q, "_finish_stage", side_effect=lambda run, stage, log, **k: order.append("finish")):
             while Q.run_next(log=lambda *a: None):
                 pass
         self.assertEqual(order, ["group", "finish"])
@@ -322,16 +322,25 @@ class Alerts(QueueBase):
                                                                                         for i in (1, 2, 3)]),
                 (F, "own_reports", lambda run: {}), (F, "sightings", sights), (F, "disc_filter", lambda run: "g"),
                 (F, "other_night_match", lambda *a, **k: None), (F, "lead_rates", lambda run: {}),
-                (F, "fully_checked", lambda *a, **k: self.complete), (F, "_lead_alert", lambda *a: ("t", "x", None)),
+                (F, "fully_checked", lambda t, cid, *a, **k: cid in self.complete if isinstance(self.complete, set)
+                                  else self.complete), (F, "_lead_alert", lambda *a: ("t", "x", None)),
                 (F, "mpc_other_night", lambda run, t, log: t), (F, "save_followup", lambda *a: None),
                 (F, "_colour_images", lambda *a: []), (A, "config", lambda: {}),
-                (A, "notify", lambda cfg, title, text, log, prio, **k: self.pushes.append(prio))]:
+                (A, "notify", self.fake_notify)]:
             p = patch.object(mod, key, val)
             p.start()
             self.addCleanup(p.stop)
         Table(rows=[LOOK]).write(self.d / F.OUT)
         with Q._locked() as q:
             q["runs"]["sample"] = dict(state="B")
+
+    ntfy_up = True
+
+    def fake_notify(self, cfg, title, text, log, prio, **k):
+        if not self.ntfy_up:
+            return False
+        self.pushes.append(prio)
+        return True
 
     def finish(self, ids=(1,), notify_fails=False):
         with patch.object(F, "new_two_night", return_value={i: ["2000-01-03"] for i in ids}):
@@ -384,6 +393,100 @@ class Alerts(QueueBase):
         F.ALERTED.write_text(json.dumps([dict(label="other#7", sightings=[dict(mjd=51545.2, ra=0., dec=0.)])]))
         rec = self.finish()
         self.assertEqual((rec["identified_again"], self.pushes), (["#1 same object as other#7"], []))
+
+    def test_renumbered_lead_gets_its_own_alert(self):              # R1
+        self.complete = True
+        self.finish()                            # X = sample#1 at ra 0: alerted, fully checked
+        self.where[1] = 5.                       # re-search: #1 is now another object Y
+        self.complete = False
+        rec = self.finish()
+        self.assertEqual((rec["new_unchecked"], self.pushes), ([1], [A.URGENT, A.HIGH]))
+        self.complete = True
+        rec = self.finish()                      # Y fully checked: its own urgent alert, once
+        self.assertEqual((rec["new_checked"], self.pushes), ([1], [A.URGENT, A.HIGH, A.URGENT]))
+        self.finish()
+        self.assertEqual(len(self.pushes), 3)
+        saved = json.loads(F.ALERTED.read_text())
+        self.assertEqual(sorted((e["sightings"][0]["ra"], e["checked"]) for e in saved), [(0., True), (5., True)])
+
+    def test_new_round_during_wrap_up(self):                       # R2: stage B wrap-up of an old round
+        Q.QUEUE.unlink()                         # a fresh queue: this run planned by enqueue_run
+        Q.enqueue_run("sample", log=lambda *a: None)
+        with Q._locked() as q:
+            q["runs"]["sample"]["state"] = "B"
+        real = F.summary
+
+        def summary_then_new_round(*a):
+            out = real(*a)
+            self.change_track()
+            Q.enqueue_run("sample", log=lambda *a: None)       # the autopilot after a revet
+            return out
+        self.complete = True
+        with patch.object(F, "summary", side_effect=summary_then_new_round):
+            rec = self.finish()
+        q = self.queue()["runs"]["sample"]
+        self.assertEqual((q["state"], q["round"]), ("A", 2))
+        self.assertEqual(self.pushes, [])
+        self.assertNotIn("new_checked", rec)                   # run.json not written by the old wrap-up
+        self.assertFalse(F.ALERTED.exists())
+
+    def test_new_round_during_stage_a_wrap_up(self):              # R2: no stage B plan into the new round
+        Q.QUEUE.unlink()                         # a fresh queue: this run planned by enqueue_run
+        Q.enqueue_run("sample", log=lambda *a: None)
+
+        def new_then_round(*a):
+            self.change_track()
+            Q.enqueue_run("sample", log=lambda *a: None)
+            return {1: ["2000-01-03"]}
+        with patch.object(F, "new_two_night", side_effect=new_then_round):
+            Q._finish_stage("sample", "A", lambda *a: None)
+        q = self.queue()
+        self.assertEqual(q["runs"]["sample"]["state"], "A")
+        self.assertEqual([(i["type"], i.get("stage"), i["status"]) for i in q["items"]],
+                         [("plan", "A", "stale"), ("plan", "A", "queued")])
+
+    def test_old_piece_does_not_stop_new_round(self):              # R2: the stale path
+        Q.QUEUE.unlink()                         # a fresh queue: this run planned by enqueue_run
+        Q.enqueue_run("sample", log=lambda *a: None)
+        with Q._locked() as q:
+            old = q["items"][0]
+            old.update(status="running", attempts=1)
+            old = dict(old)
+        self.change_track()
+        Q.enqueue_run("sample", log=lambda *a: None)          # meanwhile: round 2
+        self.assertEqual(Q._execute(old, lambda *a: None)["status"], "stale")
+        q = self.queue()
+        self.assertEqual((q["runs"]["sample"]["state"], q["items"][-1]["status"]), ("A", "queued"))
+
+    def test_checked_lead_first_one_alert(self):                   # R3, both orders
+        for checked in ({2}, {1}):
+            with self.subTest(checked=checked):
+                F.ALERTED.unlink(missing_ok=True)
+                self.pushes.clear()
+                self.complete = checked
+                self.finish(ids=(1, 2))
+                self.assertEqual(self.pushes, [A.URGENT])
+
+    def test_no_memory_without_notification(self):                 # R4
+        self.complete = True
+        leads = lambda *a, fast=True, **k: [(dict(id=1), "lead")] if fast else []
+        with patch.object(F, "_leads", leads), patch.object(F, "run_followup", lambda *a, **k: Table(rows=[LOOK])), \
+                patch.object(F, "new_two_night", return_value={1: ["2000-01-03"]}):
+            F.auto("sample", log=lambda *a: None, notify=False)
+        self.assertFalse(F.ALERTED.exists())
+        self.assertEqual(self.pushes, [])
+
+    def test_failed_push_is_not_remembered(self):                  # R5
+        self.complete = True
+        self.ntfy_up = False
+        self.finish()
+        self.assertFalse(F.ALERTED.exists())
+        self.assertIn("could NOT be sent", self.digests[-1])
+        self.ntfy_up = True
+        self.finish()                            # the next wrap-up sends it
+        self.assertEqual(self.pushes, [A.URGENT])
+        self.finish()
+        self.assertEqual(self.pushes, [A.URGENT])
 
 
 if __name__ == "__main__":

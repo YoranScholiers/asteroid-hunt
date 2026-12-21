@@ -199,10 +199,12 @@ QUIET, NORMAL, HIGH, URGENT = 2, 3, 4, 5      # 2 = no sound/vibration; 5 = urge
 
 
 def notify(cfg, title, msg, log=print, priority=NORMAL, click=None):
-    """Push to ntfy. click = the page the phone opens when the message is tapped (ntfy 'Click' header)."""
+    """Push to ntfy. click = the page the phone opens when the message is tapped (ntfy 'Click' header).
+    Returns False when the push failed (ntfy down), else True (also when no ntfy_url is configured: nothing to
+    retry then)."""
     log(f"notify (p{priority}): {title}: {msg}" + (f" [tap: {click}]" if click else ""))
     if not cfg.get("ntfy_url"):
-        return
+        return True
     try:
         h = {"Title": title, "Tags": "telescope", "Priority": str(int(priority))}
         if click:
@@ -211,8 +213,10 @@ def notify(cfg, title, msg, log=print, priority=NORMAL, click=None):
             h["Authorization"] = f"Bearer {cfg['ntfy_token']}"
         req = urllib.request.Request(cfg["ntfy_url"], data=msg.encode(), headers=h)
         urllib.request.urlopen(req, timeout=20).read()
+        return True
     except Exception as e:
         log(f"ntfy failed: {e!r}")
+        return False
 
 
 # Daily digest (user, 2026-12-15: "too many useless notifs"): routine results (finished jobs, tests, follow-up

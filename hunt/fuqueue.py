@@ -204,15 +204,21 @@ def _execute(item, log):
         if want and want != generation(F.RUNS / item["run"]):
             # not a failure (no FAILED push, nothing retried in a loop): stop this run's follow-up, keep the pieces
             with _locked() as q:
-                _stale(q, item["run"])
-            _stale_digest(item["run"], log)
+                mine = next(i for i in q["items"] if i["key"] == item["key"])
+                whole = _current(q, mine) and (q["runs"].get(item["run"]) or {}).get("state") not in ("done", "stale")
+                if whole:
+                    _stale(q, item["run"])
+                elif mine["status"] in OPEN:    # a piece of an older round: only itself, never the new round
+                    mine.update(status="stale", ended=_now(), note=f"stopped: {STALE_WHY}")
+            if whole:
+                _stale_digest(item["run"], log)
             log(f"   {STALE_WHY}: follow-up of {item['run']} stopped (pieces kept as 'stale')")
             item.update(status="stale")
             return item
         if finishing:
             # A crash after the transition must not enqueue stage B a second time.
             if run.get("state") == item["stage"]:
-                _finish_stage(item["run"], item["stage"], log)
+                _finish_stage(item["run"], item["stage"], log, rnd=item.get("round"), own=False)
             new_items = []
         else:
             new_items = _do(item, log)
@@ -339,9 +345,28 @@ def _do(item, log):
     raise ValueError(f"unknown item type {item['type']}")
 
 
-def _finish_stage(run, stage, log):
-    """All items of the current stage are done: MPC check, maybe stage B, else wrap up + notify."""
+class RoundReplaced(Exception):
+    """The run's follow-up got a new round while this wrap-up ran: it must not write into the new round."""
+
+
+def _same_round(q, run, rnd):
+    return ((q.get("runs") or {}).get(run) or {}).get("round") == rnd
+
+
+def _finish_stage(run, stage, log, rnd=None, own=True):
+    """All items of the current stage are done: MPC check, maybe stage B, else wrap up + notify.
+    rnd = the round of the wrap-up piece (default: the run's round now). Every write to the run's state, run.json
+    followup_auto, new pieces and the notification first re-checks, under the queue lock, that the round is still
+    the run's current one: a wrap-up takes minutes (MPC queries, pictures) and a new round may start meanwhile."""
     from astropy.table import Table
+    if own:
+        with _locked() as q:
+            rnd = ((q.get("runs") or {}).get(run) or {}).get("round")
+
+    def still(q):
+        if not _same_round(q, run, rnd):
+            log(f"   follow-up of {run} got a new round meanwhile: this wrap-up of round {rnd} writes nothing more")
+            raise RoundReplaced()
     p = F.RUNS / run / F.OUT
     t = Table.read(p) if p.exists() else None
     if t is not None:
@@ -349,27 +374,37 @@ def _finish_stage(run, stage, log):
         F.save_followup(p, t)
     night0 = json.loads((F.RUNS / run / "run.json").read_text())["night"]
     new = F.new_two_night(t, F.lead_rates(run), night0, F.disc_filter(run)) if t is not None else {}
-    if stage == "A" and new:
-        ids = sorted(new)
-        _mark_run(run, stage_a=dict(found_again_unknown=ids))
+    try:
+        if stage == "A" and new:
+            ids = sorted(new)
+            with _locked() as q:
+                still(q)
+                _mark_run(run, stage_a=dict(found_again_unknown=ids))
+                q["runs"][run]["state"] = "B"
+                _add(q, type="plan", run=run, stage="B", ids=ids)
+            log(f"stage A of {run} done; stage B queued for {ids}")
+            return
         with _locked() as q:
-            q["runs"][run]["state"] = "B"
-            _add(q, type="plan", run=run, stage="B", ids=ids)
-        log(f"stage A of {run} done; stage B queued for {ids}")
+            failed = failed_pieces(q, run)
+        rec = dict(time=_now(), mode="fifo", new_two_night={str(k): sorted(set(v)) for k, v in new.items()},
+                   failed_pieces=failed)
+        if stage == "B" and t is not None:
+            rec["colour_images"] = F._colour_images(run, t, sorted(new), log)
+        rec.update(F.summary(run, t, new))
+        memory = rec.pop("_memory", [])         # positions: never in run.json
+        with _locked() as q:
+            still(q)
+            _mark_run(run, **rec)
+        with _locked() as q:
+            still(q)
+        sent = F._notify(run, rec, log)
+        # only what really went out is remembered; the rest is pushed by a later wrap-up
+        F.remember_entries([e for e in memory if e["label"] in (sent or ())])
+        with _locked() as q:
+            still(q)
+            q["runs"][run]["state"] = "done"
+    except RoundReplaced:
         return
-    with _locked() as q:
-        failed = failed_pieces(q, run)
-    rec = dict(time=_now(), mode="fifo", new_two_night={str(k): sorted(set(v)) for k, v in new.items()},
-               failed_pieces=failed)
-    if stage == "B" and t is not None:
-        rec["colour_images"] = F._colour_images(run, t, sorted(new), log)
-    rec.update(F.summary(run, t, new))
-    memory = rec.pop("_memory", [])         # positions: never in run.json
-    _mark_run(run, **rec)
-    F._notify(run, rec, log)
-    F.remember_entries(memory)              # only after the push: a crash before it re-alerts, never loses one
-    with _locked() as q:
-        q["runs"][run]["state"] = "done"
     log(f"follow-up of {run} finished: new {rec['new_checked']}, unchecked {rec['new_unchecked']}, "
         f"identified again {rec['identified_again']}")
 

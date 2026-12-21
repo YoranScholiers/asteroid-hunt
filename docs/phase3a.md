@@ -75,6 +75,14 @@ tests/test_fuqueue_rounds.py and fail on the code before the fix.
 - **Alerts.** A lead that ends 'checks incomplete' is now remembered too (`checked: false` in
   /data/followup/alerted.json; old entries count as checked). If it is seen again and still unchecked, it
   goes only to the daily summary. When it is later fully checked, it gets exactly one urgent alert. Two leads
-  of one object in one wrap-up get one alert. The memory is saved only after the notification went out. A crash
-  before that sends the alert again on retry, so an alert is never lost. A crash after it does not repeat the
-  alert and does not rename the lead "same object as" itself.
+  of one object in one wrap-up get one alert (fully checked leads are handled first). The memory is saved only
+  after the notification went out, and only for pushes that ntfy accepted (`autopilot.notify` now returns
+  False on a failed push). A push that failed is not remembered and gets a WARNING line in the daily summary;
+  the next wrap-up of that run sends it. Nothing re-runs that wrap-up by itself, so the daily-summary line is
+  the signal to look. A crash before the push sends it again on retry. A crash after the memory was saved does
+  not repeat the alert and does not rename the lead "same object as" itself. Memory entries match on label AND
+  position: after a re-search renumbers a run, a new object under an old number gets its own entry and alert.
+- **Round guard.** A wrap-up takes minutes (MPC queries, pictures). Before every write (run state,
+  run.json `followup_auto`, stage-B plan, notification), it checks under the queue lock that its round is
+  still the run's current one, and otherwise stops without writing. A changed fingerprint seen by a piece of an
+  older round marks only that piece stale, never the newer round.
