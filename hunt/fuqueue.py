@@ -57,6 +57,11 @@ def _now():
 
 
 def _add(q, **item):
+    """New piece of the run's CURRENT round (enqueue_run numbers the rounds; legacy runs have none)."""
+    r = q["runs"].get(item.get("run")) or {}
+    for k in ("round", "generation"):
+        if k in r:
+            item.setdefault(k, r[k])
     q["seq"] += 1
     item.update(key=f"{q['seq']:06d}", status="queued", added=_now(), attempts=0)
     q["items"].append(item)
@@ -66,14 +71,22 @@ def _add(q, **item):
 OPEN = ("queued", "running")
 
 
+def _current(q, i):
+    """Does piece i belong to its run's current round? Pieces and runs from before rounds existed (no 'round'
+    key on either) count as one round."""
+    return i.get("round") == ((q.get("runs") or {}).get(i["run"]) or {}).get("round")
+
+
 def _open_left(q, run):
-    """Pieces of this run that can still run. 'failed' ones are not waited for (they get a warning instead)."""
-    return any(i["run"] == run and i["status"] in OPEN for i in q["items"])
+    """Pieces of this run's current round that can still run. 'failed' ones are not waited for (they get a
+    warning instead); pieces of earlier rounds never count."""
+    return any(i["run"] == run and i["status"] in OPEN and _current(q, i) for i in q["items"])
 
 
 def failed_pieces(q, run):
-    """Pieces of the run's follow-up that failed for good (not the wrap-up step): shown as a warning."""
-    return sum(1 for i in q["items"] if i["run"] == run and i["status"] == "failed" and i["type"] != "finish")
+    """Pieces of the run's current follow-up round that failed for good (not the wrap-up step): a warning."""
+    return sum(1 for i in q["items"] if i["run"] == run and i["status"] == "failed" and i["type"] != "finish"
+               and _current(q, i))
 
 
 def _add_finish(q, run):
@@ -82,7 +95,8 @@ def _add_finish(q, run):
     r = q["runs"].get(run) or {}
     if r.get("state") not in ("A", "B"):
         return None
-    if any(i["run"] == run and i["type"] == "finish" and i["status"] in OPEN + ("failed",) for i in q["items"]):
+    if any(i["run"] == run and i["type"] == "finish" and i["status"] in OPEN + ("failed",) and _current(q, i)
+           for i in q["items"]):
         return None
     return _add(q, type="finish", run=run, stage=r["state"])
 
@@ -97,12 +111,17 @@ def _mark_run(run, **fields):
 STALE_WHY = "the run's candidate list changed after this follow-up was planned (new search or revet)"
 
 
-def _stale(q, run, why=STALE_WHY):
-    """Stop a run's follow-up whose candidates changed: its unfinished pieces become 'stale' (kept, never deleted)
-    and the run waits for a new round (enqueue_run; the autopilot does that by itself after a revet)."""
+def _retire(q, run, why):
+    """Unfinished pieces of the run (any round) become 'stale': kept in the list, never run, never deleted."""
     for i in q["items"]:
-        if i["run"] == run and i["status"] in ("queued", "running"):
+        if i["run"] == run and i["status"] in OPEN:
             i.update(status="stale", ended=_now(), note=f"stopped: {why}")
+
+
+def _stale(q, run, why=STALE_WHY):
+    """Stop a run's follow-up whose candidates changed: its unfinished pieces become 'stale' and the run waits
+    for a new round (enqueue_run; the autopilot does that by itself after a revet)."""
+    _retire(q, run, why)
     q["runs"][run].update(state="stale", stale=dict(time=_now(), why=why))
 
 
@@ -125,7 +144,8 @@ def enqueue_run(run, log=print):
                 return False
             _stale(q, run)
             went_stale = True
-        q["runs"][run] = dict(state="A", added=_now(), generation=gen)
+        _retire(q, run, "replaced by a new round of this run's follow-up")
+        q["runs"][run] = dict(state="A", added=_now(), generation=gen, round=int((r or {}).get("round") or 0) + 1)
         _add(q, type="plan", run=run, stage="A")
     if went_stale:
         _stale_digest(run, log)
@@ -164,7 +184,7 @@ def run_next(log=print):
         # so a started object is finished first instead of waiting behind every other run's stage A
         queued = [i for i in q["items"] if i["status"] == "queued"]
         # a wrap-up waits while its run still has pieces to do (e.g. a failed piece was retried, or planned more)
-        busy = {i["run"] for i in q["items"] if i["status"] in OPEN and i["type"] != "finish"}
+        busy = {i["run"] for i in q["items"] if i["status"] in OPEN and i["type"] != "finish" and _current(q, i)}
         queued = [i for i in queued if i["type"] != "finish" or i["run"] not in busy]
         item = next((i for i in queued if i.get("stage") == "B"), queued[0] if queued else None)
         if item is None:
@@ -180,7 +200,8 @@ def _execute(item, log):
     try:
         with _locked() as q:
             run = q["runs"].get(item["run"], {})
-        if run.get("generation") and run["generation"] != generation(F.RUNS / item["run"]):
+        want = item.get("generation") or run.get("generation")
+        if want and want != generation(F.RUNS / item["run"]):
             # not a failure (no FAILED push, nothing retried in a loop): stop this run's follow-up, keep the pieces
             with _locked() as q:
                 _stale(q, item["run"])
@@ -204,19 +225,25 @@ def _execute(item, log):
     except Exception as e:
         with _locked() as q:
             for i in q["items"]:
-                if i["key"] == item["key"]:
+                if i["key"] == item["key"] and i["status"] == "running":     # not if made stale meanwhile
                     i.update(status="queued" if i["attempts"] < MAX_ATTEMPTS else "failed", error=repr(e)[:300])
-                    if i["status"] == "failed" and not finishing and not _open_left(q, item["run"]):
+                    if i["status"] == "failed" and not finishing and _current(q, i) \
+                            and not _open_left(q, item["run"]):
                         _add_finish(q, item["run"])     # the last piece failed for good: the stage still ends
         raise
     with _locked() as q:
-        for i in q["items"]:
-            if i["key"] == item["key"]:
-                i.update(status="done", ended=_now(), **({"note": item["note"]} if item.get("note") else {}))
+        mine = next(i for i in q["items"] if i["key"] == item["key"])
+        live = mine["status"] == "running" and _current(q, mine)
+        if mine["status"] == "running":
+            mine.update(status="done", ended=_now(), **({"note": item["note"]} if item.get("note") else {}))
+        if not live:        # its round was replaced (or stopped) while it ran: plan nothing more from it
+            mine["note"] = (mine.get("note", "") + "; " if mine.get("note") else "") + \
+                "finished after its round was replaced; nothing planned from it"
+            new_items = []
         for n in new_items:
             _add(q, **n)
         finish = None
-        if not finishing and not _open_left(q, item["run"]):
+        if live and not finishing and not _open_left(q, item["run"]):
             # Commit the retryable finaliser and completion of the last piece atomically.
             finish = _add_finish(q, item["run"])
             if finish:
@@ -364,7 +391,7 @@ def kick(cfg, state, jobs, submit, log=print, force=False):
                 i["status"] = "queued" if i["attempts"] < MAX_ATTEMPTS else "failed"
                 if i["status"] == "failed":
                     i.setdefault("error", "its job ended without finishing it (twice)")
-                    if i["type"] != "finish" and not _open_left(q, i["run"]):
+                    if i["type"] != "finish" and _current(q, i) and not _open_left(q, i["run"]):
                         _add_finish(q, i["run"])
         todo = [i for i in q["items"] if i["status"] == "queued"]
     if not todo:
@@ -398,12 +425,16 @@ def retry(key, log=print):
         if item["status"] != "failed":
             raise ValueError(f"item {key} is {item['status']}, not failed")
         r = q["runs"].get(item["run"], {})
-        if r.get("state") == "stale" or (r.get("generation") and r["generation"] != generation(F.RUNS / item["run"])):
+        if not _current(q, item):
+            raise ValueError(f"item {key} belongs to an earlier round of this run's follow-up; the newer round "
+                             "replaces it, so it is not retried.")
+        want = item.get("generation") or r.get("generation")
+        if r.get("state") == "stale" or (want and want != generation(F.RUNS / item["run"])):
             raise ValueError(f"item {key} can't be retried: {STALE_WHY}. Add the run to the follow-up again "
                              "(run page) to start a new round.")
         item.update(status="queued", attempts=0, last_error=item.pop("error", None), retried=_now())
         if r.get("state") == "done":     # its run was wrapped up without it: finish that stage again afterwards
-            had_b = any(i["run"] == item["run"] and i.get("stage") == "B" for i in q["items"])
+            had_b = any(i["run"] == item["run"] and i.get("stage") == "B" and _current(q, i) for i in q["items"])
             r["state"] = "B" if had_b else item.get("stage", "A")      # never plan stage B twice
     log(f"follow-up item {key}: back in the queue")
     return item

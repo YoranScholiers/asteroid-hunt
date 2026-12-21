@@ -622,7 +622,7 @@ pages.automation = async (app) => {
       {t:"run",f:i=>`<a href="#/run/${encodeURIComponent(i.run)}">${esc(i.run)}</a>`},{t:"what",f:where},
       {t:"leads",f:i=>i.ids ? esc(i.ids.slice(0,8).map(x=>"#"+x).join(" ") + (i.ids.length>8?" …":"")) : ""},
       {t:"tries",k:"attempts",num:1},
-      {t:"",f:i=>i.status === "failed" ? `<span class="err small" title="${esc(i.error||"")}">${esc((i.error||"").slice(0,60))}</span> <button data-retry="${esc(i.key)}">Retry</button>`
+      {t:"",f:i=>i.status === "failed" ? `<span class="err small" title="${esc(i.error||"")}">${esc((i.error||"").slice(0,60))}</span> ${i.current === false ? `<span class="small mute">(from an earlier round of this run's follow-up: replaced, not retried)</span>` : `<button data-retry="${esc(i.key)}">Retry</button>`}`
                 : i.status === "stale" || i.note ? `<span class="small mute">${esc(i.note||"")}</span>` : ""}],
       {empty:"The follow-up queue is empty."}));
     $("#tick").onclick = () => act("tick");

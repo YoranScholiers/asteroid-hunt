@@ -675,12 +675,13 @@ def automation():
         counts[i["status"]] = counts.get(i["status"], 0) + 1
     shown = [i for i in items if i["status"] != "done"] + [i for i in items if i["status"] == "done"][-20:]
     fields = ("key", "type", "run", "stage", "night", "filter", "ccd", "ids", "status", "attempts", "error",
-              "last_error", "note", "added", "started", "ended")
+              "last_error", "note", "round", "added", "started", "ended")
     gap = 60 * cfg.get("followup_gap_min", 10)
     return dict(
         autopilot=dict({k: cfg.get(k) for k in AUTOPILOT_SHOWN}, paused=paused, pause_until=pause if paused else None,
                        nights_today=st.get("nights_queued", {}).get(today, 0), last_tick=st.get("last_tick")),
-        followup=dict(counts=counts, items=[{k: i.get(k) for k in fields if k in i} for i in shown],
+        followup=dict(counts=counts, items=[dict({k: i.get(k) for k in fields if k in i}, current=Q._current(q, i))
+                                            for i in shown],
                       runs={r: v.get("state") for r, v in q.get("runs", {}).items()},
                       failed_by_run={r: n for r in q.get("runs", {}) if (n := Q.failed_pieces(q, r))},
                       items_today=st.get("followup_items", {}).get(today, 0),

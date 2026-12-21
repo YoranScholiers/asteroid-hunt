@@ -245,5 +245,58 @@ class FailedPieces(QueueBase):
         self.assertIn("2 piece(s) failed twice", self.digests[-1])
 
 
+class Rounds(QueueBase):
+    plan, drive = FailedPieces.plan, FailedPieces.drive
+
+    def test_old_round_failed_piece_does_not_block(self):       # A3
+        a, b = self.plan(2)
+        self.drive({a})
+        with Q._locked() as q:
+            q["runs"]["sample"]["state"] = "done"
+        self.assertTrue(Q.enqueue_run("sample", log=lambda *a: None))
+        with patch.object(Q, "_do", return_value=groups(1)):
+            Q.run_next(log=lambda *a: None)
+        fin, _ = self.drive(set(), calls=3)
+        self.assertEqual(fin, ["A"])
+        q = self.queue()
+        self.assertEqual(Q.failed_pieces(q, "sample"), 0)
+        self.assertEqual(q["runs"]["sample"]["round"], 2)
+        new = [i for i in q["items"] if i.get("round") == 2]
+        self.assertTrue(new and all(i["generation"] == q["runs"]["sample"]["generation"] for i in new))
+        with self.assertRaisesRegex(ValueError, "earlier round"):
+            Q.retry(a, log=lambda *a: None)
+
+    def test_legacy_queue_without_rounds(self):
+        legacy = dict(seq=4, runs={"sample": dict(state="A", added="2026-12-15T00:00:00Z"),
+                                   "other": dict(state="done", added="2026-12-15T00:00:00Z")},
+                      items=[dict(key="000001", type="plan", run="sample", stage="A", status="done", attempts=1),
+                             dict(key="000002", type="group", run="sample", stage="A", night="2000-01-03",
+                                  filter="g", ccd=5, ids=[1], status="queued", attempts=0),
+                             dict(key="000003", type="plan", run="other", stage="A", status="done", attempts=1),
+                             dict(key="000004", type="group", run="other", stage="A", night="2000-01-03",
+                                  filter="g", ccd=5, ids=[1], status="failed", attempts=2, error="x")])
+        Q.QUEUE.write_text(json.dumps(legacy))
+        fin, _ = self.drive(set(), calls=2)
+        self.assertEqual(fin, ["A"])                      # legacy items of the legacy run still finish it
+        self.assertEqual(Q.failed_pieces(self.queue(), "other"), 1)
+        Q.retry("000004", log=lambda *a: None)              # a legacy failed piece can still be retried
+        self.assertEqual(self.queue()["runs"]["other"]["state"], "A")
+
+    def test_round_replaced_while_a_piece_runs(self):
+        self.plan(1)
+
+        def do(item, log):                 # meanwhile a revet changed the run and the autopilot enqueued it again
+            self.change_track()
+            Q.enqueue_run("sample", log=lambda *a: None)
+            return groups(3)
+        with patch.object(Q, "_do", side_effect=do), patch.object(Q, "_finish_stage") as fin:
+            Q.run_next(log=lambda *a: None)
+        fin.assert_not_called()
+        q = self.queue()
+        self.assertEqual([(i["type"], i["status"], i.get("round")) for i in q["items"]],
+                         [("plan", "done", 1), ("group", "stale", 1), ("plan", "queued", 2)])
+        self.assertIn("nothing planned from it", q["items"][1]["note"])
+
+
 if __name__ == "__main__":
     unittest.main()
