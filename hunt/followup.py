@@ -24,6 +24,7 @@ recovery/<id>_<night>_<filter>.png; run.json `followup_auto` records what was do
 import json
 import time
 from pathlib import Path
+from contextlib import contextmanager
 
 import numpy as np
 from astropy.table import Table, vstack
@@ -255,9 +256,35 @@ def save_followup(path, table):
         tmp.unlink(missing_ok=True)
 
 
+@contextmanager
+def table_lock(path):
+    """Exclusive lock for read-modify-write of one run's follow-up table (fcntl, next to it). Every writer of
+    recovery_followup.ecsv in the FIFO (pieces merging rows, the wrap-up's identity check) takes it, so a check +
+    write is one step for the others. Local disk only: never hold it during downloads or network lookups."""
+    import fcntl
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.parent / ".followup.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def table_version(path):
+    """Content fingerprint of a follow-up table (None = no table): to see whether someone wrote it meanwhile."""
+    import hashlib
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
 def _merge(run, t):
     """Add/replace rows (id, night, filter) in recovery_followup.ecsv."""
     p = RUNS / run / OUT
+    with table_lock(p):
+        return _merge_locked(p, t)
+
+
+def _merge_locked(p, t):
     if p.exists():
         old = Table.read(p)
         if "filter" in old.colnames:

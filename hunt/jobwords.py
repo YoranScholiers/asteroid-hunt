@@ -26,6 +26,7 @@ OPTION_WORDS = {
     "--max-exposures": "uses at most {} exposures",
     "--seed": "fixed random seed {} (so a test can be repeated exactly)",
     "--even-if-identified": "makes the draft even though the object was identified after it was linked",
+    "--expect-generations": "makes no draft if one of the nights was searched again after the object was linked",
 }
 CLEANING = {"base": "today's standard cleaning (the reference)", "limit": "more possible tracks kept",
             "bkg32": "sky background in smaller patches", "mask": "wider masks around stars",

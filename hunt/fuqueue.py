@@ -353,6 +353,36 @@ def _same_round(q, run, rnd):
     return ((q.get("runs") or {}).get(run) or {}).get("round") == rnd
 
 
+TABLE_TRIES = 3      # the follow-up table changed during the MPC lookup this often: give up, the piece is retried
+
+
+def _checked_table(run, p, rnd, log):
+    """The wrap-up's MPC check of the follow-up table, published only if nothing changed meanwhile.
+    The lookup (network) runs with no lock held. Then, holding the table lock and the queue lock (local disk only),
+    the round, the run's candidate generation and the table's content are checked and the result saved in one step:
+    a re-search, a new round or a piece that merged rows meanwhile is never overwritten by this older result. A
+    changed table is checked again (same round); a new round or a changed candidate list ends this wrap-up
+    (RoundReplaced). save_followup keeps the replaced table under history/ as before."""
+    from astropy.table import Table
+    for _ in range(TABLE_TRIES):
+        version = F.table_version(p)
+        if version is None:
+            return None
+        gen = generation(F.RUNS / run)
+        t = F.mpc_other_night(run, Table.read(p), log)
+        with F.table_lock(p), _locked() as q:
+            if not _same_round(q, run, rnd) or generation(F.RUNS / run) != gen:
+                raise RoundReplaced()
+            want = (q["runs"].get(run) or {}).get("generation")
+            if want and want != gen:
+                raise RoundReplaced()
+            if F.table_version(p) == version:
+                F.save_followup(p, t)
+                return t
+        log(f"   the follow-up table of {run} changed during the MPC check: checking it again")
+    raise RuntimeError(f"follow-up table kept changing during the MPC check ({TABLE_TRIES} tries); retried later")
+
+
 def _finish_stage(run, stage, log, rnd=None, own=True):
     """All items of the current stage are done: MPC check, maybe stage B, else wrap up + notify.
     rnd = the round of the wrap-up piece (default: the run's round now). Every write to the run's state, run.json
@@ -368,10 +398,11 @@ def _finish_stage(run, stage, log, rnd=None, own=True):
             log(f"   follow-up of {run} got a new round meanwhile: this wrap-up of round {rnd} writes nothing more")
             raise RoundReplaced()
     p = F.RUNS / run / F.OUT
-    t = Table.read(p) if p.exists() else None
-    if t is not None:
-        t = F.mpc_other_night(run, t, log)
-        F.save_followup(p, t)
+    try:
+        t = _checked_table(run, p, rnd, log)
+    except RoundReplaced:
+        log(f"   follow-up of {run} got a new round meanwhile: this wrap-up of round {rnd} writes nothing")
+        return
     night0 = json.loads((F.RUNS / run / "run.json").read_text())["night"]
     new = F.new_two_night(t, F.lead_rates(run), night0, F.disc_filter(run)) if t is not None else {}
     try:

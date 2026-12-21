@@ -91,6 +91,9 @@ class PushPrivacy(unittest.TestCase):
                     mock.patch.object(F, "existing_draft", return_value=None), \
                     mock.patch.object(F, "link_conflicts", return_value=[f"{R1}#7 also claimed by {R2}#9"]), \
                     mock.patch("hunt.provenance.link_identity", return_value=("ok", {})), \
+                    mock.patch.object(A, "_link_rows", return_value=object()), \
+                    mock.patch("hunt.provenance.link_conflict", return_value=False), \
+                    mock.patch.object(A, "_expected_generations", return_value=["g1", "g2"]), \
                     mock.patch("hunt.marks.junk_members", return_value=[f"{R1}#7"]):
                 A._dispatch_links(CFG, {"links_notified": [k for k, *_ in links]}, lambda *a: None)
             self.assert_clean("mag 22.5", "nights")

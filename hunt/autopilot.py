@@ -445,6 +445,8 @@ def expected_outcome(j):
         return "one night too faint to measure (S/N < 5), no draft; the link is probably not real"
     if j.get("cmd") == "ades-link" and j.get("rc") == IDENTIFIED_NOW:
         return "a member was identified after linking (known or already reported), no draft"
+    if j.get("cmd") == "ades-link" and j.get("rc") == STALE_NOW:
+        return "a run was searched again after linking, no draft; the link is made again and judged afresh"
     miss = [ln for ln in _log_tail(j, 15) if OFFLINE_MISSING in ln] if j.get("status") == "failed" else []
     if miss:
         miss = miss[-1]
@@ -509,6 +511,7 @@ def notify_jobs(cfg, state, jobs, log=print):
         what = j.get("label") or j["cmd"]
         exp = expected_outcome(j) if j["status"] == "failed" else None
         if exp:                      # an answer, not a breakdown (user, 2026-12-15 / 12-19: floods of FAILED pushes)
+            _unclaim_stale_link(j, state, log)
             digest(f"{what}: {exp}", "job", log)
             continue
         if j["status"] == "done":                 # routine: daily summary only
@@ -525,6 +528,7 @@ def notify_jobs(cfg, state, jobs, log=print):
 
 NOT_MEASURABLE = 4      # = cli.NOT_MEASURABLE (ades-link: too faint on one night)
 IDENTIFIED_NOW = 5      # = cli.IDENTIFIED_NOW (ades-link: a member was identified after linking)
+STALE_NOW = 6           # = cli.STALE_NOW (ades-link: a member's run was searched again since linking)
 
 
 class _StateLock:
@@ -574,6 +578,44 @@ def refresh_site(jobs, log=print):
         log(f"site export failed: {e!r}")
 
 
+def _link_rows(key):
+    """The rows of links.ecsv that make up the link with this member key now, or None if there is no such link."""
+    from astropy.table import Table
+    f = DATA / "links" / "links.ecsv"
+    if not f.exists():
+        return None
+    t = Table.read(f)
+    for lid in sorted(set(t["link"])):
+        g = t[t["link"] == lid]
+        if names.join_members((r["run"], r["id"]) for r in g) == key:
+            return g
+    return None
+
+
+def _expected_generations(rows, members):
+    """Each member's fingerprint as stored at link time (older links.ecsv without one: the run's fingerprint now)."""
+    from .provenance import generation
+    by = {names.member(r["run"], r["id"]): str(r["generation"]) for r in rows} if "generation" in rows.colnames else {}
+    return [by.get(m) or generation(DATA / "runs" / names.parse_member(m)[0]) for m in members]
+
+
+def _unclaim_stale_link(j, state, log):
+    """An automatic ades-link that stopped because a run was searched again: forget the link's claim, so the link,
+    once made afresh by `link`, is judged again (alert + draft) instead of staying silent for good."""
+    if j.get("cmd") != "ades-link" or j.get("rc") != STALE_NOW or "[autopilot]" not in (j.get("label") or ""):
+        return
+    args = j.get("args") or []
+    stop = args.index("--expect-generations") if "--expect-generations" in args else len(args)
+    try:
+        key = names.join_members(args[:stop])
+    except ValueError:
+        return
+    claimed = state.setdefault("links_notified", [])
+    if key in claimed:
+        claimed.remove(key)
+        log(f"link {key}: claim dropped after a stale draft job; judged again when linked afresh")
+
+
 def _dispatch_links(cfg, state, log):
     links = _new_links(state)
     queued = []
@@ -587,13 +629,21 @@ def _dispatch_links(cfg, state, log):
                 continue
             for c in link_conflicts(members):      # a sighting another lead's follow-up also claims (2026-12-19)
                 digest(f"conflict, needs a look: {c}", "job", log)
-            from .provenance import link_identity, OK
+            from .provenance import link_conflict, link_identity, OK
+            rows = _link_rows(key)        # links.ecsv as it is NOW (a new `link` may have rewritten it)
+            if rows is None or link_conflict(DATA / "runs", rows):
+                state["links_notified"].remove(key)   # not claimed: judged again once the link is made afresh
+                log(f"link {key}: not queued, its members changed since linking (new search or other-night report)")
+                continue
             ident, why = link_identity(DATA / "runs", members)     # can change after _new_links read it
             if ident != OK:   # not claimed: an identified link stays quiet, an unreadable one is tried next tick
                 state["links_notified"].remove(key)
                 log(f"link {key}: not queued, member identity is {ident} now ({why})")
                 continue
-            submit("ades-link", members, f"ADES draft + orbit, object over {nn} nights")
+            # each member's candidate-list fingerprint at link time goes with the job: ades-link checks it again
+            # when it starts and before it writes the draft (a re-search can renumber tracks while the job waits)
+            submit("ades-link", members + ["--expect-generations"] + _expected_generations(rows, members),
+                   f"ADES draft + orbit, object over {nn} nights")
             queued.append((key, nn, mag, rate))
         except Exception as e:
             state["links_notified"].remove(key)  # retry dispatch on the next notify tick

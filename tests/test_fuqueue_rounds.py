@@ -10,6 +10,8 @@ from astropy.table import Table
 
 from hunt import autopilot as A, followup as F, fuqueue as Q, provenance
 
+SAVE = F.save_followup          # the real one (Alerts patches it out)
+
 
 class QueueBase(unittest.TestCase):
     def setUp(self):
@@ -302,7 +304,7 @@ LOOK = dict(id=1, night="2000-01-03", filter="g", dt_days=1., kind="lead", ccd=5
             mjd_rec=51546., mag=22., mag_cal=22., verdict="recovered", flux_ratio=1., control_p99=5., snr=8.)
 
 
-class Alerts(QueueBase):
+class AlertsBase(QueueBase):
     def setUp(self):
         super().setUp()
         self.complete = False
@@ -352,6 +354,8 @@ class Alerts(QueueBase):
                 Q._finish_stage("sample", "B", lambda *a: None)
         return json.loads((self.d / "run.json").read_text())["followup_auto"]
 
+
+class Alerts(AlertsBase):
     def test_unchecked_remembered_then_one_checked_alert(self):     # A4
         rec = self.finish()
         self.assertEqual((rec["new_unchecked"], self.pushes), ([1], [A.HIGH]))
@@ -487,6 +491,95 @@ class Alerts(QueueBase):
         self.assertEqual(self.pushes, [A.URGENT])
         self.finish()
         self.assertEqual(self.pushes, [A.URGENT])
+
+
+class WrapUpTable(AlertsBase):
+    """The wrap-up's MPC check of recovery_followup.ecsv runs over the network for minutes; whatever it found must
+    not overwrite a table written meanwhile by a newer round or by a piece (2026-12-22 review, issue 3)."""
+    def setUp(self):
+        super().setUp()
+        p = patch.object(F, "save_followup", SAVE)
+        p.start()
+        self.addCleanup(p.stop)
+        self.p = self.d / F.OUT
+        Q.QUEUE.unlink()
+        Q.enqueue_run("sample", log=lambda *a: None)
+        with Q._locked() as q:
+            q["runs"]["sample"]["state"] = "B"
+        SAVE(self.p, Table.read(self.p))             # an earlier saved version: history/ already holds one copy
+        self.history = sorted((self.d / "history").iterdir())
+        self.complete = True
+
+    @staticmethod
+    def checked(t):
+        t = t.copy()
+        t["mpc_dup_other"] = [F.NO_DUP] * len(t)
+        return t
+
+    def test_new_round_and_table_during_lookup_keep_the_newer_table(self):
+        def lookup_meanwhile_new_round(run, t, log):
+            self.change_track()                                  # re-searched ...
+            Q.enqueue_run("sample", log=lambda *a: None)         # ... a new round (takes the queue lock: not held)
+            newer = Table(rows=[dict(LOOK, night="2000-01-01", snr=9.)])
+            SAVE(self.p, newer)                                  # ... and its first piece wrote the table
+            self.newer = self.p.read_bytes()
+            return self.checked(t)
+        with patch.object(F, "mpc_other_night", side_effect=lookup_meanwhile_new_round):
+            rec = self.finish()
+        self.assertEqual(self.p.read_bytes(), self.newer)        # the newer table is unchanged
+        self.assertNotIn("mpc_dup_other", Table.read(self.p).colnames)
+        q = self.queue()["runs"]["sample"]
+        self.assertEqual((q["state"], q["round"]), ("A", 2))
+        self.assertEqual(self.pushes, [])
+        self.assertNotIn("new_checked", rec)
+        now = sorted((self.d / "history").iterdir())
+        self.assertTrue(set(self.history) <= set(now))           # history kept, nothing of the old wrap-up added
+        for h in self.history:
+            self.assertTrue(h.exists())
+
+    def test_new_round_only_during_lookup(self):
+        before = self.p.read_bytes()
+
+        def lookup_meanwhile_new_round(run, t, log):
+            with Q._locked() as q:                                # e.g. 'Add to follow-up' pressed again
+                q["runs"]["sample"]["round"] += 1
+            return self.checked(t)
+        with patch.object(F, "mpc_other_night", side_effect=lookup_meanwhile_new_round):
+            self.finish()
+        self.assertEqual(self.p.read_bytes(), before)
+        self.assertEqual(self.pushes, [])
+
+    def test_piece_merge_during_lookup_is_checked_again(self):
+        calls = []
+
+        def lookup(run, t, log):
+            calls.append(len(t))
+            if len(calls) == 1:                                   # a piece of the same round merges a row meanwhile
+                F._merge("sample", Table(rows=[dict(LOOK, night="2000-01-01", snr=9.)]))   # (table lock: not held)
+            return self.checked(t)
+        with patch.object(F, "mpc_other_night", side_effect=lookup):
+            self.finish()
+        self.assertEqual(calls, [1, 2])
+        t = Table.read(self.p)
+        self.assertEqual(sorted(t["night"]), ["2000-01-01", "2000-01-03"])   # the piece's row is kept ...
+        self.assertTrue(all(v == F.NO_DUP for v in t["mpc_dup_other"]))       # ... and checked too
+
+    def test_unchanged_table_is_saved_as_before(self):
+        with patch.object(F, "mpc_other_night", side_effect=lambda run, t, log: self.checked(t)):
+            self.finish()
+        self.assertEqual(list(Table.read(self.p)["mpc_dup_other"]), [F.NO_DUP])
+        self.assertEqual(len(list((self.d / "history").iterdir())), len(self.history))   # same content kept once
+
+    def test_merge_waits_for_the_table_lock(self):
+        import threading
+        done = threading.Event()
+        with F.table_lock(self.p):
+            th = threading.Thread(target=lambda: (F._merge("sample", Table(rows=[dict(LOOK, night="2000-01-01")])),
+                                                  done.set()))
+            th.start()
+            self.assertFalse(done.wait(0.5))
+        th.join(5)
+        self.assertTrue(done.is_set())
 
 
 if __name__ == "__main__":

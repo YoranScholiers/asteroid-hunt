@@ -75,7 +75,8 @@ class LinkIdentity(unittest.TestCase):
         self.dispatch(state)
         self.dispatch(state)
         self.assertEqual(len(self.sent), 1)
-        self.assertEqual(self.jobs, [("ades-link", [f"{RUN1}#1", f"{RUN2}#1"])])
+        gens = [P.generation(self.runs / RUN1), P.generation(self.runs / RUN2)]
+        self.assertEqual(self.jobs, [("ades-link", [f"{RUN1}#1", f"{RUN2}#1", "--expect-generations"] + gens)])
 
     def test_member_known_after_linking_gets_no_alert_and_no_draft(self):
         gen = P.generation(self.runs / RUN2)
@@ -185,6 +186,156 @@ class LinkIdentity(unittest.TestCase):
             cli.cmd_ades_link(self.args())
         self.assertEqual(exc.exception.code, 1)
         measure.assert_not_called()
+
+    # ---------------------------------------------------------------- stale candidate generation (2026-12-22 review)
+    def queued_job(self, state):
+        """Dispatch as the notify tick does; returns the queued ades-link job as the dashboard would run it."""
+        self.dispatch(state)
+        self.assertEqual(len(self.jobs), 1)
+        cmd, args = self.jobs[-1]
+        stop = args.index("--expect-generations")
+        return self.args(expect_generations=args[stop + 1:]), dict(cmd=cmd, args=args, label="[autopilot] draft")
+
+    def refit(self, run, **change):
+        """A re-search of the run: candidate 1 is now a different fitted track (same number)."""
+        t = Table.read(self.runs / run / "candidates.ecsv")
+        for k, v in change.items():
+            t[k] = [v]
+        t.write(self.runs / run / "candidates.ecsv", overwrite=True)
+
+    def test_same_id_different_track_while_queued(self):
+        state = {}
+        a, job = self.queued_job(state)
+        self.refit(RUN2, ra_mid=10.5, ra_rate=-12.)
+        with patch.object(cli, "_ades_decam") as measure, self.assertRaises(SystemExit) as exc:
+            cli.cmd_ades_link(a)
+        self.assertEqual(exc.exception.code, cli.STALE_NOW)
+        measure.assert_not_called()
+        self.assertFalse((self.data / "ades_drafts").exists())
+        job["rc"], job["status"] = cli.STALE_NOW, "failed"
+        self.assertTrue(A.expected_outcome(job))               # daily summary, not a FAILED push or an escalation
+        # the claim is dropped; the stale link stays silent until `link` makes it afresh, then it is judged again
+        A._unclaim_stale_link(job, state, lambda *x: None)
+        self.assertNotIn(KEY, state["links_notified"])
+        self.jobs.clear(); self.sent.clear()
+        self.dispatch(state)
+        self.assertEqual((self.sent, self.jobs), ([], []))
+        self.write_links()
+        self.dispatch(state)
+        self.assertEqual(len(self.jobs), 1)
+        self.assertIn(P.generation(self.runs / RUN2), self.jobs[0][1])
+
+    def test_own_submission_and_flag_never_override_a_generation_mismatch(self):
+        (self.data / "submitted.json").write_text(json.dumps({f"{RUN1}#1": "ours", f"{RUN2}#1": "ours"}))
+        state = {}
+        a, _ = self.queued_job(state)
+        self.refit(RUN1, dec_mid=0.3)
+        a.even_if_identified = True
+        with patch.object(cli, "_ades_decam") as measure, self.assertRaises(SystemExit) as exc:
+            cli.cmd_ades_link(a)
+        self.assertEqual(exc.exception.code, cli.STALE_NOW)
+        measure.assert_not_called()
+
+    def test_stale_link_is_not_queued(self):
+        self.refit(RUN2, ra_mid=10.5)                          # re-searched before the tick, links.ecsv not redone yet
+        state = {}
+        self.dispatch(state)
+        self.assertEqual((self.sent, self.jobs), ([], []))
+        self.assertNotIn(KEY, state.get("links_notified", []))
+
+    def test_rows_recheck_right_before_queueing(self):
+        def research_now(members):                             # a re-search lands between _new_links and submit
+            self.refit(RUN2, ra_mid=10.5)
+            return None
+        state = {}
+        with patch.object(F, "existing_draft", side_effect=research_now):
+            self.dispatch(state)
+        self.assertEqual((self.sent, self.jobs), ([], []))
+        self.assertNotIn(KEY, state["links_notified"])
+
+    def other_night_report(self, run, dup):
+        Table(rows=[dict(id=1, night="2000-01-09", filter="g", verdict="recovered", mpc_dup_other=dup)]) \
+            .write(self.runs / run / F.OUT, overwrite=True)
+
+    def test_positive_other_night_identity_while_queued(self):
+        state = {}
+        a, _ = self.queued_job(state)
+        self.other_night_report(RUN1, "K00A01A")               # wrap-up's MPC check found another observer's report
+        with patch.object(cli, "_ades_decam") as measure, self.assertRaises(SystemExit) as exc:
+            cli.cmd_ades_link(a)
+        self.assertEqual(exc.exception.code, cli.IDENTIFIED_NOW)
+        measure.assert_not_called()
+
+    def test_negative_other_night_check_still_drafts(self):
+        state = {}
+        a, _ = self.queued_job(state)
+        self.other_night_report(RUN1, F.NO_DUP)
+        with patch.object(cli, "_ades_decam", side_effect=[{}, {}]) as measure, self.assertRaises(SystemExit) as exc:
+            cli.cmd_ades_link(a)
+        self.assertEqual(measure.call_count, 2)
+        self.assertEqual(exc.exception.code, cli.NOT_MEASURABLE)
+
+    def measured(self, change):
+        """A fake _ades_decam: measures candidate 1 on the run's night; `change` runs while 'measuring'."""
+        def fn(o, rdir, log):
+            change(o.run)
+            night = json.loads((rdir / "run.json").read_text())["night"]
+            from astropy.time import Time
+            return {1: (f"# version=2017\n|obsTime|\n|{night}|\n", False, [Time(night + "T15:00:00").mjd])}
+        return fn
+
+    def run_measured(self, a, change):
+        with patch.object(cli, "_ades_decam", side_effect=self.measured(change)), \
+                patch.object(cli, "combine_psv", side_effect=lambda texts: "".join(texts)), \
+                patch("hunt.orbit.available", return_value=False):
+            cli.cmd_ades_link(a)
+
+    def drafts(self):
+        d = self.data / "ades_drafts"
+        return sorted(p.name for p in d.iterdir()) if d.exists() else []
+
+    def test_generation_changes_during_measurement(self):
+        for manual in (False, True):
+            with self.subTest(manual=manual):
+                state = {}
+                self.jobs.clear()
+                a, _ = self.queued_job(state)
+                if manual:
+                    a.expect_generations = None                # by hand (dashboard): start vs. before writing
+                done = []
+
+                def research(run):
+                    if run == RUN2 and not done:
+                        done.append(1)
+                        self.refit(RUN1, ra_mid=10.7)
+                with self.assertRaises(SystemExit) as exc:
+                    self.run_measured(a, research)
+                self.assertEqual(exc.exception.code, cli.STALE_NOW)
+                self.assertEqual(self.drafts(), [])
+                self.make_run(RUN1, "2000-01-02")              # back to the linked track for the next round
+                self.write_links()
+
+    def test_identity_changes_during_measurement(self):
+        state = {}
+        a, _ = self.queued_job(state)
+        with self.assertRaises(SystemExit) as exc:
+            self.run_measured(a, lambda run: run == RUN2 and self.write_cands(RUN1, "KNOWN", known="2000 AA1"))
+        self.assertEqual(exc.exception.code, cli.IDENTIFIED_NOW)
+        self.assertEqual(self.drafts(), [])
+
+    def test_annotation_only_update_still_drafts(self):
+        state = {}
+        a, _ = self.queued_job(state)
+        self.write_cands(RUN2, "PASS", mpc_dup=0, jpl_match="")   # mpc-check ran: nothing found, track unchanged
+        self.run_measured(a, lambda run: run == RUN2 and self.write_cands(RUN1, "PASS", mpc_dup=0))
+        got = self.drafts()
+        self.assertEqual(len([n for n in got if n.endswith(".psv")]), 1)
+        self.assertEqual(len([n for n in got if n.endswith(".members.json")]), 1)
+
+    def test_manual_draft_without_expectations_still_works(self):
+        a = self.args()                                        # no --expect-generations: as typed by hand
+        self.run_measured(a, lambda run: None)
+        self.assertEqual(len([n for n in self.drafts() if n.endswith(".psv")]), 1)
 
     # ---------------------------------------------------------------- dashboard + site
     def test_needs_you_shows_current_identity(self):

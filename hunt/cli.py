@@ -66,6 +66,8 @@ def _open_run(name, opts):
 
 NOT_MEASURABLE = 4   # ades-link: an object's positions are too faint on one of its nights (autopilot: no alarm)
 IDENTIFIED_NOW = 5   # ades-link: a member was identified (mpc-check) after linking: no draft (autopilot: no alarm)
+STALE_NOW = 6        # ades-link: a member's run was searched again (new candidate list) since linking, or it changed
+                     # while measuring: no draft; the link is redone and judged again (autopilot: no alarm)
 
 
 def _jd(s):
@@ -606,18 +608,42 @@ def _observing_nights(epochs, survey):
     return {Time(mjd - .5, format="mjd").iso[:10] for mjd in epochs}
 
 
-def cmd_ades_link(a):
-    """ADES draft (measured astrometry, all nights, one trkSub) + Find_Orb orbit for one linked object.
-    members: run#id ... Writes $DATA/ades_drafts/<trksub>_<nights>.psv and .orbit.txt. Never submits."""
-    from . import ades as AD
-    from . import orbit
-    from .names import member, parse_member
-    members = [parse_member(m) for m in a.members]
-    # The job may wait in the queue for hours after the link was made: read the members' CURRENT identity.
-    # Our own MPC reports coming back (REPORTED / mpc_dup) don't block a redraft of our own objects.
-    from .provenance import link_identity, IDENTIFIED, UNKNOWN
+def _member_generations(members):
+    """Current candidate-list fingerprint of each member's run (None if it can't be read)."""
+    from .provenance import generation
+    out = []
+    for run, _cid in members:
+        try:
+            out.append(generation(RUNS / run))
+        except Exception:
+            out.append(None)
+    return out
+
+
+def _check_link_inputs(a, members, now, expect, since):
+    """Exit (no draft) when a linked lead is not the one that was linked, or not unidentified any more.
+    Order matters: a changed candidate list (generation) comes first and nothing overrides it; then the current
+    identity (our own reports coming back don't count; --even-if-identified overrides by hand); then, for automatic
+    jobs (expect given), another observer's report at the other-night position. Member names go on their own line
+    in the private job log, never on a '!!' line (that one can reach a notification)."""
+    from astropy.table import Table
+    from .names import member
+    from .provenance import link_conflict, link_identity, IDENTIFIED, UNKNOWN
     from .submissions import own_members
-    ident, why = link_identity(RUNS, [member(r, i) for r, i in members], own=own_members())
+    keys = [member(r, i) for r, i in members]
+    if expect is not None:
+        if any(g is None for g in now):
+            stale = [k for k, g in zip(keys, now) if g is None]
+            print(f"members whose current candidate can't be read: {stale}", flush=True)
+            print("!! can't read the current candidate of a linked lead: no draft", flush=True)
+            sys.exit(1)
+        stale = [k for k, g, e in zip(keys, now, expect) if g != e]
+        if stale:
+            print(f"members whose run has a new candidate list since {since}: {stale}", flush=True)
+            print(f"a run was searched again since {since}, so a number may now mean a different track: no draft. "
+                  "Nothing is wrong; the link is made again and judged afresh", flush=True)
+            sys.exit(STALE_NOW)
+    ident, why = link_identity(RUNS, keys, own=own_members())
     if ident == UNKNOWN:      # details (member names) on their own line in the private job log, never on the '!!' line
         print(f"members whose current candidate can't be read: {why}", flush=True)
         print("!! can't read the current candidate of a linked lead: no draft", flush=True)
@@ -627,7 +653,34 @@ def cmd_ades_link(a):
             print(f"a member is identified now ({why}): no draft. Nothing is wrong; to draft it anyway, run "
                   "ades-link again with --even-if-identified", flush=True)
             sys.exit(IDENTIFIED_NOW)
-        print(f"note: drafting although a member is identified now ({why}), as asked", flush=True)
+        if since == "linking":
+            print(f"note: drafting although a member is identified now ({why}), as asked", flush=True)
+    if expect is not None and not getattr(a, "even_if_identified", False):
+        rows = Table(dict(run=[r for r, _ in members], id=[int(i) for _, i in members], generation=list(expect)))
+        if link_conflict(RUNS, rows):
+            print(f"another observer's report matches a member's other-night sighting, or a member changed "
+                  f"({keys}): no draft. Nothing is wrong", flush=True)
+            sys.exit(IDENTIFIED_NOW)
+
+
+def cmd_ades_link(a):
+    """ADES draft (measured astrometry, all nights, one trkSub) + Find_Orb orbit for one linked object.
+    members: run#id ... Writes $DATA/ades_drafts/<trksub>_<nights>.psv and .orbit.txt. Never submits."""
+    from . import ades as AD
+    from . import orbit
+    from .names import member, parse_member
+    members = [parse_member(m) for m in a.members]
+    # The job may wait in the queue for hours after the link was made: read the members' CURRENT identity.
+    # Our own MPC reports coming back (REPORTED / mpc_dup) don't block a redraft of our own objects.
+    # Automatic jobs (autopilot) carry the candidate-list fingerprint each member had when it was linked
+    # (--expect-generations, one per member): a run searched again meanwhile may give the same number to a different
+    # track. That is checked FIRST and nothing (not --even-if-identified, not our own report) overrides it.
+    expect = getattr(a, "expect_generations", None)
+    if expect is not None and len(expect) != len(members):
+        print("!! --expect-generations needs one value per member: no draft", flush=True)
+        sys.exit(2)
+    start = _member_generations(members)
+    _check_link_inputs(a, members, start, expect, "linking")
     tsub = a.trksub or AD.trksub(*members[0])
     texts, nights, draft, successful = [], set(), False, []
     for run, cid in members:
@@ -656,6 +709,9 @@ def cmd_ades_link(a):
         print("fewer than two nights with measurable positions: no combined draft "
               "(a link that one night cannot confirm is probably not a real object)", flush=True)
         sys.exit(NOT_MEASURABLE)
+    # measuring takes minutes: a re-search or an mpc-check may have finished meanwhile. Same checks again, against
+    # the candidate lists the measurement started from; nothing is written if any input changed.
+    _check_link_inputs(a, members, _member_generations(members), start, "the measurement started")
     dest = RUNS.parent / "ades_drafts"
     dest.mkdir(parents=True, exist_ok=True)
     stem = f"{tsub}_{'+'.join(sorted(nights))}" + ("_DRAFT_NOT_FOR_SUBMISSION" if draft else "")
@@ -1495,6 +1551,9 @@ def main(argv=None):
     al.add_argument("--rms-floor", type=float, default=0.15)
     al.add_argument("--even-if-identified", action="store_true",
                     help="draft even if a member was identified (KNOWN/REPORTED) after linking")
+    al.add_argument("--expect-generations", nargs="+", metavar="GEN",
+                    help="(autopilot) each member's candidate-list fingerprint when it was linked: no draft if a "
+                         "run was searched again since")
     al.set_defaults(func=cmd_ades_link)
 
     ob = sub.add_parser("orbit", help="orbit fit with Find_Orb for one object's ADES PSV file(s) (nights of one link)")

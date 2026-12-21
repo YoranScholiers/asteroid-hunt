@@ -111,3 +111,18 @@ tests/test_fuqueue_rounds.py and fail on the code before the fix.
   unavailable, out of memory, files not on disk, a linked candidate could not be read, timed out or
   interrupted, stopped with an error) and the job id. Nothing else reads digest.jsonl, and the status page
   and the site don't use notification text.
+- Automatic ADES drafts and renumbered tracks (2026-12-22 review). A re-search can give an old candidate number
+  to a different track while an `ades-link` job waits. The autopilot reads links.ecsv again just before it
+  queues a job and passes each member's candidate-list fingerprint as `--expect-generations`. When the job
+  starts, it checks those fingerprints first. Neither our own MPC report nor `--even-if-identified` overrides
+  that check. Then it checks current identity and other observers' other-night reports. After measuring, it
+  checks again and writes nothing if any input changed. Exit 6 (`STALE_NOW`) is an expected outcome. It drops
+  the link's claim, so a fresh `link` run judges the link again. A job started by hand, without
+  `--expect-generations`, still drafts as before, but it also refuses if a candidate list changed while it was
+  measuring. On 2026-12-22 all 230 live links matched their stored fingerprints.
+- Follow-up wrap-up and newer tables (2026-12-22 review). The MPC check of recovery_followup.ecsv runs with no
+  lock held. Before the result is saved, the round, the run's fingerprint and the table's content are checked
+  under the table lock (`followup.table_lock`, which pieces also take when they merge rows) and the queue
+  lock, and the save happens in that same step. If there is a new round or a new candidate list, the wrap-up
+  ends and writes nothing. If only the table changed, it is checked again, up to 3 times. history/ copies are
+  kept as before.
