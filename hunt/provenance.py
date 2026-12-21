@@ -6,13 +6,47 @@ import math
 import numpy as np
 
 
+# The columns that say WHICH candidates a run has. Annotation columns (status, known, jpl_*, mpc_dup, ...) are
+# rewritten by mpc-check and later checks and must not change the fingerprint (2026-12-21: hashing the file bytes
+# made every follow-up whose run was identity-checked again fail for good).
+IDENTITY = ("id", "mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate")
+_CACHE = {}         # path -> ((inode, mtime_ns, size), digest): generation() runs every 5-min tick, in link and the site
+
+
+def _cached(path, make):
+    st = path.stat()
+    stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+    hit = _CACHE.get(str(path))
+    if hit and hit[0] == stamp:
+        return hit[1]
+    value = make(path)
+    _CACHE[str(path)] = (stamp, value)
+    return value
+
+
+def _candidates_digest(path):
+    from astropy.table import Table
+    t = Table.read(path)
+    cols = [c for c in IDENTITY if c in t.colnames]
+
+    def value(r, c):
+        v = r[c]
+        if np.ma.is_masked(v):
+            return None
+        return int(v) if c == "id" else repr(float(v))
+    rows = sorted(([value(r, c) for c in cols] for r in t), key=lambda row: json.dumps(row))
+    return hashlib.sha256(json.dumps([cols, rows]).encode()).hexdigest()
+
+
 def generation(directory):
-    """Invalidate queued numeric ids if the candidate list or exposure manifest changes."""
+    """Fingerprint of a run's candidate list (ids and fitted tracks) and exposure manifest. It changes when a
+    search or revet renumbers or refits candidates, not when checks annotate them."""
     h = hashlib.sha256()
-    for name in ("exposures.json", "candidates.ecsv"):
-        path = directory / name
-        if path.exists():
-            h.update(path.read_bytes())
+    ex, cf = directory / "exposures.json", directory / "candidates.ecsv"
+    if ex.exists():
+        h.update(b"exposures:" + _cached(ex, lambda p: hashlib.sha256(p.read_bytes()).hexdigest()).encode())
+    if cf.exists():
+        h.update(b"candidates:" + _cached(cf, _candidates_digest).encode())
     return h.hexdigest()
 
 

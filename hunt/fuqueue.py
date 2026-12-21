@@ -70,13 +70,41 @@ def _mark_run(run, **fields):
     p.write_text(json.dumps(info, indent=1, default=str))
 
 
+STALE_WHY = "the run's candidate list changed after this follow-up was planned (new search or revet)"
+
+
+def _stale(q, run, why=STALE_WHY):
+    """Stop a run's follow-up whose candidates changed: its unfinished pieces become 'stale' (kept, never deleted)
+    and the run waits for a new round (enqueue_run; the autopilot does that by itself after a revet)."""
+    for i in q["items"]:
+        if i["run"] == run and i["status"] in ("queued", "running"):
+            i.update(status="stale", ended=_now(), note=f"stopped: {why}")
+    q["runs"][run].update(state="stale", stale=dict(time=_now(), why=why))
+
+
+def _stale_digest(run, log):
+    from . import autopilot as A
+    A.digest(f"follow-up of {run} stopped: {STALE_WHY}. Nothing was deleted; it starts again by itself after a "
+             "revet, or press 'Add to follow-up' on the run page.", "followup", log)
+
+
 def enqueue_run(run, log=print):
-    """Put a run's follow-up at the end of the list (cheap, no network). Marks run.json so it is not added twice."""
+    """Put a run's follow-up at the end of the list (cheap, no network). Marks run.json so it is not added twice.
+    A run already in the list is added again only when its follow-up is done or stale, or its candidates changed
+    since it was planned (then the old pieces are marked stale first)."""
+    gen = generation(F.RUNS / run)
+    went_stale = False
     with _locked() as q:
-        if run in q["runs"] and q["runs"][run].get("state") != "done":
-            return False
-        q["runs"][run] = dict(state="A", added=_now(), generation=generation(F.RUNS / run))
+        r = q["runs"].get(run)
+        if r and r.get("state") not in ("done", "stale"):
+            if not r.get("generation") or r["generation"] == gen:
+                return False
+            _stale(q, run)
+            went_stale = True
+        q["runs"][run] = dict(state="A", added=_now(), generation=gen)
         _add(q, type="plan", run=run, stage="A")
+    if went_stale:
+        _stale_digest(run, log)
     _mark_run(run, mode="fifo", queued=_now())
     log(f"follow-up queue: added {run}")
     return True
@@ -126,7 +154,13 @@ def _execute(item, log):
         with _locked() as q:
             run = q["runs"].get(item["run"], {})
         if run.get("generation") and run["generation"] != generation(F.RUNS / item["run"]):
-            raise ValueError("candidate generation changed; review and replan follow-up")
+            # not a failure (no FAILED push, nothing retried in a loop): stop this run's follow-up, keep the pieces
+            with _locked() as q:
+                _stale(q, item["run"])
+            _stale_digest(item["run"], log)
+            log(f"   {STALE_WHY}: follow-up of {item['run']} stopped (pieces kept as 'stale')")
+            item.update(status="stale")
+            return item
         if finishing:
             # A crash after the transition must not enqueue stage B a second time.
             if run.get("state") == item["stage"]:
@@ -328,8 +362,11 @@ def retry(key, log=print):
             raise KeyError(f"no follow-up item {key}")
         if item["status"] != "failed":
             raise ValueError(f"item {key} is {item['status']}, not failed")
-        item.update(status="queued", attempts=0, last_error=item.pop("error", None), retried=_now())
         r = q["runs"].get(item["run"], {})
+        if r.get("state") == "stale" or (r.get("generation") and r["generation"] != generation(F.RUNS / item["run"])):
+            raise ValueError(f"item {key} can't be retried: {STALE_WHY}. Add the run to the follow-up again "
+                             "(run page) to start a new round.")
+        item.update(status="queued", attempts=0, last_error=item.pop("error", None), retried=_now())
         if r.get("state") == "done":     # its run was wrapped up without it: finish that stage again afterwards
             had_b = any(i["run"] == item["run"] and i.get("stage") == "B" for i in q["items"])
             r["state"] = "B" if had_b else item.get("stage", "A")      # never plan stage B twice

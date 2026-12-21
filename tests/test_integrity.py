@@ -119,11 +119,12 @@ class Integrity(unittest.TestCase):
             do.assert_called_once()
             self.assertEqual(Q.pending(), [])
 
-    def test_changed_generation_blocks_queue(self):
+    def test_changed_generation_stops_queue(self):
         Q.enqueue_run("sample")
         (self.d / "exposures.json").write_text("[]")
-        with self.assertRaisesRegex(ValueError, "generation"):
-            Q.run_next()
+        with patch.object(A, "digest"), patch.object(Q, "_do") as do:
+            self.assertEqual(Q.run_next()["status"], "stale")
+        do.assert_not_called()
 
     def test_hourly_does_not_consume_links(self):
         with patch.object(A, "config", return_value={}), patch.object(A, "_load", return_value={}), \
