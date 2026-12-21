@@ -52,6 +52,21 @@ class TestLedger(unittest.TestCase):
         self.assertTrue(L.retry("a"))
         self.assertEqual(L.claim("pc1")["key"], "a")
 
+    def test_heartbeat_tells_what_is_still_held(self):
+        from hunt.ledger import CLAIM_S
+        L = self.L
+        L.add("a", "decam-run", [])
+        L.claim("laptop")
+        p, _ = L.permit("laptop", "noirlab")
+        self.assertEqual(L.heartbeat("laptop", renew=["a"], permits=[p]), dict(units=["a"], permits=[p]))
+        self.clock.t += CLAIM_S + 1                                           # the laptop sleeps
+        L.claim("pc")
+        for _ in range(3):
+            self.assertEqual(L.heartbeat("laptop", renew=["a", "never"], permits=[p]), dict(units=[], permits=[]))
+        self.assertEqual([(h["worker"], h["event"]) for h in L.history("a")],
+                         [("laptop", "claimed"), ("laptop", "expired"), ("pc", "claimed"), ("laptop", "lost")])
+        self.assertEqual(L.history("never"), [])
+
     def test_failure_requeues_once(self):
         L = self.L
         L.add("a", "revet", [])

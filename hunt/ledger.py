@@ -10,6 +10,8 @@ server over HTTP, outward connections only. Pure standard library, so the server
   permits    the download budget, shared by ALL workers: per archive at most `max_active` downloads at a time
              and at least `gap_s` between the start of two. A worker asks before downloading and returns the permit
              when done (or it expires). So adding PCs never adds load on an archive.
+             A worker that slept past its hold learns from its next heartbeat that the unit or permit is gone.
+  history    one line per thing that happened to a unit (claimed, resumed, expired, lost, done, ...): who and when.
   workers    last heartbeat + a small status dict per worker (shown on the status page).
 """
 import json
@@ -40,6 +42,9 @@ create table if not exists permits (
 create table if not exists workers (name text primary key, seen real, status text);
 create table if not exists results (
   id text primary key, key text not null, worker text not null, run text not null, size integer, added real);
+create table if not exists history (
+  n integer primary key, key text not null, worker text, event text not null, at real not null);
+create index if not exists history_key on history(key, n);
 create index if not exists units_status on units(status, priority, added);
 """
 
@@ -83,12 +88,22 @@ class Ledger:
                              (key, kind, json.dumps(args), label[:200], int(priority), self.now()))
             return cur.rowcount == 1
 
+    def _note(self, db, key, worker, event):
+        db.execute("insert into history(key, worker, event, at) values (?,?,?,?)", (key, worker, event, self.now()))
+
+    def history(self, key):
+        """What happened to a unit, oldest first: [{worker, event, at}]."""
+        with self._db() as db:
+            return [dict(r) for r in db.execute("select worker, event, at from history where key=? order by n", (key,))]
+
     def _expire(self, db):
         now = self.now()
-        for r in db.execute("select key, attempts from units where status='claimed' and claim_expires < ?", (now,)):
+        for r in db.execute("select key, worker, attempts from units where status='claimed' and claim_expires < ?",
+                            (now,)).fetchall():
             st = "queued" if r["attempts"] < MAX_ATTEMPTS else "failed"
             db.execute("update units set status=?, worker=null, error=coalesce(error, 'claim expired') where key=?",
                        (st, r["key"]))
+            self._note(db, r["key"], r["worker"], "expired")
         db.execute("update permits set returned=? where returned is null and expires < ?", (now, now))
 
     def claim(self, worker, kinds=None):
@@ -101,6 +116,7 @@ class Ledger:
                              (worker,)).fetchone()
             if own is not None and (not kinds or own["kind"] in kinds):
                 db.execute("update units set claim_expires=? where key=?", (self.now() + CLAIM_S, own["key"]))
+                self._note(db, own["key"], worker, "resumed")
                 return dict(key=own["key"], kind=own["kind"], args=json.loads(own["args"]), label=own["label"])
             q = "select * from units where status='queued' and not (failed_by is not null and failed_by=? and ended>?)"
             p = [worker, self.now() - OTHER_WORKER_S]
@@ -113,6 +129,7 @@ class Ledger:
             now = self.now()
             db.execute("update units set status='claimed', worker=?, claimed_at=?, claim_expires=?, "
                        "attempts=attempts+1 where key=?", (worker, now, now + CLAIM_S, r["key"]))
+            self._note(db, r["key"], worker, "claimed")
             return dict(key=r["key"], kind=r["kind"], args=json.loads(r["args"]), label=r["label"])
 
     def finish(self, worker, key, ok, result=None, error=None):
@@ -126,12 +143,15 @@ class Ledger:
                        "then null else worker end, failed_by=case when ? then failed_by else ? end where key=?",
                        (st, self.now(), json.dumps(result) if result is not None else None,
                         (error or "")[:500] or None, st, bool(ok), worker, key))
+            self._note(db, key, worker, "done" if ok else "failed")
             return st
 
     def retry(self, key):
         with self._db() as db:
             cur = db.execute("update units set status='queued', attempts=0, worker=null where key=? and status='failed'",
                              (key,))
+            if cur.rowcount == 1:
+                self._note(db, key, None, "retry")
             return cur.rowcount == 1
 
     # ---------------------------------------------------------------- download budget
@@ -162,17 +182,30 @@ class Ledger:
 
     # ---------------------------------------------------------------- workers
     def heartbeat(self, worker, status=None, renew=(), permits=()):
-        """A worker is alive; renews the claims and download permits it still holds."""
+        """A worker is alive; renews the claims and download permits it still holds, and returns those as
+        {units, permits}. What it listed but is not in the answer it has lost (the hold ran out while it slept, and
+        the work or the download slot may be another worker's now): it must stop that work."""
+        held = dict(units=[], permits=[])
         with self._db() as db:
             now = self.now()
             db.execute("insert into workers(name, seen, status) values (?,?,?) on conflict(name) do update set "
                        "seen=excluded.seen, status=excluded.status", (worker, now, json.dumps(status or {})))
             for k in renew:
-                db.execute("update units set claim_expires=? where key=? and worker=? and status='claimed'",
-                           (now + CLAIM_S, k, worker))
+                cur = db.execute("update units set claim_expires=? where key=? and worker=? and status='claimed'",
+                                 (now + CLAIM_S, k, worker))
+                if cur.rowcount == 1:
+                    held["units"].append(k)
+                    continue
+                last = db.execute("select event from history where key=? and worker=? order by n desc limit 1",
+                                  (k, worker)).fetchone()
+                if last is not None and last["event"] != "lost":       # once, however often it asks
+                    self._note(db, k, worker, "lost")
             for pid in permits:
-                db.execute("update permits set expires=? where id=? and worker=? and returned is null",
-                           (now + PERMIT_S, pid, worker))
+                cur = db.execute("update permits set expires=? where id=? and worker=? and returned is null",
+                                 (now + PERMIT_S, pid, worker))
+                if cur.rowcount == 1:
+                    held["permits"].append(pid)
+        return held
 
     # ---------------------------------------------------------------- results (bundles; files live beside the db)
     def may_upload(self, worker, key):

@@ -11,7 +11,8 @@ Endpoints (POST, JSON body <= 64 KB, header `X-Token`):
   /api/finish    {key, ok, result?, error?}   -> {status}
   /api/permit    {archive}                    -> {permit} or {wait: seconds}
   /api/release   {permit}                     -> {}
-  /api/heartbeat {status?, renew?, permits?}  -> {}   (renews the claims / permits listed)
+  /api/heartbeat {status?, renew?, permits?}  -> {units, permits}: renews the claims / permits listed and answers which of
+                 them the worker still holds; it must stop work on any that are missing
   /api/summary   {}                           -> counts (units by status, workers seen, active downloads)
   /api/upload?key=<unit key>   body: a result bundle (hunt/bundle.py zip, <= 100 MB), only from the worker of
                  that unit; checked (plain names, fixed file types) and kept in <db folder>/results/
@@ -20,6 +21,7 @@ Admin tokens only (the home PC that plans the work and collects the results):
   /api/results   {since}                      -> {results: [{id, key, worker, run, size, added}], failed: [...]}
   /api/result    {id}                         -> the bundle (application/zip)
 
+  /api/history   {key}                        -> {history: [{worker, event, at}]}: who had a unit, and when
   /api/enroll-code {name}                     -> {code, expires_s}: a one-time code for a new worker
 Without a token:
   /api/enroll    {code}                       -> {name, token}: a new worker signs itself up with the code (valid
@@ -195,11 +197,11 @@ def make_handler(ledger, tokens, results_dir=None, tokens_path=None):
                     st = body.get("status") if isinstance(body.get("status"), dict) else {}
                     renew = [str(k) for k in body.get("renew") or []][:50]
                     permits = [str(k) for k in body.get("permits") or []][:10]
-                    ledger.heartbeat(w, st, renew, permits)
-                    out = {}
+                    out = ledger.heartbeat(w, st, renew, permits)
                 elif path == "/api/summary":
                     out = ledger.summary()
-                elif path in ("/api/add", "/api/results", "/api/result", "/api/enroll-code") and not admin:
+                elif path in ("/api/add", "/api/results", "/api/result", "/api/history",
+                              "/api/enroll-code") and not admin:
                     return self._send(403, {"error": "admin token needed"})
                 elif path == "/api/enroll-code":
                     out = {"code": new_code(str(body.get("name", ""))), "expires_s": CODE_S}
@@ -210,6 +212,8 @@ def make_handler(ledger, tokens, results_dir=None, tokens_path=None):
                 elif path == "/api/results":
                     res, failed = ledger.results(float(body.get("since") or 0))
                     out = {"results": res, "failed": failed}
+                elif path == "/api/history":
+                    out = {"history": ledger.history(str(body["key"]))}
                 elif path == "/api/result":
                     return self._send_file(str(body.get("id", "")))
                 else:

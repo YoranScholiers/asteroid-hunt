@@ -45,7 +45,9 @@ class TestServer(unittest.TestCase):
         self.assertIn("permit", out)
         self.assertIn("wait", self.call("/api/permit", {"archive": "cadc"}, token=TOK2)[1])
         self.assertEqual(self.call("/api/release", {"permit": out["permit"]})[0], 200)
-        self.assertEqual(self.call("/api/heartbeat", {"status": {"gpu": "idle"}})[0], 200)
+        self.assertEqual(self.call("/api/heartbeat", {"status": {"gpu": "idle"}, "renew": ["u1"]}),
+                         (200, {"units": [], "permits": []}))                 # u1 is finished: not held any more
+        self.assertEqual(self.call("/api/history", {"key": "u1"})[0], 403)      # admins only
         self.assertEqual(self.call("/api/nothing")[0], 404)
         s = self.call("/api/summary")[1]
         self.assertEqual(s["units"].get("done"), 1)

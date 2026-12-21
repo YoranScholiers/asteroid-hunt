@@ -30,6 +30,9 @@ capped at 128 MB) for a home server. `workserver/worker.service`: the PC side (`
 outward. The server hands out work descriptions and download permits (one download per archive over all PCs); the
 worker checks every unit against its own rules (fixed list of kinds, plain-word arguments, no output-file flags),
 queues it in the local dashboard and reports fixed fields back (status, exit code, duration), never log text.
+A PC that sleeps past its hold (work 3 h, download permit 30 min) learns this from its first heartbeat after waking and
+stops the job; admins can look up who had a unit and when with `/api/history`. The server and the workers can be
+updated in any order, but the fix only works when both are new.
 
 Two images from one Dockerfile, built and tagged together by `scripts/build_images.sh` (tag = git version):
 - `asteroid-hunt/server` (target `server`, ~17 MB compressed, Python standard library only): the work server and
