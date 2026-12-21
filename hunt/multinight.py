@@ -22,8 +22,11 @@ import numpy as np
 RUNS = Path("/data/runs")
 
 
-def load(runs, epochs_per_night=20, log=print):
-    """One Stack from the cached images of several single-night DECam runs of the same CCD."""
+def load(runs, epochs_per_night=20, log=print, **loader):
+    """One Stack from the cached images of several single-night DECam runs of the same CCD.
+    loader: image-cleaning options as in decam-run (cli._loader_opts: drop_noisy, mask_grow, bkg_mesh), applied to
+    each night on its own, so a multi-night run is cleaned like the single-night runs it is compared with. Before
+    2026-12-21 they were not passed on: multi-night runs used the old 'standard' cleaning (no run.json `cleaning`)."""
     from . import decam as D
     from .stack import Stack
     infos = [json.loads((RUNS / r / "run.json").read_text()) for r in runs]
@@ -41,7 +44,7 @@ def load(runs, epochs_per_night=20, log=print):
             ok = [p for p in paths if p is not None]
             ref = D.reference_grid(ok[len(ok) // 2][0])
         log(f"-- night {info['night']}: {len(ex)} exposures ({info.get('filter')}) -> {epochs_per_night} epochs")
-        parts.append(D.load_sequence(ex, paths, ccd, log=log, max_epochs=epochs_per_night, ref=ref))
+        parts.append(D.load_sequence(ex, paths, ccd, log=log, max_epochs=epochs_per_night, ref=ref, **loader))
     cover = [float(np.isfinite(p.sci[:, ::8, ::8]).mean()) for p in parts]
     st = Stack(np.concatenate([p.sci for p in parts]), np.concatenate([p.var for p in parts]),
                sum((list(p.psf) for p in parts), []), np.concatenate([p.sigma_psf for p in parts]),
@@ -54,11 +57,26 @@ def load(runs, epochs_per_night=20, log=print):
                    epochs_per_night=[len(p.times) for p in parts],
                    maglim_per_night=[round(float(np.nanmedian(p.maglim)), 2) for p in parts],
                    coverage_per_night=[round(c, 3) for c in cover],
-                   noise_renorm_native=sum((p.info.get("noise_renorm_native", []) for p in parts), []))
+                   noise_renorm_native=sum((p.info.get("noise_renorm_native", []) for p in parts), []),
+                   cleaning=combined_cleaning([p.info.get("cleaning") for p in parts]))
     del parts
     log(f"multi-night stack: {len(st.times)} epochs over {st.zt[-1]:.2f} d; data on the common grid: "
         + ", ".join(f"{i['night']} {c:.0%}" for i, c in zip(infos, cover)))
     return st, infos, ccd
+
+
+def combined_cleaning(records):
+    """One run.json `cleaning` record for the nights of a multi-night stack (same options on every night; the
+    exposures left out are added up, per night in `dropped_per_night`)."""
+    recs = [r for r in records if r]
+    if not recs:
+        return None
+    out = dict(recs[0])
+    if len({r.get("method") for r in recs}) > 1:
+        out["method"] = " | ".join(str(r.get("method")) for r in recs)
+    out["dropped"] = sum(int(r.get("dropped") or 0) for r in recs)
+    out["dropped_per_night"] = [int(r.get("dropped") or 0) for r in recs]
+    return out
 
 
 def run(a):
@@ -77,7 +95,7 @@ def run(a):
     a.vmin_mba = a.vmax_mba = 0.0
     with gpu_lock(name, log=log):          # one stack in memory: load and search inside the lock
         t = time.time()
-        st, infos, ccd = load(runs, a.epochs_per_night, log)
+        st, infos, ccd = load(runs, a.epochs_per_night, log, **cli._loader_opts(a))
         timing["stack"] = time.time() - t
         ident = dict(survey="decam", night=first["night"], ra=first["ra"], dec=first["dec"], ccdnum=ccd,
                      proposal=first.get("proposal"), filter="+".join(sorted({str(i.get("filter")) for i in infos})),
