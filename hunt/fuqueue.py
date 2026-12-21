@@ -219,7 +219,7 @@ def _execute(item, log):
     except F.D.ArchiveDown:
         with _locked() as q:
             for i in q["items"]:
-                if i["key"] == item["key"]:
+                if i["key"] == item["key"] and i["status"] == "running":     # not if made stale meanwhile
                     i.update(status="queued", attempts=i["attempts"] - 1)
         raise
     except Exception as e:
