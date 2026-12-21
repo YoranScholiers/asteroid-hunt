@@ -23,6 +23,11 @@ Everything is one CCD of one night (one *unit*):
      Dropped only if the fit is worse than 0.3 px or the zero point is > 1.5 mag below the median.
      Tested by distorting calibrated DEEP frames: 14.6 px shift + rotation corrected to < 0.07 px, zero points
      to 0.04 mag rms.
+   - **Cloud check** (`--cloud-check`, 2026-12-21, being A/B tested, off by default; `hunt/clouds.py`): besides the
+     noisiest 20%, exposures that look cloudy compared with the rest of the night are left out: starlight lost
+     (> 0.3 mag) or most stars missing, or two of: stars missing, bright sky, patchy sky. A clear night loses none; at most
+     40% of a night is left out in total. `run.json` `cleaning` records it with the version of the rules.
+     `scripts/cloud_ab.py` shows which cached exposures look cloudy and compares searches with and without it.
 4. Search in single-night mode (velocity annulus in ″/h), vetting as for ZTF plus two DECam-specific rules:
    - **mask rule**: tracks that pass near masks in > 25% of epochs must also show the source at S/N ≥ 5 in ≥ 5
      epochs away from masks (DECam masks so much that a fixed limit rejected real objects);

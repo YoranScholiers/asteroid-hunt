@@ -19,6 +19,7 @@ OPTION_WORDS = {
     "--views": "also makes pictures of what the search saw",
     "--redo": "searches again even if this was done before",
     "--drop-noisy": "leaves out the noisiest exposures of the night ({} of them)",
+    "--cloud-check": "leaves out exposures taken through cloud (light or stars lost, bright or patchy sky)",
     "--mask-grow": "hides a wider ring around bright stars ({} pixels)",
     "--bkg-mesh": "fits the sky background in smaller patches ({} pixels)",
     "--n-refine": "lets the search keep more possible tracks ({})",

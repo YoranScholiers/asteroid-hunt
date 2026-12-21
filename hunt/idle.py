@@ -238,30 +238,35 @@ def ab_tasks(runs_dir=RUNS):
             pick.append(i)
             speeds.add(sp)
     pick += [i for i in cands if i not in pick]
+    return [t for i in pick[:AB_MAX_RUNS] for t in ab_variants(i, AB_VARIANTS, runs_dir)]
+
+
+def ab_variants(i, variants, runs_dir=RUNS):
+    """The A/B tasks still to do for one real search (run info from _runs): search + false-alarm test + depth test
+    for each {name: extra decam-run options}, all on the same images and the same fakes."""
     out = []
-    for i in pick[:AB_MAX_RUNS]:
-        s = i["settings"]
-        base = i["_dir"].name
-        args = ["--night", str(i["night"]), "--ra", str(i["ra"]), "--dec", str(i["dec"]), "--ccd", str(i["ccdnum"])]
-        if _proposal(i):
-            args += ["--proposal", str(_proposal(i))]
-        for c in COPIED:
-            if s.get(c) is not None:
-                args += ["--" + c.replace("_", "-"), str(s[c])]
-        args += ["--offline", "--no-mpc-check", "--prototype", "--seed", "1"]
-        lo = round(float(i["maglim_median"]) - 0.5, 1)
-        kinds = (("ab", [], "", ""), ("ab-scramble", ["--scramble"], "_scramble", "_scramble_scrambled"),
-                 ("ab-inject", ["--inject", str(INJECT_N), "--inject-mag", f"{lo:.1f}", f"{lo + 3.0:.1f}"],
-                  "_inj", "_inj_inj300"))
-        for kind, extra, suf, fsuf in kinds:          # every variant's search first: early feedback per option
-            for v, vargs in AB_VARIANTS.items():
-                stem = f"{base}_ab-{v}"
-                name, final = stem + suf, stem + fsuf
-                if _done(runs_dir, final):
-                    continue
-                out.append(dict(kind=kind, cmd="decam-run", base=base, bases=[base], name=name, variant=v,
-                                args=args + vargs + ["--name", name] + extra, key=f"{kind}:{v}:{base}",
-                                night=str(i["night"]), ccd=int(i["ccdnum"]), proposal=_proposal(i)))
+    s = i["settings"]
+    base = i["_dir"].name
+    args = ["--night", str(i["night"]), "--ra", str(i["ra"]), "--dec", str(i["dec"]), "--ccd", str(i["ccdnum"])]
+    if _proposal(i):
+        args += ["--proposal", str(_proposal(i))]
+    for c in COPIED:
+        if s.get(c) is not None:
+            args += ["--" + c.replace("_", "-"), str(s[c])]
+    args += ["--offline", "--no-mpc-check", "--prototype", "--seed", "1"]
+    lo = round(float(i["maglim_median"]) - 0.5, 1)
+    kinds = (("ab", [], "", ""), ("ab-scramble", ["--scramble"], "_scramble", "_scramble_scrambled"),
+             ("ab-inject", ["--inject", str(INJECT_N), "--inject-mag", f"{lo:.1f}", f"{lo + 3.0:.1f}"],
+              "_inj", "_inj_inj300"))
+    for kind, extra, suf, fsuf in kinds:          # every variant's search first: early feedback per option
+        for v, vargs in variants.items():
+            stem = f"{base}_ab-{v}"
+            name, final = stem + suf, stem + fsuf
+            if _done(runs_dir, final):
+                continue
+            out.append(dict(kind=kind, cmd="decam-run", base=base, bases=[base], name=name, variant=v,
+                            args=args + vargs + ["--name", name] + extra, key=f"{kind}:{v}:{base}",
+                            night=str(i["night"]), ccd=int(i["ccdnum"]), proposal=_proposal(i)))
     return out
 
 

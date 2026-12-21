@@ -38,6 +38,7 @@ from scipy.spatial import cKDTree
 warnings.filterwarnings("ignore", category=fits.verify.VerifyWarning)
 warnings.filterwarnings("ignore", message="The following header keyword is invalid")   # card.py, AstropyUserWarning
 
+from . import clouds
 from .stack import EDGE_PX, ZP_COMMON, finalize_stack, gaussian_kernel, reproject_bilinear
 
 API = "https://astroarchive.noirlab.edu/api"
@@ -423,14 +424,19 @@ def _read(img_path, msk_path, ccdnum):
     return data, hdr, zp, mjd, fwhm, exptime
 
 
-def _load_one(img_path, msk_path, ccdnum, ref_hdr, shape):
+def _load_one(img_path, msk_path, ccdnum, ref_hdr, shape, quality=False):
+    """(img, mjd, fwhm, exptime, zp); with quality=True also the cloud-check measurements (hunt/clouds.py)."""
     data, hdr, zp, mjd, fwhm, exptime = _read(img_path, msk_path, ccdnum)
-    data -= np.nanmedian(data)
+    sky = np.nanmedian(data)
+    data -= sky
     if np.isfinite(zp):          # without a zero point the image stays in counts; callers must handle zp = NaN
         data *= 10 ** (-0.4 * (zp - ZP_COMMON))
+        sky = sky * 10 ** (-0.4 * (zp - ZP_COMMON))
     img = reproject_bilinear(data, WCS(hdr), WCS(ref_hdr), shape)
     good = binary_erosion(np.isfinite(img), iterations=EDGE_PX, border_value=0)
     img[~good] = np.nan
+    if quality:
+        return (img, mjd, fwhm, exptime, zp), clouds.measure(img, sky, len(_stars(img, 10.0, fwhm)))
     return img, mjd, fwhm, exptime, zp
 
 
@@ -667,27 +673,33 @@ def subtract_background(d, mesh=BKG_MESH):
     d -= sep.Background(a, mask=bad, bw=mesh, bh=mesh, fw=3, fh=3).back()
 
 
-def cleaning_record(drop_noisy=0.0, mask_grow=0, bkg_mesh=BKG_MESH, dropped=0):
+def cleaning_record(drop_noisy=0.0, mask_grow=0, bkg_mesh=BKG_MESH, dropped=0, cloudy=None):
     """run.json `cleaning`: the image-cleaning options that made a run, with a short method name ('standard',
     'drop-noisy 0.2', 'drop-noisy 0.2 + mask-grow 3', ...). Runs without this key were made before 2026-12-16 with
     'standard' (unless their settings say otherwise)."""
     parts = []
     if drop_noisy:
         parts.append(f"drop-noisy {float(drop_noisy):g}")
+    if cloudy is not None:
+        parts.append(f"cloud-check v{clouds.VERSION}")
     if mask_grow:
         parts.append(f"mask-grow {int(mask_grow)}")
     if bkg_mesh != BKG_MESH:
         parts.append(f"bkg-mesh {int(bkg_mesh or 0)}")
-    return dict(method=" + ".join(parts) or "standard", drop_noisy=float(drop_noisy or 0), dropped=int(dropped),
-                mask_grow=int(mask_grow or 0), bkg_mesh=int(bkg_mesh or 0))
+    out = dict(method=" + ".join(parts) or "standard", drop_noisy=float(drop_noisy or 0), dropped=int(dropped),
+               mask_grow=int(mask_grow or 0), bkg_mesh=int(bkg_mesh or 0))
+    if cloudy is not None:            # exposures the cloud check called cloudy (some may be among the noisy ones)
+        out.update(cloud_check=clouds.VERSION, cloudy=int(cloudy))
+    return out
 
 
 def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_frac=0.5, bkg_mesh=BKG_MESH,
                    mask_grow=0, drop_noisy=0.0, label="DECam", unit="", pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam",
-                   t0=None, info=None):
+                   t0=None, info=None, quality=None):
     """Instrument-independent part of a single-night sequence: res = [(img on the reference grid, mjd, fwhm px,
     exptime, zp)], images already scaled to ZP_COMMON. Difference against the night's median, mask static sources,
-    group consecutive exposures into epochs, remove a smooth background -> Stack."""
+    group consecutive exposures into epochs, remove a smooth background -> Stack.
+    quality: the cloud-check measurements of each exposure (hunt/clouds.py) = cloudy exposures are left out too."""
     t0 = t0 or time.time()
     ok_names = list(ok_names)
     mjd = np.sort([float(r[1]) for r in res])
@@ -695,15 +707,26 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
         # the same exposure twice (e.g. two reductions of it, 2026-12-15): noise would count as two sightings
         raise RuntimeError(f"{label}: two images with the same exposure time ({ok_names}); refusing to stack them")
     dropped, applied = 0, bool(drop_noisy) and len(res) >= 10      # too few exposures: nothing is left out
+    keep, cloudy = np.ones(len(res), bool), None
     if applied:       # default since 2026-12-16 (DROP_NOISY): leave out the noisiest exposures
         noise = np.array([1.4826 * np.nanmedian(np.abs(r[0][::8, ::8] - np.nanmedian(r[0][::8, ::8]))) for r in res])
         keep = noise <= np.quantile(noise, 1.0 - float(drop_noisy))
         log(f"{label}: --drop-noisy {drop_noisy}: leaving out {int((~keep).sum())} of {len(res)} exposures "
             f"(noise > {np.quantile(noise, 1.0 - float(drop_noisy)):.3g})")
+    if quality is not None:
+        a = clouds.assess(quality, [r[4] for r in res], [r[3] for r in res])
+        out = clouds.leave_out(a, already=~keep)
+        cloudy, extra = int(a["cloudy"].sum()), out & keep
+        log(f"{label}: --cloud-check: {cloudy} of {len(res)} exposures look cloudy; leaving out {int(extra.sum())} more")
+        for k in np.flatnonzero(a["cloudy"]):
+            log(f"{label}:   {'left out' if out[k] else 'kept (limit)'}: {ok_names[k]}: {a['why'][k]} ({a['dim'][k]:.2f} mag dimmer, "
+                f"stars {a['stars'][k]:.0%}, sky {a['sky'][k]:.1f}x, patchiness {a['patchy'][k]:.1f})")
+        keep &= ~out
+    if not keep.all():
         res = [r for r, k in zip(res, keep) if k]
         ok_names = [n for n, k in zip(ok_names, keep) if k]
         dropped = int((~keep).sum())
-    clean = cleaning_record(drop_noisy if applied else 0.0, mask_grow, bkg_mesh, dropped)
+    clean = cleaning_record(drop_noisy if applied else 0.0, mask_grow, bkg_mesh, dropped, cloudy)
     log(f"{label}: image cleaning: {clean['method']}")
     cube = np.stack([r[0] for r in res])
     mjd = np.array([r[1] for r in res])
@@ -783,7 +806,7 @@ def reference_grid(img_path):
 
 
 def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, static_frac=0.5, bkg_mesh=BKG_MESH,
-                  ref=None, mask_grow=0, drop_noisy=0.0):
+                  ref=None, mask_grow=0, drop_noisy=0.0, cloud_check=False):
     """Align, difference against the night's median, group consecutive exposures, mask -> Stack.
     ref: (wcs header, shape) of the grid to align to (multi-night searches: one grid for every night); default
     the night's middle exposure."""
@@ -796,16 +819,25 @@ def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, 
     if ref is None:
         ref = reference_grid(ok[len(ok) // 2][1][0])
     ref_hdr, shape = ref
-    res = Parallel(n_jobs=n_jobs)(delayed(_load_one)(p[0], p[1], ccdnum, ref_hdr, shape) for _, p in ok)
+    res = Parallel(n_jobs=n_jobs)(delayed(_load_one)(p[0], p[1], ccdnum, ref_hdr, shape, quality=cloud_check)
+                                  for _, p in ok)
+    quality = None
+    if cloud_check:
+        res, quality = [r for r, _ in res], [q for _, q in res]
+    no_zp = [not np.isfinite(r[4]) for r in res]
     # CP photometric calibration failed for some exposures (no MAGZERO): scale them on the stars
     n_listed = len(exposures)
-    n_nozp = sum(1 for r in res if not np.isfinite(r[4]))
+    n_nozp = sum(no_zp)
     res, bad_zp = scale_missing_zp(res, [e["name"] for e, _ in ok], log=log)
+    if quality:       # rescued exposures were measured in counts: same flux scale as the others
+        quality = [clouds.scaled(q, 10 ** (-0.4 * (r[4] - ZP_COMMON))) if m and np.isfinite(r[4]) else q
+                   for q, r, m in zip(quality, res, no_zp)]
+        quality = [q for k, q in enumerate(quality) if k not in set(bad_zp)]
     if bad_zp:
         ok = [x for k, x in enumerate(ok) if k not in set(bad_zp)]
         res = [r for k, r in enumerate(res) if k not in set(bad_zp)]
     return stack_from_res([e["name"] for e, _ in ok], res, ref_hdr, shape, log, max_epochs=max_epochs,
-                          static_frac=static_frac, bkg_mesh=bkg_mesh, mask_grow=mask_grow, drop_noisy=drop_noisy,
+                          static_frac=static_frac, bkg_mesh=bkg_mesh, mask_grow=mask_grow, drop_noisy=drop_noisy, quality=quality,
                           label="DECam", unit=f"CCD {ccdnum}",
                           pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam", t0=t0,
                           info=dict(exposures_listed=n_listed, exposures_rescued=n_nozp - len(bad_zp)))

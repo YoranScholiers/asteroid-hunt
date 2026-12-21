@@ -1174,6 +1174,8 @@ def _loader_opts(o):
         out["mask_grow"] = int(o.mask_grow)
     if getattr(o, "drop_noisy", 0):     # missing in older runs' settings: those were made without it
         out["drop_noisy"] = float(o.drop_noisy)
+    if getattr(o, "cloud_check", False):
+        out["cloud_check"] = True
     return out
 
 
@@ -1206,6 +1208,9 @@ def _search_opts(p):
     g.add_argument("--drop-noisy", type=float, default=DROP_NOISY_DEFAULT,
                    help="DECam: leave out this fraction of the noisiest exposures (default %(default)s since 2026-12-16, "
                         "the A/B winner; 0 = keep all, the 'standard' cleaning of older runs)")
+    g.add_argument("--cloud-check", action="store_true",
+                   help="DECam: also leave out exposures that look cloudy (light or stars lost, bright or patchy sky; "
+                        "being A/B tested, off by default)")
     g.add_argument("--max-epochs", type=int, default=0)
     g.add_argument("--inject", type=int, default=0, help="inject N synthetic objects (recovery test)")
     g.add_argument("--inject-mag", type=float, nargs=2, default=[18.5, 22.5])
