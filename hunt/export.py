@@ -34,6 +34,8 @@ from pathlib import Path
 import numpy as np
 from astropy.table import Table
 
+from .sanity import read_candidates
+
 RUNS = Path("/data/runs")
 LINKS = Path("/data/links/links.ecsv")
 FINDS = Path("/data/finds.json")
@@ -248,7 +250,7 @@ def _load_runs():
         if _is_calib(i):
             calib.append(i)
             continue
-        c = Table.read(d / "candidates.ecsv") if (d / "candidates.ecsv").exists() else None
+        c = read_candidates(d / "candidates.ecsv") if (d / "candidates.ecsv").exists() else None
         i["_cands"] = c
         if c is not None:             # count from the list itself (older run.json could be stale)
             st = np.asarray(c["status"]).astype(str)
@@ -276,7 +278,7 @@ def _shown(run, cid, alias):
         return run, cid
     k = alias[run]
     try:
-        a = Table.read(RUNS / run / "candidates.ecsv")
+        a = read_candidates(RUNS / run / "candidates.ecsv")
         b = k["_cands"]
         r = a[a["id"] == cid][0]
         d = np.hypot(((np.asarray(b["ra_mid"], float) - float(r["ra_mid"]) + 180) % 360 - 180) * np.cos(np.radians(float(r["dec_mid"]))),
@@ -450,7 +452,7 @@ def _trust(calib):
             continue
         f = i["_dir"] / "candidates.ecsv"
         try:
-            n = int(np.isin(np.asarray(Table.read(f)["status"]).astype(str), LEADS).sum()) if f.exists() else 0
+            n = int(np.isin(np.asarray(read_candidates(f)["status"]).astype(str), LEADS).sum()) if f.exists() else 0
         except Exception:
             continue
         k = (_night(i), int(i["ccdnum"]), _kind(i))
@@ -1230,7 +1232,7 @@ def _testing(calib, real):
         rows = []
         for i in sorted(scr, key=_night, reverse=True):
             c = i["_dir"] / "candidates.ecsv"
-            n = int(np.isin(np.asarray(Table.read(c)["status"]).astype(str), LEADS).sum()) if c.exists() else ""
+            n = int(np.isin(np.asarray(read_candidates(c)["status"]).astype(str), LEADS).sum()) if c.exists() else ""
             rows.append([_date(_night(i)), _e(_detector(i)), _e(_kind(i)), n])
         parts.append("<h2>Scrambled time order</h2><p>We shuffle the times of the images, so nothing real can move "
                      "along a straight path any more, and search again. Every lead that still turns up is a false "
