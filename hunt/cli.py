@@ -1221,6 +1221,22 @@ def cmd_followup_queue(a):
     Q.status()
 
 
+def cmd_followup_recheck(a):
+    """MPC duplicate check again (mid-exposure times) for the other-night looks of named leads. Reads only; never
+    submits; no alerts or drafts."""
+    from . import followup as F
+    s = F.recheck_leads(a.members, dry=a.dry_run)
+    print(("dry run, nothing sent: " if a.dry_run else "") +
+          f"{s['leads']} lead(s) in {s['runs']} run(s): {s['looks']} look(s), {s['positions']} position(s), "
+          f"{s['requests']} MPC request(s)" + ("" if a.dry_run else
+          f"; answered {s['answered']}, of which with an earlier report by others {s['reported']}"), flush=True)
+    for x in s["skipped"]:
+        print(f"skipped: {x}", flush=True)
+    if s["failed"]:
+        print(f"!! the MPC did not answer for {len(s['failed'])} run(s); they stay 'not checked'", flush=True)
+        sys.exit(1)
+
+
 def cmd_cfht_index(a):
     from . import cfht as C
     C.fetch_index(years=[int(y) for y in a.years] or None, refresh=a.refresh)
@@ -1366,6 +1382,12 @@ def main(argv=None):
     af.set_defaults(func=cmd_decam_autofollow)
     fn = sub.add_parser("followup-next", help="FIFO follow-up worker: do the oldest item of the follow-up queue")
     fn.set_defaults(func=cmd_followup_next)
+    fr = sub.add_parser("followup-recheck", help="MPC duplicate check again, at mid-exposure times, for the "
+                        "other-night looks of named leads (run#id ...); reads only, never submits")
+    fr.add_argument("members", nargs="+", help="run#id of each lead")
+    fr.add_argument("--dry-run", action="store_true", help="count leads, looks and MPC requests; send nothing")
+    fr.set_defaults(func=cmd_followup_recheck)
+
     fq = sub.add_parser("followup-queue", help="show the follow-up queue; --add RUN puts a run's follow-up at the end")
     fq.add_argument("--add", nargs="*", default=[])
     fq.set_defaults(func=cmd_followup_queue)
