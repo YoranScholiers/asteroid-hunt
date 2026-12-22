@@ -126,3 +126,16 @@ tests/test_fuqueue_rounds.py and fail on the code before the fix.
   lock, and the save happens in that same step. If there is a new round or a new candidate list, the wrap-up
   ends and writes nothing. If only the table changed, it is checked again, up to 3 times. history/ copies are
   kept as before.
+- Re-checking finished follow-ups (2026-12-22). Since Phase 3A, "2 nights · new?" needs the MPC duplicate check at
+  the other-night position, done at mid-exposure times. Follow-ups finished before that rule read "checks
+  incomplete". `followup-recheck run#id ... [--dry-run]` runs the same check (`mpc_other_night`) again, for named
+  leads only. It covers their looks in recovery_followup.ecsv and recovery.ecsv, with one MPC CND call per run,
+  2 s apart, and it stops after 2 failures in a row. Only rows that got an answer change (`mpc_dup_other`,
+  `cnd_midpoint`). The save is under the table lock, only if the table and the candidate list are unchanged, and
+  history/ keeps the old copy. It sends no alerts, makes no drafts or follow-up pieces, and leaves run.json
+  alone. Same-CCD looks of slow leads (recovery.ecsv) are never "too far apart".
+- Identity check of chosen candidates (2026-12-22). By default `mpc-check` checks only the 200 strongest
+  candidates of a run. `mpc-check RUN --ids N ...` checks the named ones as well, even beyond that limit, and
+  changes only their rows in candidates.ecsv and mpc_check.ecsv. The run's own `mpc_check` record stays as it
+  was, and the partial check is added under `mpc_check_partial`. If JPL or the MPC doesn't answer, nothing is
+  written. Unknown ids give an error. The candidate fingerprint stays the same, because only annotations change.

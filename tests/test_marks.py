@@ -104,6 +104,19 @@ class TestReviewPage(unittest.TestCase):
             self.assertEqual((q["total"], [x["id"] for x in q["leads"]]), (1, [1]))   # 2 marked, 3 has no picture
             self.assertFalse({"ra_mid", "dec_mid"} & set(q["leads"][0]))
 
+    def test_eye_review_leaves_out_test_searches(self):
+        from hunt import dashboard as DB
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            for name, settings in (("real", {}), ("fakes", dict(inject=300)), ("shuffled", dict(scramble=True))):
+                d = _run(root, name, [1])
+                (d / "run.json").write_text(json.dumps(dict(night="2019-07-08", settings=settings)))
+                (d / "cands").mkdir()
+                (d / "cands" / "0001.png").write_bytes(b"png")
+            with mock.patch.object(DB, "RUNS", root):
+                q = DB.eye_review()
+            self.assertEqual((q["total"], [x["run"] for x in q["leads"]]), (1, ["real"]))
+
 
 class TestHelpersPanel(unittest.TestCase):
     def test_helpers_summary_has_no_secrets(self):

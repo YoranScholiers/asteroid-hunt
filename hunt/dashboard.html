@@ -758,6 +758,7 @@ pages.review = async (app) => {
     if (!location.hash.startsWith("#/review")) return document.removeEventListener("keydown", key);
     if (e.target.matches("input, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
+    if (e.repeat && "jksu".includes(k)) return e.preventDefault();      // a held-down key is one press, not many marks
     if (k === "j") mark("artefact"); else if (k === "k") mark("keep");
     else if (k === "s") { i++; msg = ""; draw(); } else if (k === "u") undo(); else return;
     e.preventDefault();

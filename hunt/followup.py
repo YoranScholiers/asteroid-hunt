@@ -605,11 +605,13 @@ def supporting_match(row, rate, night0=None, filt0=None):
     return verdict == "recovered" or match is not None, match
 
 
-def mpc_other_night(run, t, log=print):
+def mpc_other_night(run, t, log=print, cnd=None):
     """MPC duplicate check (CND) of leads found again, at their other-night positions: one position per exposure of
     that night in that filter (reporters use start or middle times; the CND window is at most 60 s). Column `mpc_dup_other`:
-    designations, NO_DUP ('none') = none found, '?' (or masked) = not checked."""
+    designations, NO_DUP ('none') = none found, '?' (or masked) = not checked. cnd: the CND call (default
+    mpc.cnd_lines); recheck_leads passes a counting stand-in for its dry run."""
     from . import mpc as M
+    cnd = cnd or M.cnd_lines
     info = json.loads((RUNS / run / "run.json").read_text())
     c = Table.read(RUNS / run / "candidates.ecsv")
     valid = current_rows(RUNS / run, t)
@@ -649,7 +651,7 @@ def mpc_other_night(run, t, log=print):
     if not lines:
         return t
     try:
-        dups = M.cnd_lines(lines, time_separation_s=60, log=log)   # MPC CND allows <= 60 s
+        dups = cnd(lines, time_separation_s=60, log=log)   # MPC CND allows <= 60 s
     except Exception as e:
         log(f"MPC check at the other-night positions failed: {e!r}")
         return t
@@ -661,6 +663,126 @@ def mpc_other_night(run, t, log=print):
         cur = set(filter(None, dup_of(t[k]).split(","))) - {NO_DUP, NOT_CHECKED}
         t["mpc_dup_other"][k] = ",".join(sorted(cur | set(desig)))[:60]
     return t
+
+
+RECHECK_TABLES = (OUT, "recovery.ecsv")
+RECHECK_PAUSE_S = 2          # between runs (cnd_lines also waits 2 s between the chunks of one run)
+RECHECK_MAX_FAILURES = 2     # MPC failed this often in a row: stop, nothing more is asked
+
+
+def recheck_leads(members, log=print, dry=False, pause=RECHECK_PAUSE_S):
+    """Run the wrap-up's MPC duplicate check (mpc_other_night, mid-exposure times) again on the other-night looks of
+    NAMED leads only ('run#id'), in recovery_followup.ecsv and recovery.ecsv (same-CCD looks). For follow-ups that
+    finished before the check used mid-exposure times (2026-12-20): their old answers no longer count, so the site
+    says 'checks incomplete'. Only rows that really got an answer change (mpc_dup_other, cnd_midpoint); every other
+    row, verdict and threshold stays as it is. Saved under the table lock if nobody wrote the table meanwhile
+    (history/ keeps the old copy). No alerts, no drafts, no follow-up pieces, run.json untouched.
+    One CND call per run (both tables together). dry: count leads, looks and MPC requests, send nothing, save nothing.
+    Returns a summary dict."""
+    from math import ceil
+    from astropy.table import vstack
+    from . import mpc as M
+    from .names import parse_member
+    from .provenance import generation
+    by_run = {}
+    for m in members:
+        run, cid = parse_member(m)
+        by_run.setdefault(run, set()).add(int(cid))
+    out = dict(leads=sum(len(v) for v in by_run.values()), runs=len(by_run), looks=0, positions=0, requests=0,
+               answered=0, reported=0, skipped=[], failed=[])
+    failures = 0
+    for n, (run, ids) in enumerate(sorted(by_run.items())):
+        d = RUNS / run
+        info = json.loads((d / "run.json").read_text())
+        gen = generation(d)
+        tables, parts = {}, []
+        for name in RECHECK_TABLES:
+            p = d / name
+            if not p.exists():
+                continue
+            full = Table.read(p)
+            rows = [i for i, r in enumerate(full) if int(r["id"]) in ids
+                    and ("kind" not in full.colnames or str(r["kind"]) == "lead")]
+            if not rows:
+                continue
+            tables[name] = (p, table_version(p), full)
+            part = full[rows].copy()
+            part["_src"], part["_row"] = name, rows
+            if "kind" not in part.colnames:            # recovery.ecsv: leads on the run's own CCD (slow search:
+                part["kind"] = "lead"                  # its own day limit, never 'too far apart', see far_row)
+                part["slow"] = True
+            if "ccd" not in part.colnames:
+                part["ccd"] = int(info.get("ccdnum") or 0)
+            if "mpc_dup_other" in part.colnames:
+                part["mpc_dup_other"] = np.asarray(part["mpc_dup_other"].filled(NOT_CHECKED)
+                                                   if hasattr(part["mpc_dup_other"], "filled") else
+                                                   part["mpc_dup_other"]).astype("U60")
+            parts.append(part)
+        if not parts:
+            out["skipped"].append(f"{run}: no other-night looks of these leads")
+            continue
+        sub = vstack(parts, metadata_conflicts="silent", join_type="outer") if len(parts) > 1 else parts[0]
+        if hasattr(sub["_row"], "filled"):
+            sub["_row"] = sub["_row"].filled(-1)
+        sent = []
+
+        def counting(lines, **kw):
+            sent.append(len(lines))
+            if dry:
+                return {}
+            try:
+                return M.cnd_lines(lines, **kw)
+            except Exception:
+                sent.append(-1)                        # marks a failed answer
+                raise
+        if n and not dry:
+            time.sleep(pause)
+        before = {(str(r["_src"]), int(r["_row"])) for r in sub if midpoint_checked(r)}
+        res = mpc_other_night(run, sub, log=log, cnd=counting)
+        if sent:
+            out["positions"] += sent[0]
+            out["requests"] += ceil(sent[0] / M.CND_CHUNK)
+        # the rows mpc_other_night asked about (it marks them only after an answer; the dry stand-in answers 'none')
+        got = [r for r in res if midpoint_checked(r) and (str(r["_src"]), int(r["_row"])) not in before]
+        out["looks"] += len(got)
+        if dry:
+            continue
+        if sent and -1 in sent:
+            failures += 1
+            out["failed"].append(run)
+            log(f"   {run}: MPC did not answer; left as it was")
+            if failures >= RECHECK_MAX_FAILURES:
+                log(f"MPC failed {failures} times in a row: stopping, nothing more is asked")
+                break
+            continue
+        failures = 0
+        if not got:
+            continue
+        for name, (p, version, full) in tables.items():
+            mine = [r for r in got if str(r["_src"]) == name]
+            if not mine:
+                continue
+            with table_lock(p):
+                if table_version(p) != version or generation(d) != gen:
+                    out["skipped"].append(f"{run}: {name} changed meanwhile, not saved")
+                    continue
+                full = Table.read(p)
+                if "mpc_dup_other" not in full.colnames:
+                    full["mpc_dup_other"] = np.ma.masked_array(np.full(len(full), NOT_CHECKED, dtype="U60"),
+                                                               mask=True)
+                elif full["mpc_dup_other"].dtype != np.dtype("U60"):
+                    full["mpc_dup_other"] = full["mpc_dup_other"].astype("U60")
+                if "cnd_midpoint" not in full.colnames:
+                    full["cnd_midpoint"] = np.ma.masked_array(np.zeros(len(full), dtype=bool), mask=True)
+                for r in mine:
+                    i = int(r["_row"])
+                    full["mpc_dup_other"][i] = str(r["mpc_dup_other"])
+                    full["cnd_midpoint"][i] = True
+                    out["answered"] += 1
+                    out["reported"] += dup_of(r) not in (NO_DUP, NOT_CHECKED)
+                save_followup(p, full)
+        log(f"   {run}: {len(got)} look(s) checked again at mid-exposure times")
+    return out
 
 
 # ------------------------------------------------------------------ automatic two-stage follow-up
