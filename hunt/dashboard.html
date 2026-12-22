@@ -510,6 +510,7 @@ pages.jobs = async (app) => {
     <div class="cmd" id="preview" style="margin-top:10px"></div>
     <div class="row" style="margin-top:10px"><button class="primary" id="submit">Queue job</button><span id="msg" class="small"></span></div>
     <p class="small mute">Jobs run one at a time. Searches also wait for the GPU if a command-line run is using it.</p></div>
+   <details class="card" id="jobhelp" style="margin-top:12px"><summary>What do these jobs mean?</summary><div id="jobhelpt" class="small" style="margin-top:8px"></div></details>
    <h3>Queue and history</h3><div id="jobs"></div>`;
   const runOpts = runs.map(r => `<option ${r.revetable?"":"data-old=1"}>${esc(r.name)}</option>`).join("");
   const planOpts = plans.map(p => `<option value="${esc(p.path)}">${esc(p.name)} (${p.done}/${p.units} done)</option>`).join("");
@@ -529,6 +530,8 @@ pages.jobs = async (app) => {
     $("#form").querySelectorAll("[data-k]").forEach(el => el.oninput = el.onchange = preview); preview();
   };
   $("#cmd").onchange = drawForm; drawForm();
+  $("#jobhelp").ontoggle = async () => { if ($("#jobhelp").open && !$("#jobhelpt").innerHTML)
+    $("#jobhelpt").innerHTML = (await api("/api/job-help")).map(k => `<p style="margin:6px 0"><b>${esc(k.title)}</b><br>${esc(k.does)} ${esc(k.why)} <span class="mute">${esc(k.result)}</span></p>`).join(""); };
   $("#submit").onclick = async () => {
     const c = $("#cmd").value, args = buildArgs(c, vals());
     try { const j = await api("/api/jobs", {cmd:c, args, label:""}); location.hash = `#/job/${j.id}`; }
@@ -547,6 +550,10 @@ const jobWords = j => {
   const a = j.about || {title: j.cmd, detail: ""};
   return `<span title="${esc("python -m hunt " + j.cmd + " " + j.args.join(" "))}"><b>${esc(a.title)}</b>${a.detail ? ` <span class="mute">${esc(a.detail)}</span>` : ""}</span>`;
 };
+// what a job does, why it runs and what happens with the result (jobwords.KINDS)
+const jobStory = a => !a?.does ? "" : `<table class="small" style="margin:8px 0;max-width:900px;width:auto">` +
+  [["What it does", a.does], ["Why", a.why], ["Result", a.result]].map(([k, v]) =>
+    `<tr><td class="mute" style="white-space:nowrap;vertical-align:top">${k}</td><td>${esc(v)}</td></tr>`).join("") + `</table>`;
 pages.job = async (app, id) => {
   const draw = async () => {
     const js = await api("/api/jobs"); const j = js.find(x => x.id === id);
@@ -557,7 +564,7 @@ pages.job = async (app, id) => {
   app.innerHTML = `<div class="row"><h2 style="margin:0">Job ${esc(j.id)}</h2><span id="st"></span><span style="flex:1"></span>
     <button id="front" title="put this job before the other waiting jobs (still at most 2 jobs at a time)">Start next</button>
     <button class="danger" id="cancel">Cancel</button><a class="btn" href="#/jobs">← all jobs</a></div>
-    <div style="margin:12px 0">${jobWords(j)}${(j.about?.notes||[]).length ? `<ul class="small" style="margin:6px 0 0 0">${j.about.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}</div>
+    <div style="margin:12px 0">${jobWords(j)}${jobStory(j.about)}${(j.about?.notes||[]).length ? `<ul class="small" style="margin:6px 0 0 0">${j.about.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}</div>
     <details><summary class="mute small">exact command</summary><div class="cmd" style="margin:6px 0 12px">python -m hunt ${esc(j.cmd)} ${esc(j.args.join(" "))}</div></details>
     <div id="links" class="row" style="margin-bottom:8px"></div><pre class="log" id="log"></pre>`;
   const upd = async () => {

@@ -873,6 +873,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, clean(read_table(lf)[0]) if lf.exists() else [])
         if path == "/api/jobs":
             return self._send(200, [with_about(j) for j in list(reversed(JOBQ.all()))[:200]])
+        if path == "/api/job-help":
+            from .jobwords import help_list
+            return self._send(200, help_list())
         if path == "/api/reports":
             return self._send(200, reports())
         if path == "/api/automation":

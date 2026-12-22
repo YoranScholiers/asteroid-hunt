@@ -112,7 +112,8 @@ to operate the project and the rules that are not in the README. Private/infra n
   passed everything and waits for the user's yes; else one line in the quiet daily summary. Adopting (only after the
   user's yes): `scripts/update_check.sh --adopt $DATA_DIR/updates/<date>`, run tests, commit, push, `scripts/update.sh`.
   Candidate images are never deleted automatically (~23 GB each, mostly shared layers): mention old ones to the user.
-- Dashboard job lists show plain words (`hunt/jobwords.py`: title, where, one sentence per option; follow-up pieces
+- Dashboard job lists show plain words (`hunt/jobwords.py`: title = why it runs + what it does, where, what/why/result
+  sentences per kind in `KINDS` (also the list "What do these jobs mean?" on the Jobs page), one sentence per option; follow-up pieces
   read from their first log lines); the exact command is on hover / under "exact command". New options: add words there.
 - **Image cleaning default** (user, 2026-12-16): DECam searches leave out the noisiest 20% of a night's exposures
   (`decam.DROP_NOISY` = `--drop-noisy 0.2`; `--drop-noisy 0` = the old 'standard'). It won both A/B sets (asteroid and
