@@ -93,7 +93,7 @@ class TestAnswerKey(unittest.TestCase):
         self.assertEqual(self.rows(archived=True), {})
 
     def test_fakes_need_one_clear_match(self):
-        c = Table(dict(id=[1, 2, 3], lh=[12.0, 15.0, 15.01]))
+        c = Table(dict(id=[1, 2, 3], lh=[12.0, 15.0, 15.0]))
         inj = Table(dict(mag=[23.0, 24.0, 25.0], found=[True, True, True], passed=[True, True, False], lh=[12.0, 15.0, 12.0]))
         self.assertEqual(L.match_fakes(inj, c), {1: 23.0})
 
@@ -121,6 +121,18 @@ class TestCompare(unittest.TestCase):
         r = L.judge(np.where(src == "known", 0.9, 0.1), src, np.full(40, 11.0), np.arange(40) % 2)
         self.assertEqual(r["junk"], (0, 20))
         self.assertEqual(r["steps"][0]["false"], (0, 20))
+
+    def test_extra_rows_only_help_to_set_the_cut(self):
+        src = np.array(["known"] * 200 + ["junk"] * 20)
+        score, lh, fold = np.where(src == "known", 0.9, 0.1), np.full(220, 11.0), np.arange(220) % 2
+        count = np.arange(220) >= 190                          # 10 known and all junk reported, 190 known only for the cut
+        r = L.judge(score, src, lh, fold, count=count)
+        self.assertEqual((r["known"], r["junk"]), ((0, 10), (20, 20)))
+
+    def test_extra_searches_keep_the_folds(self):
+        rows = [dict(night=n, src="known") for n in ("2019-07-06", "2019-07-08", "2019-08-31", "2022-08-23")]
+        more = rows + [dict(night="2022-08-23", src="fake", extra=True)] * 50
+        self.assertEqual(L.folds(rows).tolist(), L.folds(more)[:4].tolist())
 
     def test_llm_answers(self):
         self.assertEqual(L.parse_answer('ok {"real": 80, "why": "dot"}'), dict(real=0.8, why="dot"))

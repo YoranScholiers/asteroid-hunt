@@ -22,6 +22,7 @@ import argparse
 import base64
 import io
 import json
+import os
 import time
 import urllib.request
 from pathlib import Path
@@ -29,7 +30,8 @@ from pathlib import Path
 import numpy as np
 
 DATA = Path("/data")
-OUT = DATA / "leadcheck"
+OUT = Path(os.environ.get("LEADCHECK_OUT", DATA / "leadcheck"))
+EXTRA = "_lcf"               # run-name mark of the searches made for this training (scripts/leadcheck_faint.py)
 R = 12                       # vet.STAMP_R: half-size of a stamp
 N = 2 * R + 1
 CELL = N + 2                 # stamp + padding in vet.plot_candidate's mosaic
@@ -133,13 +135,13 @@ def strong_enough(r, lh_min):
 
 def match_fakes(inj, cands):
     """Ids of the candidates that are an injected fake which passed the cuts: injection.ecsv has no id, so on the lh of
-    the found track (0.02) and only when exactly one candidate fits."""
+    the found track (saved with 2 decimals) and only when exactly one candidate fits."""
     lh = np.array([float(r["lh"]) for r in cands])
     out = {}
     for r in inj:
         if not bool(r["found"]) or not bool(r["passed"]):
             continue
-        k = np.flatnonzero(np.abs(lh - float(r["lh"])) < 0.02)
+        k = np.flatnonzero(np.abs(lh - float(r["lh"])) < 0.0051)
         if len(k) == 1:
             out[int(cands[int(k[0])]["id"])] = float(r["mag"])
     return out
@@ -199,7 +201,7 @@ def rows_of_run(d):
         num["half_ratio2"] = f("lh_half2") / max(f("exp_half2"), 1e-3)
         num["mag_above_limit"] = f("mag") - float(info.get("maglim_median") or np.nan)
         out.append(dict(run=d.name, id=cid, night=str(info.get("night") or ""), ccd=str(info.get("ccdnum") or ""),
-                        src=src, stale=stale, name=known.get(cid, ""), png=str(png),
+                        src=src, stale=stale, extra=EXTRA in d.name, name=known.get(cid, ""), png=str(png),
                         numbers=[num.get(k, np.nan) for k in NUMBERS]))
     return out
 
@@ -220,7 +222,7 @@ def dataset(a):
     stale = sum(r["stale"] for r in rows)
     rows = [r for r in rows if not r["stale"] and r["night"]]
     rng = np.random.default_rng(1)
-    easy = lambda r: r["src"] == "fake" and r["numbers"][0] >= FAINT[-1]
+    easy = lambda r: r["src"] == "fake" and not r["extra"] and r["numbers"][0] >= FAINT[-1]
     n_easy = sum(map(easy, rows))
     if n_easy > a.max_fakes:             # plenty of bright fakes: a random part will do; every faint one is kept
         p = a.max_fakes / n_easy
@@ -240,7 +242,8 @@ def dataset(a):
     for s in ("known", "fake", "scramble", "junk", "keep", "lead"):
         q = [r for r in keep if r["src"] == s]
         print(f"  {s:9s} {len(q):6d} on {len({r['night'] for r in q})} nights"
-              + (f", {len({r['name'] for r in q})} different" if s == "known" else ""))
+              + (f", {len({r['name'] for r in q})} different" if s == "known" else "")
+              + f", {sum(r['numbers'][0] < 14 for r in q)} below lh 14, {sum(r['extra'] for r in q)} from extra searches")
 
 
 def load():
@@ -322,7 +325,7 @@ def folds(rows, k=5):
         group[d], last = g, o
     size = {}
     for r in rows:
-        if r["src"] in REAL + FALSE:
+        if r["src"] in REAL + FALSE and not r.get("extra"):       # extra searches never move a night to another fold
             size[group[r["night"][:10]]] = size.get(group[r["night"][:10]], 0) + 1
     load_, where = [0] * k, {}
     for q in sorted(range(g + 1), key=lambda q: -size.get(q, 0)):
@@ -333,24 +336,29 @@ def folds(rows, k=5):
 
 
 def train(a):
+    """Scores for every row from checkers that never saw its nights: once learning from everything, once (names with
+    '-old') without the extra searches, to see what those add."""
     import torch
     torch.set_num_threads(a.threads)
     rows, X = load()
     src = np.array([r["src"] for r in rows])
+    extra = np.array([bool(r.get("extra")) for r in rows])
     F = np.array([r["numbers"] for r in rows], dtype=float)
     y = np.where(np.isin(src, REAL), 1, 0)
     use, f = np.isin(src, REAL + FALSE), folds(rows)
     ref = F[np.isin(src, ("lead", "junk", "keep")), 0]
-    S = {k: np.full(len(rows), np.nan) for k in ("numbers", "images")}
-    for j in range(5):
-        tr, te = use & (f != j), f == j
-        if not te.any() or len(set(y[tr])) < 2:
-            continue
-        w = lh_weights(F[tr, 0], y[tr], ref)
-        S["numbers"][te] = fit_numbers(F[tr], y[tr], w)(F[te])
-        S["images"][te] = np.mean([fit_images(X[tr], y[tr], w, seed=s)(X[te]) for s in range(a.seeds)], axis=0)
-        print(f"fold {j}: {tr.sum()} to learn from, {te.sum()} unseen", flush=True)
-    S["both"] = (S["numbers"] + S["images"]) / 2
+    S = {}
+    for tag, part in (("", use), ("-old", use & ~extra)) if extra.any() else (("", use),):
+        num, img = np.full(len(rows), np.nan), np.full(len(rows), np.nan)
+        for j in range(5):
+            tr, te = part & (f != j), f == j
+            if not te.any() or len(set(y[tr])) < 2:
+                continue
+            w = lh_weights(F[tr, 0], y[tr], ref)
+            num[te] = fit_numbers(F[tr], y[tr], w)(F[te])
+            img[te] = np.mean([fit_images(X[tr], y[tr], w, seed=k)(X[te]) for k in range(a.seeds)], axis=0)
+            print(f"fold {j}{tag}: {tr.sum()} to learn from, {te.sum()} unseen", flush=True)
+        S.update({"numbers" + tag: num, "images" + tag: img, "both" + tag: (num + img) / 2})
     (OUT / "scores.json").write_text(json.dumps(dict(fold=f.tolist(), **{k: v.tolist() for k, v in S.items()})))
 
 
@@ -465,9 +473,11 @@ def auc(real, false):
     return float((r[:len(real)].sum() - len(real) * (len(real) + 1) / 2) / (len(real) * len(false)))
 
 
-def judge(score, src, lh, fold, lose=0.01):
+def judge(score, src, lh, fold, lose=0.01, count=None):
     """Junk caught when at most `lose` of the real ones may be called junk. The cut for a fold comes from the OTHER
-    folds, so it is never tuned on the leads it is applied to."""
+    folds, so it is never tuned on the leads it is applied to. count: the rows to report on (default all); the
+    others only help to set the cut."""
+    count = np.ones(len(score), bool) if count is None else count
     score = np.where(np.isfinite(score), score, 0.5)           # no usable answer = "don't know"
     real, false = np.isin(src, REAL), np.isin(src, FALSE)
     call, step = np.zeros(len(score), bool), np.digitize(lh, FAINT)
@@ -477,6 +487,7 @@ def judge(score, src, lh, fold, lose=0.01):
             if len(ref) >= MIN_REAL:
                 m = (fold == j) & (step == b)
                 call[m] = score[m] < np.quantile(ref, lose, method="lower")
+    real, false, call, src, step, lh, score = (v[count] for v in (real, false, call, src, step, lh, score))
     pct = lambda m: (int(call[m].sum()), int(m.sum()))
     faint = lh < 14
     return dict(auc=auc(score[real], score[false]), auc_faint=auc(score[real & faint], score[false & faint]),
@@ -492,11 +503,25 @@ def report(a):
     src = np.array([r["src"] for r in rows])
     lh = np.array([r["numbers"][0] for r in rows])
     fold = np.array(sc["fold"])
+    extra = np.array([bool(r.get("extra")) for r in rows])
     models = {k: np.array(v, dtype=float) for k, v in sc.items() if k != "fold"}
     sub = None
     if (OUT / "sample.json").exists():
         sub = np.array(json.loads((OUT / "sample.json").read_text())["test"])
-    res = {"all": {k: judge(v, src, lh, fold, a.lose) for k, v in models.items()}}
+    # '-old' checkers get their cut without the extra searches too: exactly what round 2 could do
+    use = lambda k: ~extra if k.endswith("-old") else np.ones(len(rows), bool)
+    res = {}
+    for name, count in [("all", ~extra)] + ([("extra searches", extra)] if extra.any() else []):
+        res[name] = {k: judge(v[use(k) | count], src[use(k) | count], lh[use(k) | count], fold[use(k) | count], a.lose,
+                              count[use(k) | count]) for k, v in models.items()}
+    if a.sample_from:                    # the leads of an earlier comparison, found back by run and id
+        d = Path(a.sample_from)
+        old = json.loads((d / "rows.json").read_text())
+        want = {(old[i]["run"], old[i]["id"]) for i in json.loads((d / "sample.json").read_text())["test"]}
+        c = np.array([(r["run"], r["id"]) in want for r in rows])
+        print(f"{c.sum()} of the {len(want)} leads of the earlier comparison found back")
+        res["earlier sample"] = {k: judge(v[use(k)], src[use(k)], lh[use(k)], fold[use(k)], a.lose, c[use(k)])
+                                 for k, v in models.items()}
     if sub is not None:
         for f in sorted(OUT.glob("llm_*.jsonl")):
             v = np.full(len(rows), np.nan)
@@ -537,6 +562,7 @@ def main(argv=None):
     q.add_argument("--minutes", type=float, default=1e6, help="stop after this long; the next call goes on")
     q = sp.add_parser("report")
     q.add_argument("--lose", type=float, default=0.01)
+    q.add_argument("--sample-from", help="folder of an earlier round: also report on its test leads")
     a = p.parse_args(argv)
     globals()[a.cmd](a)
 
