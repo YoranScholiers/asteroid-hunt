@@ -32,7 +32,8 @@ class TestDigest(unittest.TestCase):
         with mock.patch.object(A, "_job_summary", return_value="400 candidates"), \
                 mock.patch.object(A, "request_escalation"):
             A.notify_jobs({}, state, jobs, log=lambda *a: None)
-        self.assertEqual([t for t, _, _ in self.sent], ["asteroid-hunt: FAILED: photcal x"])
+        # plain words from the command, never the raw label (labels can hold run names, 2026-12-22)
+        self.assertEqual([t for t, _, _ in self.sent], ["asteroid-hunt: FAILED: Calibrate brightness"])
         # the summary: once a day, after 08:00 local time, one quiet message
         from datetime import datetime
         from zoneinfo import ZoneInfo

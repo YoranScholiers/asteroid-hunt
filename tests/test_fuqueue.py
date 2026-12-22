@@ -95,7 +95,8 @@ class TestFollowupQueue(unittest.TestCase):
         self.assertIn("boom", item["last_error"])
         with self.assertRaises(ValueError):                               # only failed items
             Q.retry("000001", log=lambda *a: None)
-        self.assertEqual(len(Q.pending()), 1)
+        # the plan failed for good, so the stage got its wrap-up (with a warning); it waits for the retried plan
+        self.assertEqual([i["type"] for i in Q.pending()], ["plan", "finish"])
 
     def test_stage_b_goes_first(self):
         Q = self.Q

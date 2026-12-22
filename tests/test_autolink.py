@@ -14,8 +14,9 @@ def _run(root, name, night, archived=False):
     d = root / "runs" / name
     d.mkdir(parents=True)
     (d / "run.json").write_text(json.dumps(dict(survey="decam", night=night, settings={})))
-    Table(dict(id=[1], status=["PASS"], known=[""], lh=[30.0], mag=[23.0], mjd_mid=[58727.0], ra_mid=[348.0],
-               dec_mid=[-6.0], ra_rate=[0.001], dec_rate=[0.0])).write(d / "candidates.ecsv")
+    ids = [1, 5, 6, 7, 8]     # the leads the links below name (links act on members' CURRENT rows, 2026-12-22)
+    Table(dict(id=ids, status=["PASS"] * 5, known=[""] * 5, lh=[30.0] * 5, mag=[23.0] * 5, mjd_mid=[58727.0] * 5,
+               ra_mid=[348.0] * 5, dec_mid=[-6.0] * 5, ra_rate=[0.001] * 5, dec_rate=[0.0] * 5)).write(d / "candidates.ecsv")
     if archived:
         (d / "ARCHIVED").write_text("archived (prototype)")
 
@@ -62,9 +63,9 @@ class TestAutoLink(unittest.TestCase):
                  ("decam_2019-07-06_308.8_-19.2_c40_mba#22+decam_2019-07-07_308.8_-19.2_c40_mba#6", 2, 23.4, 27.3)]
         m = autopilot._links_message(links, True)
         self.assertIn("2 unknown objects", m)
-        self.assertIn("2019-07-06_308.8_-19.2", m)
+        self.assertNotIn("2019-07-06_308.8_-19.2", m)
         self.assertNotIn("#", m)                       # no candidate ids in the grouped message
-        self.assertIn("c29_mba#5", autopilot._links_message(links[:1], True))
+        self.assertNotIn("c29_mba#5", autopilot._links_message(links[:1], True))
 
 
 if __name__ == "__main__":

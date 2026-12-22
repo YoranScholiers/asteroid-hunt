@@ -65,6 +65,9 @@ def _open_run(name, opts):
 
 
 NOT_MEASURABLE = 4   # ades-link: an object's positions are too faint on one of its nights (autopilot: no alarm)
+IDENTIFIED_NOW = 5   # ades-link: a member was identified (mpc-check) after linking: no draft (autopilot: no alarm)
+STALE_NOW = 6        # ades-link: a member's run was searched again (new candidate list) since linking, or it changed
+                     # while measuring: no draft; the link is redone and judged again (autopilot: no alarm)
 
 
 def _jd(s):
@@ -544,6 +547,7 @@ def _ades_decam(a, run, log):
     if refine:
         log(f"night made of separate visits ({gaps.max():.1f} h gap): each segment looks for the object within "
             f"{refine} px of the search line")
+    measured = {}
     for cid in a.ids:
         tr = Table.read(run / "cands" / f"{cid:04d}_astrometry.csv")
         track = np.column_stack([tr["x"], tr["y"]])
@@ -564,7 +568,7 @@ def _ades_decam(a, run, log):
         if a.horizons:
             from astroquery.jplhorizons import Horizons
             e = Horizons(id=a.horizons, location=st.mpc_code, epochs=list(mt["mjd"] + 2400000.5)).ephemerides()
-            dra = (mt["ra"] - e["RA"]) * np.cos(np.radians(mt["dec"])) * 3600
+            dra = ((mt["ra"] - e["RA"] + 180) % 360 - 180) * np.cos(np.radians(mt["dec"])) * 3600
             ddec = (mt["dec"] - e["DEC"]) * 3600
             mt["dRA_arcsec"], mt["dDec_arcsec"] = np.round(dra, 3), np.round(ddec, 3)
             mt["V_horizons"] = e["V"]
@@ -577,9 +581,12 @@ def _ades_decam(a, run, log):
             log(f"candidate {cid}: VALIDATION ERRORS: {sorted(set(errs))}")
             continue
         name = f"{cid:04d}_{tsub}" + ("_DRAFT_NOT_FOR_SUBMISSION" if draft else "") + ".psv"
-        (outdir / name).write_text(AD.to_psv(header, recs))
+        text = AD.to_psv(header, recs)
+        (outdir / name).write_text(text)
+        measured[cid] = (text, draft, [float(m["mjd"]) for m in meas])
         log(f"candidate {cid}: {len(recs)} positions, SNR {min(m['snr'] for m in meas):.0f}-"
             f"{max(m['snr'] for m in meas):.0f} -> {outdir / name}")
+    return measured
 
 
 def combine_psv(texts):
@@ -592,38 +599,125 @@ def combine_psv(texts):
     return "\n".join(lines) + "\n"
 
 
+def _observing_nights(epochs, survey):
+    if survey == "cfht":
+        from .cfht import night_of
+        return {night_of(mjd) for mjd in epochs}
+    # DECam nights start on the evening of caldat. Use noon UTC to avoid
+    # splitting an observing night at midnight.
+    return {Time(mjd - .5, format="mjd").iso[:10] for mjd in epochs}
+
+
+def _member_generations(members):
+    """Current candidate-list fingerprint of each member's run (None if it can't be read)."""
+    from .provenance import generation
+    out = []
+    for run, _cid in members:
+        try:
+            out.append(generation(RUNS / run))
+        except Exception:
+            out.append(None)
+    return out
+
+
+def _check_link_inputs(a, members, now, expect, since):
+    """Exit (no draft) when a linked lead is not the one that was linked, or not unidentified any more.
+    Order matters: a changed candidate list (generation) comes first and nothing overrides it; then the current
+    identity (our own reports coming back don't count; --even-if-identified overrides by hand); then, for automatic
+    jobs (expect given), another observer's report at the other-night position. Member names go on their own line
+    in the private job log, never on a '!!' line (that one can reach a notification)."""
+    from astropy.table import Table
+    from .names import member
+    from .provenance import link_conflict, link_identity, IDENTIFIED, UNKNOWN
+    from .submissions import own_members
+    keys = [member(r, i) for r, i in members]
+    if expect is not None:
+        if any(g is None for g in now):
+            stale = [k for k, g in zip(keys, now) if g is None]
+            print(f"members whose current candidate can't be read: {stale}", flush=True)
+            print("!! can't read the current candidate of a linked lead: no draft", flush=True)
+            sys.exit(1)
+        stale = [k for k, g, e in zip(keys, now, expect) if g != e]
+        if stale:
+            print(f"members whose run has a new candidate list since {since}: {stale}", flush=True)
+            print(f"a run was searched again since {since}, so a number may now mean a different track: no draft. "
+                  "Nothing is wrong; the link is made again and judged afresh", flush=True)
+            sys.exit(STALE_NOW)
+    ident, why = link_identity(RUNS, keys, own=own_members())
+    if ident == UNKNOWN:      # details (member names) on their own line in the private job log, never on the '!!' line
+        print(f"members whose current candidate can't be read: {why}", flush=True)
+        print("!! can't read the current candidate of a linked lead: no draft", flush=True)
+        sys.exit(1)
+    if ident == IDENTIFIED:
+        if not getattr(a, "even_if_identified", False):
+            print(f"a member is identified now ({why}): no draft. Nothing is wrong; to draft it anyway, run "
+                  "ades-link again with --even-if-identified", flush=True)
+            sys.exit(IDENTIFIED_NOW)
+        if since == "linking":
+            print(f"note: drafting although a member is identified now ({why}), as asked", flush=True)
+    if expect is not None and not getattr(a, "even_if_identified", False):
+        rows = Table(dict(run=[r for r, _ in members], id=[int(i) for _, i in members], generation=list(expect)))
+        if link_conflict(RUNS, rows):
+            print(f"another observer's report matches a member's other-night sighting, or a member changed "
+                  f"({keys}): no draft. Nothing is wrong", flush=True)
+            sys.exit(IDENTIFIED_NOW)
+
+
 def cmd_ades_link(a):
     """ADES draft (measured astrometry, all nights, one trkSub) + Find_Orb orbit for one linked object.
     members: run#id ... Writes $DATA/ades_drafts/<trksub>_<nights>.psv and .orbit.txt. Never submits."""
     from . import ades as AD
     from . import orbit
-    from .names import parse_member
+    from .names import member, parse_member
     members = [parse_member(m) for m in a.members]
+    # The job may wait in the queue for hours after the link was made: read the members' CURRENT identity.
+    # Our own MPC reports coming back (REPORTED / mpc_dup) don't block a redraft of our own objects.
+    # Automatic jobs (autopilot) carry the candidate-list fingerprint each member had when it was linked
+    # (--expect-generations, one per member): a run searched again meanwhile may give the same number to a different
+    # track. That is checked FIRST and nothing (not --even-if-identified, not our own report) overrides it.
+    expect = getattr(a, "expect_generations", None)
+    if expect is not None and len(expect) != len(members):
+        print("!! --expect-generations needs one value per member: no draft", flush=True)
+        sys.exit(2)
+    start = _member_generations(members)
+    _check_link_inputs(a, members, start, expect, "linking")
     tsub = a.trksub or AD.trksub(*members[0])
-    texts, nights, draft = [], [], False
+    texts, nights, draft, successful = [], set(), False, []
     for run, cid in members:
         rdir = RUNS / run
         o = argparse.Namespace(run=run, ids=[cid], header="/work/config/ades_header.yaml", min_snr=a.min_snr,
                                segments=a.segments, rms_floor=a.rms_floor, trksub=tsub, horizons=None)
         log = _log_to(rdir / "ades" / "log.txt")
-        _ades_decam(o, rdir, log)
-        out = sorted((rdir / "ades").glob(f"{cid:04d}_{tsub}*.psv"), key=lambda p: p.stat().st_mtime)
-        if not out:
-            print(f"!! {run} #{cid}: no positions reached S/N {a.min_snr}; left out", flush=True)
+        measured = _ades_decam(o, rdir, log)
+        info = json.loads((rdir / "run.json").read_text())
+        night = info.get("night")
+        if cid not in measured or not night:
+            print(f"!! {run} #{cid}: no valid measurement with observing night; left out", flush=True)
             continue
-        draft |= "DRAFT" in out[-1].name
-        texts.append(out[-1].read_text())
-        nights.append(json.loads((rdir / "run.json").read_text()).get("night", ""))
-    if len(texts) < 2:      # a normal outcome, not a failure: exit code NOT_MEASURABLE (no push, daily summary)
+        text, is_draft, epochs = measured[cid]
+        if _observing_nights(epochs, info.get("survey")) != {night}:
+            print("Observation epochs disagree with the run night; review required", flush=True)
+            sys.exit(NOT_MEASURABLE)
+        if night in nights:
+            print("Multiple measurements from one observing night require review", flush=True)
+            sys.exit(NOT_MEASURABLE)
+        draft |= is_draft
+        texts.append(text)
+        nights.add(night)
+        successful.append((run, cid))
+    if len(nights) < 2:
         print("fewer than two nights with measurable positions: no combined draft "
               "(a link that one night cannot confirm is probably not a real object)", flush=True)
         sys.exit(NOT_MEASURABLE)
-    dest = Path("/data/ades_drafts")
+    # measuring takes minutes: a re-search or an mpc-check may have finished meanwhile. Same checks again, against
+    # the candidate lists the measurement started from; nothing is written if any input changed.
+    _check_link_inputs(a, members, _member_generations(members), start, "the measurement started")
+    dest = RUNS.parent / "ades_drafts"
     dest.mkdir(parents=True, exist_ok=True)
-    stem = f"{tsub}_{'+'.join(sorted(set(nights)))}" + ("_DRAFT_NOT_FOR_SUBMISSION" if draft else "")
+    stem = f"{tsub}_{'+'.join(sorted(nights))}" + ("_DRAFT_NOT_FOR_SUBMISSION" if draft else "")
     psv = combine_psv(texts)
     (dest / f"{stem}.psv").write_text(psv)
-    (dest / f"{stem}.members.json").write_text(json.dumps([f"{r}#{i}" for r, i in members]))
+    (dest / f"{stem}.members.json").write_text(json.dumps([member(r, i) for r, i in successful]))
     print(f"ADES draft -> {dest / stem}.psv ({len(nights)} nights). Nothing has been submitted.", flush=True)
     if orbit.available():
         o = orbit.fit([psv])
@@ -645,7 +739,8 @@ def cmd_ades(a):
     run = Path(a.run if a.run.startswith("/") else RUNS / a.run)
     log = _log_to(run / "ades" / "log.txt")
     if json.loads((run / "run.json").read_text()).get("survey") in ("decam", "cfht"):
-        return _ades_decam(a, run, log)
+        _ades_decam(a, run, log)
+        return
     meta_f = run / "images.ecsv"
     if meta_f.exists():
         meta = Table.read(meta_f)
@@ -683,7 +778,7 @@ def cmd_ades(a):
         if a.horizons:
             from astroquery.jplhorizons import Horizons
             e = Horizons(id=a.horizons, location=st.mpc_code, epochs=list(mt["mjd"] + 2400000.5)).ephemerides()
-            dra = (mt["ra"] - e["RA"]) * np.cos(np.radians(mt["dec"])) * 3600
+            dra = ((mt["ra"] - e["RA"] + 180) % 360 - 180) * np.cos(np.radians(mt["dec"])) * 3600
             ddec = (mt["dec"] - e["DEC"]) * 3600
             mt["dRA_arcsec"], mt["dDec_arcsec"] = np.round(dra, 3), np.round(ddec, 3)
             mt["V_horizons"] = e["V"]
@@ -1454,6 +1549,11 @@ def main(argv=None):
     al.add_argument("--min-snr", type=float, default=5.0)
     al.add_argument("--segments", type=int, default=3)
     al.add_argument("--rms-floor", type=float, default=0.15)
+    al.add_argument("--even-if-identified", action="store_true",
+                    help="draft even if a member was identified (KNOWN/REPORTED) after linking")
+    al.add_argument("--expect-generations", nargs="+", metavar="GEN",
+                    help="(autopilot) each member's candidate-list fingerprint when it was linked: no draft if a "
+                         "run was searched again since")
     al.set_defaults(func=cmd_ades_link)
 
     ob = sub.add_parser("orbit", help="orbit fit with Find_Orb for one object's ADES PSV file(s) (nights of one link)")

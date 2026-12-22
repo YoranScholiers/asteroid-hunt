@@ -157,6 +157,8 @@ def cnd_lines(lines, time_separation_s=60, angle_arcsec=5, log=print):
         hit_all &= hit
         res = j.get("results", {})
         for i, ln in enumerate(body["obs"]):
+            if ln not in res and ln.rstrip() not in res:
+                raise ValueError("MPC duplicate response missing an observation")
             m = res.get(ln) or res.get(ln.rstrip()) or []
             if m:
                 out[k + i] = sorted({d.get("obs80", "")[5:12].strip() or d.get("obs80", "")[:5].strip() for d in m})
@@ -218,7 +220,7 @@ def check_run(run, max_cands=200, log=print):
         for r in t:
             lines.append(obs80(f"ah{cid:05d}", float(r["mjd"]), float(r["ra"]), float(r["dec"]), mag, band, code))
             owner.append(cid)
-    cnd, cnd_ok = {}, True
+    cnd, cnd_ok = {}, bool(lines) and set(owner) == set(tracks)
     try:
         # in chunks: the API allows 10,000 records, but large GET bodies were refused (400) with ~500 records
         res, hit = {}, True
@@ -235,6 +237,8 @@ def check_run(run, max_cands=200, log=print):
             hit &= h
             res.update(j.get("results", {}))
         for ln, cid in zip(lines, owner):
+            if ln not in res and ln.rstrip() not in res:
+                raise ValueError("MPC duplicate response missing an observation")
             m = res.get(ln) or res.get(ln.rstrip()) or []
             if m:
                 cnd.setdefault(cid, []).extend(m)

@@ -26,7 +26,7 @@ th{background:var(--panel2);font-weight:600;color:#c3cdd8;cursor:default;positio
 tr.click{cursor:pointer}tr.click:hover{background:#1b2230}tr.sel{background:#202a3a}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:#2a3340;color:var(--txt)}
-.b-ok,.b-done,.b-KNOWN{background:#1f4632;color:#9ff0c3}.b-running,.b-queued{background:#1d3a5e;color:#a9d1ff}
+.b-stale{background:#333;color:#bbb}.b-ok,.b-done,.b-KNOWN{background:#1f4632;color:#9ff0c3}.b-running,.b-queued{background:#1d3a5e;color:#a9d1ff}
 .b-failed,.b-bad,.b-interrupted{background:#5a2323;color:#ffb3b3}.b-PASS{background:#3c2a63;color:#dcc8ff}.b-DUP{background:#333;color:#999}.b-REPORTED{background:#23405a;color:#bfe0ff}
 .b-UNCHECKED{background:#5a4a1a;color:#ffe39a}.b-low,.b-cancelled{background:#2a3038;color:#9aa6b4}
 .b-warn,.b-incomplete,.b-stopped{background:#5a4a1a;color:#ffe39a}.b-calibration{background:#253041;color:#9fb4cc}
@@ -171,19 +171,22 @@ pages.overview = async (app) => {
     const memb = l => l.members.map(m => `<a href="#/run/${encodeURIComponent(m.run)}?c=${m.id}">${esc(m.night)} #${m.id}</a> (mag ${fmt(m.mag,1)})` +
       (m.junk ? ` <span class="warnc" title="You marked this lead junk, but it links up with another night: maybe a mistake">marked junk by you: mistake?</span>` : "")).join(" + ");
     const needsHtml = (nd.links.length
-      ? nd.links.map(l => `<div style="margin:6px 0"><b class="warnc">Unknown object seen on ${l.nights} nights</b> · ` +
-          memb(l) + ` <span class="mute small">→ ask Claude to check it and draft an MPC report</span> ` +
+      ? nd.links.map(l => `<div style="margin:6px 0"><b class="warnc">Candidate link across ${l.nights} nights</b> · ` +
+          memb(l) + ` <span class="mute small">${l.conflict ? "Review required. Candidate records changed or a prior report was found." : "Check the observations and identities before drafting."}${l.identity ? " Now: " + esc(l.identity) + "." : ""}</span> ` +
           `<button class="hold" data-k="${esc(l.key)}" title="Move it out of this list until the object gets a new sighting">Put on hold</button></div>`).join("") +
           (nd.links.length > 1 ? `<div style="margin-top:6px"><button id="holdall">Put all on hold</button></div>` : "")
       : `<div class="okc">Nothing. The search runs by itself; you get a phone notification when something needs you.</div>`) +
       (held.length ? `<details style="margin-top:8px"><summary class="small mute">On hold: ${held.length} object(s)</summary>` +
           held.map(l => `<div class="small" style="margin:4px 0">${memb(l)} <span class="mute">· ${esc(l.hold.reason)}, ${ago(l.hold.since)}</span> ` +
           `<button class="unhold" data-k="${esc(l.key)}">Back to the list</button></div>`).join("") + `</details>` : "");
+    const idn = nd.identified || [];
+    const idHtml = idn.length ? `<details style="margin-top:8px"><summary class="small mute">Identified after linking: ${idn.length} object(s), nothing to do</summary>` +
+        idn.map(l => `<div class="small" style="margin:4px 0">${memb(l)} <span class="mute">· now ${esc(l.identity || "identified")}</span></div>`).join("") + `</details>` : "";
     const subHtml = nd.submitted.length ? `<div class="small mute" style="margin-top:8px">Reported by you: ` +
         nd.submitted.map(l => `${l.members.map(m => `${esc(m.night)} #${m.id}`).join(" + ")} (${esc(l.note)})`).join("; ") + `</div>` : "";
     setHTML(app, `
     <h2>Overview</h2>
-    <div class="card" style="margin-bottom:14px"><div class="k">Needs you</div>${needsHtml}${subHtml}</div>
+    <div class="card" style="margin-bottom:14px"><div class="k">Needs you</div>${needsHtml}${idHtml}${subHtml}</div>
     <div class="grid">
       <div class="card"><div class="k">IRSA (ZTF archive)</div><div class="v">${irsaTxt}</div>
         <div class="small mute">${esc(ir.detail)} ${ir.checked ? "· " + ago(ir.checked) : ""}</div>
@@ -306,6 +309,7 @@ pages.run = async (app, name, params) => {
       ["candidates listed", R.candidates.length], ["minimum score", fmt((i.settings||{}).lh_min)],
       ["known-object check", i.known_check_ok===false?`<span class="err">SkyBoT failed – unchecked</span>`:i.known_check_ok?`<span class="okc">ok</span> (${fmt(i.known_in_field)} in field)`:null],
       ["known recovered", esc((i.known_recovered||[]).join(", "))],
+      ["follow-up", (i.followup_auto||{}).failed_pieces ? `<span class="warnc">${i.followup_auto.failed_pieces} piece(s) failed twice and were left out, so the follow-up result may be incomplete (Retry on the Automation page)</span>` : null],
       ["known missed", (i.known_missed||[]).length?`<span class="warnc">${esc(i.known_missed.join(", "))}</span>`:(i.known_expected?"none":null)]])}</div>
     <div class="card"><div class="k">Timing</div>${kv(Object.entries(t).map(([k,v])=>[k, dur(v)]).concat([["IRSA requests", fmt((i.irsa_usage||{}).requests)], ["downloaded", (i.irsa_usage||{}).megabytes!=null?`${fmt(i.irsa_usage.megabytes)} MB`:null]]))}</div>
   </div>
@@ -353,7 +357,7 @@ pages.run = async (app, name, params) => {
   }
   if (R.recovery.length) {
     const vc = v => v==="recovered"?"okc":v==="not seen"?"err":v==="inconclusive"?"warnc":"mute";
-    $("#rec").innerHTML = table(R.recovery, [{t:"#",k:"id",num:1,d:0},{t:"status",k:"status"},{t:"known",k:"known"},{t:"night",k:"night"},
+    $("#rec").innerHTML = table(R.recovery, [{t:"#",k:"id",num:1,d:0},{t:"status",k:"status"},{t:"known",k:"known"},{t:"night",k:"night"},{t:"filter",k:"filter"},{t:"identity",k:"same_as"},
       {t:"exp",k:"n_exp",num:1,d:0},{t:"Δt (d)",k:"dt_days",num:1,d:2},{t:"verdict",f:r=>`<span class="${vc(r.verdict)}">${esc(r.verdict)}</span>`},
       {t:"S/N",k:"snr",num:1,d:1},{t:"expected",k:"snr_exp",num:1,d:1},{t:"control 99%",k:"control_p99",num:1,d:1},
       {t:"flux ratio",k:"flux_ratio",num:1,d:2},{t:"offset \"",k:"offset_arcsec",num:1,d:1},
@@ -595,7 +599,8 @@ pages.automation = async (app) => {
   const where = i => i.type === "group" ? `look on ${esc(i.night)} (${esc(i.filter)}, CCD ${esc(i.ccd)})` :
     i.type === "plan" ? (i.stage === "A" ? `choose which other nights to look at (round 1: within 3 days)`
                                          : `choose more nights for leads found again (round 2: within 7 days, all filters)`) :
-    i.type === "slow" ? `look again on the same CCD (slow leads)` : esc(i.type);
+    i.type === "slow" ? `look again on the same CCD (slow leads)` :
+    i.type === "finish" ? `wrap up: compare with published observations, then report` : esc(i.type);
   const load = async () => {
     const A = await api("/api/automation"), P = A.autopilot, F = A.followup, now = Date.now()/1000;
     setHTML($("#ap"), `<div class="k">Autopilot</div>
@@ -612,13 +617,16 @@ pages.automation = async (app) => {
       <p class="small">Pieces today: ${F.items_today} of ${P.followup_items_per_day} · at least ${P.followup_gap_min} min apart ·
        last piece ${ago(F.last_kick)}${wait > 0 ? ` · next allowed in ${dur(wait)}` : ""}</p>
       <div class="row"><button id="next" ${(c.queued||0) ? "" : "disabled"} title="skip the pause; still one piece at a time">Do next piece now</button></div>
-      <p class="small mute">Add a run from its page (“Add to follow-up”). Runs: ${Object.entries(F.runs).filter(([r,s]) => s !== "done").length} in progress, ${Object.values(F.runs).filter(s => s === "done").length} finished.</p>`);
+      ${Object.keys(F.failed_by_run||{}).length ? `<p class="small warnc">Some pieces failed twice and were left out, so these follow-ups may be incomplete:
+        ${Object.entries(F.failed_by_run).map(([r,n]) => `<a href="#/run/${encodeURIComponent(r)}">${esc(r)}</a> (${n})`).join(", ")}. Retry them below.</p>` : ""}
+      <p class="small mute">Add a run from its page (“Add to follow-up”). Runs: ${Object.values(F.runs).filter(s => s === "A" || s === "B").length} in progress, ${Object.values(F.runs).filter(s => s === "done").length} finished${Object.values(F.runs).filter(s => s === "stale").length ? `, ${Object.values(F.runs).filter(s => s === "stale").length} stopped because their candidates changed (a revet starts them again; or “Add to follow-up”)` : ""}.</p>`);
     const rows = F.items;
     setHTML($("#items"), table(rows, [{t:"#",k:"key"},{t:"status",f:i=>badge(i.status)},
       {t:"run",f:i=>`<a href="#/run/${encodeURIComponent(i.run)}">${esc(i.run)}</a>`},{t:"what",f:where},
       {t:"leads",f:i=>i.ids ? esc(i.ids.slice(0,8).map(x=>"#"+x).join(" ") + (i.ids.length>8?" …":"")) : ""},
       {t:"tries",k:"attempts",num:1},
-      {t:"",f:i=>i.status === "failed" ? `<span class="err small" title="${esc(i.error||"")}">${esc((i.error||"").slice(0,60))}</span> <button data-retry="${esc(i.key)}">Retry</button>` : ""}],
+      {t:"",f:i=>i.status === "failed" ? `<span class="err small" title="${esc(i.error||"")}">${esc((i.error||"").slice(0,60))}</span> ${i.current === false ? `<span class="small mute">(from an earlier round of this run's follow-up: replaced, not retried)</span>` : `<button data-retry="${esc(i.key)}">Retry</button>`}`
+                : i.status === "stale" || i.note ? `<span class="small mute">${esc(i.note||"")}</span>` : ""}],
       {empty:"The follow-up queue is empty."}));
     $("#tick").onclick = () => act("tick");
     if ($("#pause")) $("#pause").onclick = () => act("pause", {hours: +$("#ph").value});

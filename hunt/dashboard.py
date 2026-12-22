@@ -262,10 +262,14 @@ def run_detail(name):
     if (d / "images.ecsv").exists():
         n_img = sum(1 for ln in (d / "images.ecsv").read_text().splitlines() if ln and not ln.startswith("#")) - 1
     ades = sorted(str(p.relative_to(DATA)) for p in (d / "ades").glob("*")) if (d / "ades").exists() else []
-    recovery = read_table(d / "recovery.ecsv")[0] if (d / "recovery.ecsv").exists() else []
-    for r in recovery:
-        png = d / "recovery" / f"{int(r['id']):04d}_{r['night']}.png"
-        r["png"] = str(png.relative_to(DATA)) if png.exists() else ""
+    from .export import _followups
+    recovery = []
+    for looks in _followups(d, leads_only=False, dashboard=True).values():
+        for look in looks:
+            row = {k: None if getattr(v, "mask", False) else v for k, v in look["measurement"].items()}
+            row.update({k: look[k] for k in ("night", "filter", "verdict", "snr", "same_as")})
+            row["png"] = str(look["png"].relative_to(DATA)) if look["png"] else ""
+            recovery.append(clean(row))
     links = []
     lf = DATA / "links" / "links.ecsv"
     if lf.exists():
@@ -395,13 +399,16 @@ def needs_you():
     (Single-night candidates and sanity checks are information, not to-dos.)"""
     lf = DATA / "links" / "links.ecsv"
     if not lf.exists():
-        return dict(links=[], submitted=[], on_hold=[])
+        return dict(links=[], submitted=[], on_hold=[], identified=[])
     try:
         sub = json.loads(SUBMITTED.read_text()) if SUBMITTED.exists() else {}
     except Exception:
         sub = {}
+    from astropy.table import Table
+    from .provenance import link_conflict, link_identity, IDENTIFIED, UNKNOWN
+    table = Table.read(lf)
     rows = clean(read_table(lf)[0])
-    out, done, hold = [], [], []
+    out, done, hold, ident_now = [], [], [], []
     held = _held()
     for lid in sorted({r["link"] for r in rows}):
         g = [r for r in rows if r["link"] == lid]
@@ -418,13 +425,23 @@ def needs_you():
         elif "REPORTED" in {r["status"] for r in g} or not any(r["status"] in ("PASS", "UNCHECKED") for r in g):
             continue                      # already reported by someone else
         else:
+            # links.ecsv keeps the identity at link time: a member identified since (mpc-check) is not an
+            # unknown object any more, so it is listed apart with what it is now (2026-12-22)
+            ident, why = link_identity(DATA / "runs", keys)
+            if why:
+                from .names import parse_member
+                item["identity"] = "; ".join(f"#{parse_member(k)[1]}: {', '.join(v)}" for k, v in why.items())
+            if ident == IDENTIFIED:
+                ident_now.append(item)
+                continue
+            item["conflict"] = ident == UNKNOWN or link_conflict(DATA / "runs", table[table["link"] == lid])
             item["key"] = hold_key(keys)
             if item["key"] in held:       # put on hold by the user: listed apart, back when the link changes
                 item["hold"] = held[item["key"]]
                 hold.append(item)
             else:
                 out.append(item)
-    return dict(links=out, submitted=done, on_hold=hold)
+    return dict(links=out, submitted=done, on_hold=hold, identified=ident_now)
 
 
 ON_HOLD = DATA / "on_hold.json"        # "Needs you" items the user put aside: {key: {"reason", "since"}} (2026-12-15)
@@ -667,13 +684,15 @@ def automation():
         counts[i["status"]] = counts.get(i["status"], 0) + 1
     shown = [i for i in items if i["status"] != "done"] + [i for i in items if i["status"] == "done"][-20:]
     fields = ("key", "type", "run", "stage", "night", "filter", "ccd", "ids", "status", "attempts", "error",
-              "last_error", "added", "started", "ended")
+              "last_error", "note", "round", "added", "started", "ended")
     gap = 60 * cfg.get("followup_gap_min", 10)
     return dict(
         autopilot=dict({k: cfg.get(k) for k in AUTOPILOT_SHOWN}, paused=paused, pause_until=pause if paused else None,
                        nights_today=st.get("nights_queued", {}).get(today, 0), last_tick=st.get("last_tick")),
-        followup=dict(counts=counts, items=[{k: i.get(k) for k in fields if k in i} for i in shown],
+        followup=dict(counts=counts, items=[dict({k: i.get(k) for k in fields if k in i}, current=Q._current(q, i))
+                                            for i in shown],
                       runs={r: v.get("state") for r, v in q.get("runs", {}).items()},
+                      failed_by_run={r: n for r in q.get("runs", {}) if (n := Q.failed_pieces(q, r))},
                       items_today=st.get("followup_items", {}).get(today, 0),
                       last_kick=st.get("followup_last_kick"),
                       next_allowed=(st.get("followup_last_kick") or 0) + gap))

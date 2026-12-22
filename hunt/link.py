@@ -12,6 +12,8 @@ from pathlib import Path
 import numpy as np
 from astropy.table import Table, vstack
 
+from .provenance import generation
+
 RUNS = Path("/data/runs")
 LINKS = Path("/data/links")
 GOOD = {"PASS", "UNCHECKED", "KNOWN", "REPORTED"}
@@ -40,6 +42,7 @@ def load_candidates(runs=None, lh_low=8.0, surveys=("decam", "cfht")):      # CF
         st = info.get("settings", {})
         if st.get("inject") or st.get("scramble") or (surveys and info.get("survey", "ztf") not in surveys):
             continue
+        fingerprint = generation(d)
         t = Table.read(cf)
         if len(t) == 0:
             continue
@@ -54,9 +57,10 @@ def load_candidates(runs=None, lh_low=8.0, surveys=("decam", "cfht")):      # CF
             t["dec_rate"] = [v[2] for v in vals]
         t["known"] = [str(k) if k is not None and str(k) not in ("--", "None") else "" for k in t["known"]]
         t["run"] = d.name
+        t["generation"] = fingerprint
         t["night"] = info.get("night", "")
         t["primary"] = [s in GOOD for s in t["status"]]
-        tabs.append(t[["run", "night", "id", "status", "known", "primary", "lh", "mag", "mjd_mid", "ra_mid",
+        tabs.append(t[["run", "generation", "night", "id", "status", "known", "primary", "lh", "mag", "mjd_mid", "ra_mid",
                        "dec_mid", "ra_rate", "dec_rate"]])
     return vstack(tabs) if tabs else Table()
 
@@ -158,6 +162,7 @@ def _run_link(runs=None, lh_low=8.0, out=None, log=print, orbits=True, **kw):
             c = cands[k]
             rows.append(dict(link=g_id, n_nights=len({cands["night"][m] for m in g}), known=",".join(names),
                              run=c["run"], id=int(c["id"]), status=c["status"], night=c["night"],
+                             generation=c["generation"],
                              mjd=float(c["mjd_mid"]), ra=float(c["ra_mid"]), dec=float(c["dec_mid"]),
                              ra_rate=float(c["ra_rate"]), dec_rate=float(c["dec_rate"]), mag=float(c["mag"]),
                              lh=float(c["lh"]),
