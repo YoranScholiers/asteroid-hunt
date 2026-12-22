@@ -137,5 +137,21 @@ class TestStack(unittest.TestCase):
         self.assertTrue(cli._loader_opts(p.parse_args(["--cloud-check"]))["cloud_check"])
 
 
+class TestCompare(unittest.TestCase):
+    def test_same_fakes(self):
+        import sys
+        import tempfile
+        from pathlib import Path
+        from astropy.table import Table
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        import cloud_ab
+        d = Path(tempfile.mkdtemp())
+        for n, mags, ok in (("a", [21.0, 22.0, 23.0, 24.0], [1, 1, 0, 1]), ("b", [21.0, 23.0, 24.0, 25.0], [1, 1, 0, 1])):
+            (d / n).mkdir()
+            Table(dict(mag=mags, passed=np.array(ok, bool))).write(d / n / "injection.ecsv")
+        self.assertEqual(cloud_ab.paired(d / "a", d / "b"), (3, 1, 1))
+        self.assertIsNone(cloud_ab.paired(d / "a", d / "c"))
+
+
 if __name__ == "__main__":
     unittest.main()

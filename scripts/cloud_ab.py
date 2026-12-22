@@ -45,7 +45,7 @@ def wait_for_memory(need, tries=20):
 
 def _bases(names):
     """Real, finished, non-archived DECam searches, one per (night, CCD) when no names are given."""
-    runs = {i["_dir"].name: i for i in idle._runs(RUNS)
+    runs = {i["_dir"].name: i for i in idle._runs(RUNS, cmds=("decam-run", "decam-batch", "decam-night"))
             if not i["settings"].get("scramble") and not i["settings"].get("inject")}
     if names:
         missing = [n for n in names if n not in runs]
@@ -119,9 +119,20 @@ def run(names, need):
             print(r.stdout[-1500:], r.stderr[-1500:], flush=True)
 
 
+def paired(a, b):
+    """The same fakes in two depth tests: (in both, found only in a, found only in b). Every try of inject() uses the
+    same random numbers, so a fake is recognised by its magnitude; a few exist in one test only (which exposures are
+    there decides whether a fake counts as on the image), and those would blur a plain comparison of the totals."""
+    if not (a / "injection.ecsv").exists() or not (b / "injection.ecsv").exists():
+        return None
+    x, y = ({round(float(r["mag"]), 6): bool(r["passed"]) for r in Table.read(d / "injection.ecsv")} for d in (a, b))
+    both = x.keys() & y.keys()
+    return len(both), sum(x[m] and not y[m] for m in both), sum(y[m] and not x[m] for m in both)
+
+
 def table(names):
     stems = names or sorted({d.name.split("_ab-cloud")[0] for d in RUNS.glob("*_ab-cloud*")})
-    rows = []
+    rows, pairs = [], []
     for b in stems:
         for v in VARIANTS:
             def info(suffix):
@@ -134,7 +145,12 @@ def table(names):
                              leads=s.get("n_pass", -1), false_alarms=x.get("n_pass", -1),
                              fakes_found=round((d.get("injection") or {}).get("passed", np.nan), 3),
                              known="-" if exp is None else f"{len(exp) - len(s.get('known_missed') or [])}/{len(exp)}"))
+        n = paired(*(RUNS / f"{b}_ab-{v}_inj_inj300" for v in VARIANTS))
+        if n:
+            pairs.append(dict(run=b, same_fakes=n[0], only_now=n[1], only_cloud=n[2]))
     if rows:
+        if pairs:
+            Table(rows=pairs).pprint(max_lines=-1, max_width=-1)
         Table(rows=rows).pprint(max_lines=-1, max_width=-1)
     else:
         print("no comparisons yet")

@@ -57,7 +57,7 @@ def task_key(j):
     return label.rsplit(" key=", 1)[1] if is_idle_job(j) and " key=" in label else None
 
 
-def _runs(runs_dir=RUNS):
+def _runs(runs_dir=RUNS, cmds=("decam-run", "decam-batch")):
     out = []
     for d in runs_dir.iterdir():
         rj = d / "run.json"
@@ -68,7 +68,7 @@ def _runs(runs_dir=RUNS):
         except ValueError:
             continue
         s = i.get("settings")
-        if not isinstance(s, dict) or s.get("cmd") not in ("decam-run", "decam-batch") \
+        if not isinstance(s, dict) or s.get("cmd") not in cmds \
                 or i.get("status") == "incomplete":
             continue
         i["_dir"], i["_mtime"] = d, rj.stat().st_mtime
