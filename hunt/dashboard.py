@@ -33,7 +33,7 @@ PORT = int(os.environ.get("DASHBOARD_PORT", "8890"))
 TOKEN = os.environ.get("DASHBOARD_TOKEN") or os.environ.get("JUPYTER_TOKEN") or ""
 ALLOWED_CMDS = {"orbit", "run", "revet", "plan", "batch", "ades", "decam-pointings", "decam-run", "decam-plan",
                 "decam-batch", "link", "decam-recover", "mpc-check", "flags", "export-site", "ades-link",
-                "cfht-index", "cfht-sequences", "decam-followup", "decam-autofollow", "followup-next", "followup-queue", "cfht-run", "colour-image", "photcal",
+                "cfht-index", "cfht-sequences", "decam-followup", "decam-autofollow", "followup-next", "followup-queue", "followup-recheck", "cfht-run", "colour-image", "photcal",
                 "autopilot", "decam-multinight", "views", "decam-night"}
 # Job kinds (BOINC-style, user 2026-12-14): what a job may wait on. "download" = may fetch images from an archive
 # (slow: NOIRLab is tape-backed), "network" = small lookups only (JPL/MPC/catalogues), "local" = data on disk only.
@@ -41,7 +41,7 @@ JOB_KINDS = {
     "download": {"run", "batch", "plan", "decam-pointings", "decam-run", "decam-night", "decam-plan", "decam-batch", "decam-recover",
                  "decam-followup", "decam-autofollow", "followup-next", "cfht-index", "cfht-run", "colour-image",
                  "photcal", "ades", "ades-link"},
-    "network": {"mpc-check", "revet", "autopilot"},
+    "network": {"mpc-check", "revet", "autopilot", "followup-recheck"},
     "local": {"orbit", "link", "flags", "export-site", "cfht-sequences", "followup-queue",
               "decam-multinight", "views"},       # cached images only (it refuses to download)
 }
@@ -298,7 +298,7 @@ def save_note(name, cid, label, text):
     d = safe_path(f"runs/{name}")
     if not d.is_dir():
         raise FileNotFoundError(name)
-    if label not in ("", "interesting", "artefact", "known", "follow-up", "reported", "keep"):
+    if label not in ("", "interesting", "artefact", "known", "follow-up", "reported", "keep", "unsure"):
         raise ValueError("bad label")
     with _notes_lock:
         n = _notes(d)
@@ -332,12 +332,14 @@ def helpers_cached(max_age=60):
     return v
 
 
-def eye_review(limit=200):
+def eye_review(limit=200, pile=""):
     """Leads still to look at by eye (user, 2026-12-16; dashboard Review page): unknown leads (PASS/UNCHECKED, no known
-    match) of non-archived runs that have a picture and no label yet; newest night first, strongest first. Positions
-    are not sent (the page only shows the picture and a few numbers)."""
+    match) of non-archived runs (no test searches, user, 2026-12-22) that have a picture and no label yet; newest night first, strongest first. Positions
+    are not sent (the page only shows the picture and a few numbers).
+    pile "unsure": the leads marked "can't tell" instead (user, 2026-12-22). That mark only takes a lead off the list:
+    it still counts for the site, the follow-up and the links, and never as an example of real or junk."""
     from astropy.table import Table
-    todo, n = [], 0
+    todo, n, n_unsure = [], 0, 0
     for d in sorted(RUNS.iterdir(), key=lambda p: p.name):
         f = d / "candidates.ecsv"
         if not f.exists() or (d / "ARCHIVED").exists():
@@ -347,15 +349,22 @@ def eye_review(limit=200):
             t = Table.read(f)
         except Exception:
             continue
+        s = info.get("settings") or {}
+        if s.get("inject") or s.get("scramble"):    # test search: planted fakes / shuffled times, nothing to review
+            continue
         nts = _notes(d)
         labelled = {k for k, v in nts.items() if isinstance(v, dict) and v.get("label")}
         known = (lambda r: str(r["known"]).strip() not in ("", "--", "None", "0", "0.0", "nan")) \
             if "known" in t.colnames else (lambda r: False)
         for r in t:
             cid = int(r["id"])
-            if str(r["status"]) not in ("PASS", "UNCHECKED") or known(r) or str(cid) in labelled:
+            if str(r["status"]) not in ("PASS", "UNCHECKED") or known(r):
                 continue
-            if not (d / "cands" / f"{cid:04d}.png").exists():
+            unsure = (nts.get(str(cid)) or {}).get("label") == "unsure"
+            if not (unsure or str(cid) not in labelled) or not (d / "cands" / f"{cid:04d}.png").exists():
+                continue
+            n_unsure += unsure
+            if unsure != (pile == "unsure"):
                 continue
             n += 1
             todo.append(dict(run=d.name, id=cid, night=str(info.get("night", "")), ccd=info.get("ccdnum"),
@@ -364,7 +373,7 @@ def eye_review(limit=200):
                              rate=float(r["rate_arcsec_h"]) if "rate_arcsec_h" in t.colnames else None,
                              text=str((nts.get(str(cid)) or {}).get("text") or "")))    # kept when marking
     todo.sort(key=lambda x: (x["night"], x["lh"]), reverse=True)
-    return clean(dict(total=n, leads=todo[:limit]))
+    return clean(dict(total=n, unsure=n_unsure, leads=todo[:limit]))
 
 
 def archive_reason(d):
@@ -852,7 +861,13 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/run/"):
             return self._send(200, run_detail(urllib.parse.unquote(path[len("/api/run/"):])))
         if path == "/api/review":
-            return self._send(200, eye_review())
+            return self._send(200, eye_review(pile=(qs.get("pile") or [""])[0]))
+        if path == "/api/review/picture.png":
+            from .reviewpic import picture
+            p = safe_path(f"runs/{qs['run'][0]}/cands/{int(qs['id'][0]):04d}.png")
+            if not p.is_file():
+                raise FileNotFoundError(p.name)
+            return self._send(200, picture(p), "image/png")
         if path == "/api/links":
             lf = DATA / "links" / "links.ecsv"
             return self._send(200, clean(read_table(lf)[0]) if lf.exists() else [])

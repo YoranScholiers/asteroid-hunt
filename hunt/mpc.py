@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import requests
 from astropy.coordinates import SkyCoord
-from astropy.table import Table
+from astropy.table import Table, vstack
 from astropy.time import Time
 
 RUNS = Path("/data/runs")
@@ -167,7 +167,75 @@ def cnd_lines(lines, time_separation_s=60, angle_arcsec=5, log=print):
     return out
 
 
-def check_run(run, max_cands=200, log=print):
+def _merge_partial(run, info, cands, out, jpl_ok, cnd_ok, log):
+    """Write a check of chosen candidates into the run without touching any other row. Nothing is written unless
+    both JPL and the MPC answered: a failed lookup leaves the candidates unchecked."""
+    if not (jpl_ok and cnd_ok):
+        log("!! JPL or the MPC did not answer: nothing written, the chosen candidates stay unchecked")
+        return None
+    cf, mf = run / "candidates.ecsv", run / "mpc_check.ecsv"
+    mine = {int(r["id"]) for r in out}
+    if mf.exists():
+        old = Table.read(mf)
+        keep = old[[int(r["id"]) not in mine for r in old]]
+        merged = vstack([keep, out], metadata_conflicts="silent", join_type="outer")
+        merged.meta = dict(old.meta)                 # the whole run's record stays as it was
+    else:
+        merged = out.copy()
+        merged.meta = {}
+    merged.meta.setdefault("partial_checks", [])
+    merged.meta["partial_checks"] = list(merged.meta["partial_checks"]) + [
+        dict(time=time.time(), ids=sorted(mine), tmid=out.meta["tmid"], n_jpl=out.meta["n_jpl"])]
+    merged.sort("id")
+    newly = []
+    for col, dflt, dt in (("jpl_match", "", "U60"), ("jpl_possible", "", "U80"), ("mpc_dup", -1, None)):
+        if col not in cands.colnames:
+            cands[col] = [dflt] * len(cands)
+        elif dt and cands[col].dtype.kind == "U" and cands[col].dtype.itemsize < np.dtype(dt).itemsize:
+            cands[col] = cands[col].astype(dt)
+    for col, dt in (("status", "U12"), ("known", "U60")):
+        if col in cands.colnames and cands[col].dtype.kind == "U" and cands[col].dtype.itemsize < np.dtype(dt).itemsize:
+            cands[col] = cands[col].astype(dt)
+    by = {int(r["id"]): r for r in out}
+    for i in range(len(cands)):
+        r = by.get(int(cands["id"][i]))
+        if r is None:
+            continue
+        cands["jpl_match"][i] = r["jpl_match"]
+        cands["jpl_possible"][i] = r["jpl_possible"]
+        cands["mpc_dup"][i] = r["mpc_dup"]
+        if cands["status"][i] in ("PASS", "UNCHECKED"):
+            if r["jpl_match"]:
+                cands["status"][i] = "KNOWN"
+                cands["known"][i] = r["jpl_match"]
+                newly.append(f"#{r['id']}={r['jpl_match']}")
+            elif r["mpc_dup"]:
+                cands["status"][i] = "REPORTED"
+                newly.append(f"#{r['id']} already reported ({r['mpc_dup_desig'] or 'MPC obs'})")
+    merged.write(mf, overwrite=True)
+    cands.write(cf, overwrite=True)
+    info.setdefault("mpc_check_partial", []).append(dict(time=time.time(), ids=sorted(mine), jpl_ok=True,
+                                                         cnd_ok=True, changed=newly))
+    info["n_pass"] = int(sum(1 for s in cands["status"] if s in ("PASS", "UNCHECKED")))
+    info["known_recovered"] = sorted({str(k) for k, s in zip(cands["known"], cands["status"])
+                                      if s == "KNOWN" and str(k) not in ("", "--", "None")})
+    (run / "run.json").write_text(json.dumps(info, indent=1, default=str))
+    try:
+        from . import sanity
+        sanity.update(run, log=log)
+    except Exception as e:      # flags are advisory; never let them break the check
+        log(f"sanity flags failed: {e!r}")
+    log(f"MPC/JPL check of chosen candidates {sorted(mine)}: newly identified: {', '.join(newly) or 'none'}")
+    out.pprint(max_lines=20, max_width=200)
+    return out
+
+
+def check_run(run, max_cands=200, log=print, ids=None):
+    """JPL + MPC identity check of a run's candidates (the max_cands strongest). ids: check ONLY these candidates
+    (e.g. leads beyond the strongest 200, 2026-12-22): every other row of candidates.ecsv and mpc_check.ecsv stays
+    as it is, run.json's 'mpc_check' record of the whole run is kept (the partial check is added under
+    'mpc_check_partial'), and if JPL or the MPC does not answer nothing is written. Raises ValueError on an unknown
+    id or one whose status can't be checked."""
     run = Path(run if str(run).startswith("/") else RUNS / run)
     info = json.loads((run / "run.json").read_text())
     st = info.get("settings", {})
@@ -176,6 +244,15 @@ def check_run(run, max_cands=200, log=print):
         return None
     cf = run / "candidates.ecsv"
     cands = Table.read(cf)
+    if ids is not None:
+        pos = {int(c): i for i, c in enumerate(cands["id"])}
+        bad = [int(c) for c in ids if int(c) not in pos]
+        if bad:
+            raise ValueError(f"no such candidate(s) in {run.name}: {bad}")
+        bad = [int(c) for c in ids if cands["status"][pos[int(c)]] not in CHECK]
+        if bad:
+            raise ValueError(f"candidate(s) {bad} have a status that is not checked ({', '.join(CHECK)} only)")
+        return _check_selected(run, info, cands, sorted({pos[int(c)] for c in ids}), log, partial=True)
     sel, seen = [], set()
     for i in np.argsort(-np.asarray(cands["lh"], float)):     # strongest first
         if cands["status"][i] not in CHECK:
@@ -187,6 +264,11 @@ def check_run(run, max_cands=200, log=print):
             seen.add(kn)
         sel.append(int(i))
     sel = sorted(sel[:max_cands])
+    return _check_selected(run, info, cands, sel, log)
+
+
+def _check_selected(run, info, cands, sel, log, partial=False):
+    cf = run / "candidates.ecsv"
     if not sel:
         log("no passing/known candidates to check")
         return None
@@ -285,6 +367,8 @@ def check_run(run, max_cands=200, log=print):
                          mpc_dup_desig=",".join(d for d in dsig if d)[:120]))
     out = Table(rows=rows)
     out.meta.update(jpl_ok=jpl_ok, cnd_ok=cnd_ok, tmid=tmid, n_jpl=len(jpl), station=code)
+    if partial:
+        return _merge_partial(run, info, cands, out, jpl_ok, cnd_ok, log)
     out.write(run / "mpc_check.ecsv", overwrite=True)
     # annotate candidates.ecsv
     for col, dflt in (("jpl_match", ""), ("jpl_possible", ""), ("mpc_dup", -1)):   # -1 = not checked
