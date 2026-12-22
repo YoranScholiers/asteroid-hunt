@@ -134,3 +134,8 @@ tests/test_fuqueue_rounds.py and fail on the code before the fix.
   `cnd_midpoint`). The save is under the table lock, only if the table and the candidate list are unchanged, and
   history/ keeps the old copy. It sends no alerts, makes no drafts or follow-up pieces, and leaves run.json
   alone. Same-CCD looks of slow leads (recovery.ecsv) are never "too far apart".
+- Identity check of chosen candidates (2026-12-22). By default `mpc-check` checks only the 200 strongest
+  candidates of a run. `mpc-check RUN --ids N ...` checks the named ones as well, even beyond that limit, and
+  changes only their rows in candidates.ecsv and mpc_check.ecsv. The run's own `mpc_check` record stays as it
+  was, and the partial check is added under `mpc_check_partial`. If JPL or the MPC doesn't answer, nothing is
+  written. Unknown ids give an error. The candidate fingerprint stays the same, because only annotations change.

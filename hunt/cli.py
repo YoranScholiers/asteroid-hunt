@@ -1271,9 +1271,16 @@ def cmd_flags(a):
 
 def cmd_mpc_check(a):
     from . import mpc
+    if a.ids and len(a.runs) != 1:
+        raise SystemExit("--ids needs exactly one run")
     for r in a.runs:
         log = _log_to(RUNS / r / "mpc_check_log.txt")
-        mpc.check_run(r, log=log)
+        if a.ids:
+            if mpc.check_run(r, log=log, ids=a.ids) is None:
+                print("!! the identity check of the chosen candidates did not complete: nothing changed", flush=True)
+                sys.exit(1)
+        else:
+            mpc.check_run(r, log=log)
 
 
 def _loader_opts(o):
@@ -1552,6 +1559,8 @@ def main(argv=None):
     ci.set_defaults(func=cmd_colour_image)
     mc = sub.add_parser("mpc-check", help="JPL catalogue + MPC published-observation check of a run's candidates")
     mc.add_argument("runs", nargs="+")
+    mc.add_argument("--ids", type=int, nargs="+", help="check only these candidates (one run; also beyond the "
+                    "strongest 200); every other row stays as it is")
     mc.set_defaults(func=cmd_mpc_check)
 
     ex = sub.add_parser("export-site", help="read-only static copy of the results (for a public web server)")
