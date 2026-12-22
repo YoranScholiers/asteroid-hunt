@@ -29,7 +29,8 @@ Everything is one CCD of one night (one *unit*):
      clear night loses none. The noisiest go first, as long as they hold at most 5% of the night's signal together.
      Nights with only a few cloudy exposures (less than a third) are not touched. `run.json` `cleaning` records it with the version of the rules.
      A/B (version 3, 2026-12-22; 21 asteroid-speed searches on 4 cloudy nights, same fakes both ways): scrambled false
-     alarms 37 -> 16; fakes found only without / only with it 172 / 381; every expected known asteroid found by v3. But not
+     alarms 37 -> 16; fakes found only without / only with it 172 / 381; every expected known asteroid found by v3
+     (one search had no working lookup). But not
      on every night: 2019-07-08 gains ~0.3 mag and 2013-08-06 a little, 2019-07-06 is even, 2019-07-07 loses (52 / 15).
      An object that needs many images can also fall below the minimum number of images. So it stays off by default.
      `scripts/cloud_ab.py` shows which cached exposures look cloudy and compares searches with and without it.
