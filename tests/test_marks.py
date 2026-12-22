@@ -104,6 +104,22 @@ class TestReviewPage(unittest.TestCase):
             self.assertEqual((q["total"], [x["id"] for x in q["leads"]]), (1, [1]))   # 2 marked, 3 has no picture
             self.assertFalse({"ra_mid", "dec_mid"} & set(q["leads"][0]))
 
+    def test_cant_tell_has_its_own_pile_and_hides_nothing(self):
+        from hunt import dashboard as DB
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            d = _run(root, "r1", [1, 2, 3], junk=[3])
+            (d / "cands").mkdir()
+            for i in (1, 2, 3):
+                (d / "cands" / f"{i:04d}.png").write_bytes(b"png")
+            with mock.patch.object(DB, "RUNS", root), mock.patch.object(DB, "DATA", root.resolve()), \
+                    mock.patch.object(DB, "safe_path", lambda rel: root / rel.removeprefix("runs/")):
+                DB.save_note("r1", 2, "unsure", "")
+                q, u = DB.eye_review(), DB.eye_review(pile="unsure")
+            self.assertEqual((q["total"], q["unsure"], [x["id"] for x in q["leads"]]), (1, 1, [1]))
+            self.assertEqual([x["id"] for x in u["leads"]], [2])
+            self.assertEqual(marks.junk_ids("r1", root), {3})          # not junk: site and follow-up keep it
+
     def test_eye_review_leaves_out_test_searches(self):
         from hunt import dashboard as DB
         with tempfile.TemporaryDirectory() as t:

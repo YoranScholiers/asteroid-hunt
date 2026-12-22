@@ -407,7 +407,7 @@ pages.run = async (app, name, params) => {
         ["JPL catalogue", c.jpl_match ? esc(c.jpl_match) : c.jpl_possible ? `<span class="warnc">possibly ${esc(c.jpl_possible)}</span>` : (c.jpl_match===""?"no match":null)],
         ["MPC published obs.", c.mpc_dup ? `<span class="warnc">${fmt(c.mpc_dup,0)} near-duplicate(s): already reported</span>` : (c.mpc_dup===0?"none (not reported from these exposures)":null)]])}
         <p><a target="_blank" href="${runFile(`cands/${id4}_astrometry.csv`)}">per-epoch positions (CSV) ↗</a></p>
-        <div class="row" style="margin-top:10px">${["interesting","keep","artefact","known","follow-up","reported"].map(l =>
+        <div class="row" style="margin-top:10px">${["interesting","keep","artefact","unsure","known","follow-up","reported"].map(l =>
           `<button class="lab ${n.label===l?"primary":""}" data-l="${l}" title="${l==="artefact"?"junk: hidden from the public site and the follow-up; kept in the data; click again to undo":"click again to undo"}">${l==="artefact"?"junk":l}</button>`).join("")}</div>
         <textarea id="ntext" rows="3" style="width:100%;margin-top:8px" placeholder="note…">${esc(n.text||"")}</textarea>
         <div class="row" style="margin-top:6px"><button id="nsave">Save note</button><button id="nclear">Clear</button><span id="nmsg" class="small mute"></span></div>
@@ -717,26 +717,35 @@ pages.reports = async (app) => {
 };
 pages.review = async (app) => {
   // Look at leads one by one (user, 2026-12-16). J = junk (hidden from the site and the follow-up, data kept),
-  // K = keep (looked at, fine), S = skip for now, U = undo the last mark.
-  const q = await api("/api/review");
+  // K = keep (looked at, fine), T = can't tell (saved, own pile), S = skip for now (not saved), U = undo the last mark.
+  const pile = location.hash.includes("pile=unsure") ? "unsure" : "";
+  const q = await api("/api/review" + (pile ? "?pile=unsure" : ""));
   const file = (run, f) => `/files/${["runs", run, f].map(encodeURIComponent).join("/")}`;
   let i = 0, done = [], msg = "";
   const draw = () => {
     const c = q.leads[i];
-    app.innerHTML = `<div class="panel"><h2>Review leads</h2>
-      <p class="small mute">${q.total} unknown leads not looked at yet${q.total > q.leads.length ? ` (showing the first ${q.leads.length}: newest night, strongest first)` : ""}.
+    app.innerHTML = `<div class="panel"><h2>${pile ? "Leads you couldn't tell" : "Review leads"}</h2>
+      <p class="small">${pile ? `<a href="#/review">Back to the review list</a>` : `<a href="#/review?pile=unsure">Your "can't tell" pile (${q.unsure})</a>`}</p>
+      <p class="small mute">${q.total} ${pile ? `leads marked "can't tell"` : "unknown leads not looked at yet"}${q.total > q.leads.length ? ` (showing the first ${q.leads.length}: newest night, strongest first)` : ""}.
       Keys: <b>J</b> junk (leaves the public site and the follow-up; nothing is deleted, and if it later links up with
-      another night you are told), <b>K</b> keep, <b>S</b> skip, <b>U</b> undo the last one. ${done.length} marked this visit.</p>
+      another night you are told), <b>K</b> keep, <b>T</b> can't tell (goes to its own pile and doesn't come back here; nothing else changes), <b>S</b> skip for now (comes back), <b>U</b> undo the last one. ${done.length} marked this visit.</p>
       ${c ? `<p><b>${esc(c.night)}</b> · CCD ${esc(c.ccd)} · ${esc(c.mode || "")} · lead <a href="#/run/${encodeURIComponent(c.run)}?c=${c.id}">#${c.id}</a> ·
         score ${fmt(c.lh,1)} · mag ${fmt(c.mag,1)} · ${fmt(c.rate,1)} ″/h · ${i + 1} of ${q.leads.length}</p>
-        <img src="${file(c.run, `cands/${String(c.id).padStart(4, "0")}.png`)}" alt="stamps" style="max-width:100%;image-rendering:pixelated">
-        <p class="small mute">Top row: mean stack, median stack and each epoch along the track. Real: a compact dot in the stacks, seen in most
-        epochs. Junk: one bright epoch, a smear or streak, a star or galaxy residual, noise everywhere.</p>
+        <img src="/api/review/picture.png?run=${encodeURIComponent(c.run)}&id=${c.id}" alt="average, median and four quarters of the night" style="max-width:100%"
+          onerror="this.replaceWith('No large picture for this lead; see the single images below.')">
+        <p class="small mute">All images are lined up on the lead's own motion, so a real one stays in the centre (orange marks). <b>Real:</b> a small
+        round dot in the centre of average and median, with some light there in most quarters. For a faint one the single images look empty:
+        that is normal. <b>Junk:</b> light in one quarter only, a wide soft patch, a smear or streak, a dot off centre.
+        Dark blue = no usable data.</p>
+        <details ${localStorage.getItem("reviewSingles") === "0" ? "" : "open"} id="singles"><summary class="small">Single images (average and median are the first two at the bottom left; white = no data)</summary>
+        <img src="${file(c.run, `cands/${String(c.id).padStart(4, "0")}.png`)}" alt="stamps" style="max-width:100%;image-rendering:pixelated"></details>
         <div class="row"><button id="rj" class="danger">J · junk</button><button id="rk" class="primary">K · keep</button>
-        <button id="rs">S · skip</button><button id="ru" ${done.length ? "" : "disabled"}>U · undo</button><span class="small mute">${esc(msg)}</span></div>`
+        <button id="rt">T · can't tell</button><button id="rs">S · skip</button><button id="ru" ${done.length ? "" : "disabled"}>U · undo</button><span class="small mute">${esc(msg)}</span></div>`
       : `<p class="okc">Nothing left in this list.</p>${done.length ? `<button id="ru">U · undo the last one</button>` : ""}`}</div>`;
     if ($("#rj")) $("#rj").onclick = () => mark("artefact");
     if ($("#rk")) $("#rk").onclick = () => mark("keep");
+    if ($("#rt")) $("#rt").onclick = () => mark("unsure");
+    if ($("#singles")) $("#singles").ontoggle = e => localStorage.setItem("reviewSingles", e.target.open ? "1" : "0");
     if ($("#rs")) $("#rs").onclick = () => { i++; msg = ""; draw(); };
     if ($("#ru")) $("#ru").onclick = undo;
   };
@@ -744,22 +753,22 @@ pages.review = async (app) => {
   const mark = async (label) => {
     const c = q.leads[i];
     if (!c) return;
-    try { await save(c, label); done.push(i); i++; msg = label === "artefact" ? "marked junk" : "kept"; }
+    try { await save(c, label); done.push(i); i++; msg = {artefact: "marked junk", keep: "kept", unsure: "moved to your can't-tell pile"}[label]; }
     catch (e) { msg = e.message; }
     draw();
   };
   const undo = async () => {
     if (!done.length) return;
     const k = done.pop(), c = q.leads[k];
-    try { await save(c, ""); i = k; msg = "undone"; } catch (e) { msg = e.message; }
+    try { await save(c, pile); i = k; msg = "undone"; } catch (e) { msg = e.message; }
     draw();
   };
   const key = e => {
     if (!location.hash.startsWith("#/review")) return document.removeEventListener("keydown", key);
     if (e.target.matches("input, textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
-    if (e.repeat && "jksu".includes(k)) return e.preventDefault();      // a held-down key is one press, not many marks
-    if (k === "j") mark("artefact"); else if (k === "k") mark("keep");
+    if (e.repeat && "jkstu".includes(k)) return e.preventDefault();      // a held-down key is one press, not many marks
+    if (k === "j") mark("artefact"); else if (k === "k") mark("keep"); else if (k === "t") mark("unsure");
     else if (k === "s") { i++; msg = ""; draw(); } else if (k === "u") undo(); else return;
     e.preventDefault();
   };
