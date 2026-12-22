@@ -3,7 +3,9 @@
 # go on in between; the model is loaded for a turn and gone again after it. Nothing leaves the machine: the model
 # server runs without any network, the client shares its loopback.
 #   scripts/leadcheck_llm.sh <model.gguf> <mmproj.gguf> <tag> [extra leadcheck llm options]
-# Env: LLAMA_IMAGE (llama.cpp CUDA server, by digest), TURN_MIN (10), GAP_S (60), NGL (99), CTX (16384)
+# Env: LLAMA_IMAGE (llama.cpp CUDA server, by digest), TURN_MIN (10), GAP_S (60), NGL (99), CTX (16384),
+#      SRV_ARGS (more llama-server options), ONCE=1 (one turn only, for a trial with --limit: the loop would
+#      otherwise go on until every lead is done)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 MODEL=$(realpath "$1"); MMPROJ=$(realpath "$2"); TAG=$3; shift 3
@@ -25,13 +27,13 @@ turn() {
     -v /usr/lib/libnvidia-gpucomp.so:$H/libnvidia-gpucomp.so."$DRV":ro \
     -e LD_LIBRARY_PATH=$H:/app -v "$(dirname "$MODEL")":/models:ro "$LLAMA_IMAGE" \
     -m "/models/$(basename "$MODEL")" --mmproj "/models/$(basename "$MMPROJ")" --host 127.0.0.1 --port 8080 \
-    -ngl "${NGL:-99}" -c "${CTX:-16384}" -np 1 --jinja >/dev/null
+    -ngl "${NGL:-99}" -c "${CTX:-16384}" -np 1 --jinja ${SRV_ARGS:-} >/dev/null
   client() { docker run --rm --network "container:$SRV" --cpus 2 -e PYTHONPATH=/work -v "$PWD/hunt":/work/hunt:ro \
     -v "$DATA_DIR":/data:ro -v "$DATA_DIR/leadcheck":/data/leadcheck -w /work asteroid-hunt/kbmod:latest python "$@"; }
   local ok=
   for _ in $(seq 60); do
     docker exec "$SRV" true 2>/dev/null || break
-    docker logs "$SRV" 2>&1 | grep -q "server is listening" && { ok=1; break; }
+    docker logs "$SRV" 2>&1 | grep -E "server is listening|listening on http" >/dev/null && { ok=1; break; }
     sleep 3
   done
   [ -n "$ok" ] || { docker logs --tail 40 "$SRV"; echo "model server did not start"; return 3; }
@@ -47,6 +49,7 @@ while :; do
   flock -u 9; exec 9<&-
   [ $rc -eq 0 ] || exit $rc
   grep -q "^0 leads left" /tmp/leadcheck_turn_$$ && break
+  [ -z "${ONCE:-}" ] || break
   sleep "${GAP_S:-60}"
 done
 rm -f /tmp/leadcheck_turn_$$
