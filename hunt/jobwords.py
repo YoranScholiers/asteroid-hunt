@@ -13,6 +13,7 @@ User, 2026-12-22: "I feel like they just repeat", "jobs could be clearer, or at 
 import re
 from datetime import date
 
+from .names import parse_member
 from .status import WHAT
 
 # options of decam-run / cfht-run / decam-night and what they mean
@@ -335,7 +336,7 @@ def describe(job, log_head=""):
         n = len(_values(args))
         detail = f"{n} lead{'s' if n != 1 else ''}" if n else ""
     elif cmd == "ades-link":        # members are 'run#lead': without them a series of these looks like one job repeated
-        seen = [m.rsplit("#", 1) for m in _values(args) if "#" in m]
+        seen = [parse_member(m) for m in _values(args) if "#" in m]
         detail = " + ".join(f"#{i} of {_run_words(r)}" for r, i in seen if _run_words(r)) or "an object seen on several nights"
     elif cmd == "link":
         n = re.search(r"\((\d+) new result", label)

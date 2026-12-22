@@ -509,7 +509,7 @@ pages.jobs = async (app) => {
     <span id="fhelp" class="mute small"></span></div><div id="form" class="form" style="margin-top:12px"></div>
     <div class="cmd" id="preview" style="margin-top:10px"></div>
     <div class="row" style="margin-top:10px"><button class="primary" id="submit">Queue job</button><span id="msg" class="small"></span></div>
-    <p class="small mute">Jobs run one at a time. Searches also wait for the GPU if a command-line run is using it.</p></div>
+    <p class="small mute">At most two jobs run side by side, and only one of them uses the graphics card at a time.</p></div>
    <details class="card" id="jobhelp" style="margin-top:12px"><summary>What do these jobs mean?</summary><div id="jobhelpt" class="small" style="margin-top:8px"></div></details>
    <h3>Queue and history</h3><div id="jobs"></div>`;
   const runOpts = runs.map(r => `<option ${r.revetable?"":"data-old=1"}>${esc(r.name)}</option>`).join("");
