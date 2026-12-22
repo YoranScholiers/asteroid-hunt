@@ -207,6 +207,10 @@ to operate the project and the rules that are not in the README. Private/infra n
   into /data/runs (ORIGIN.json notes the worker; runs it already has are skipped), then queues `link`.
   `workserver.feed: true` makes the autopilot add new-field searches as units (decam:<night_ra_dec_cNN>:<tno|mba>)
   instead of a local decam-batch; failed units go to the plan's .failed (twice, so they're skipped).
+  LOST WORK (2026-12-21): the heartbeat answers {units, permits} still held (older servers: {}); the worker stops the
+  dashboard job when its unit is gone (step returns 'lost': no finish, no upload), and when only the permit is gone it
+  asks a new one at once, else stops the job and starts it again with a permit. Hub out of reach for PERMIT_S also stops
+  downloads. Ledger table `history` keeps claimed/resumed/expired/lost/done/failed/retry per unit (admin `/api/history`).
   Windows/Docker Desktop workers: deploy/windows/ (compose override with Docker's GPU access, RTX 50 = CUDA 12.8,
   sm_120; not tested on real hardware yet). New workers sign up with a one-time code (admin `/api/enroll-code`,
   `python -m hunt.collect --enroll-code <name>` on the home PC; `scripts/join.sh <server> <code>` on the worker

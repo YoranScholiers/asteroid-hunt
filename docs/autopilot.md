@@ -57,3 +57,18 @@ check, until they are validated:
   expected); the first test with 300 fakes showed no gain (too many fakes crowd one CCD). 0 false alarms.
   2019-07-06/07/08 c28: the search hits its result cap (2,000,000 raw) even with 100 fakes, so its depth (~23.3) is
   not valid: noisy nights flood the raw list. Needs a per-night weight or rejecting bad nights before stacking.
+  **Matched false-alarm comparison** (2026-12-21, `python -m hunt.mnreport [multi runs]`, read-only): a multi-night
+  stack tries far more tracks, so noise reaches higher scores; each side is judged above the highest PASSING score of
+  its own scrambled run (at least lh 10), depth m50 = 50% of its fakes pass above that. Single nights without a
+  scrambled run are marked `*` (plain lh 10: not matched, no gain given). Until 2026-12-21 `decam-multinight` did
+  not pass the image-cleaning options on (`--drop-noisy` default 0.2 was ignored; old runs used 'standard'); now each
+  night is cleaned like a single-night run and run.json has `cleaning` (+ `dropped_per_night`).
+  2019-08-31 + 09-01 c28 rerun with cleaning (`..._c28_clean`, `_clean_scr_scrambled`, `_clean_inj_inj300`, seed 1):
+  scrambled false alarms 5 -> 0, real passing leads 6 -> 2, Nereid still found; m50 24.88 (old 24.76) vs single
+  nights 24.25 / 24.91 (each above its own scrambled threshold): gain -0.03 mag, i.e. no deeper than the better
+  night alone (theory for a night 0.6 mag shallower: only ~+0.16). Both passing leads are one-night tracks (all
+  epochs from 31 Aug; the 1 Sep half expects lh ~2): a pass in a multi-night run is not multi-night evidence unless
+  epochs of two nights carry it. 2019-07-06/07/08 (8 CCDs, old cleaning, search capped): scrambled thresholds
+  10.7-37.2, m50 ~23.2 vs ~24.4 for 07-08 alone (plain cut): the capped 3-night search is worse than one good
+  night. 2025-10-11/13 VR: m50 26.42 vs 26.03 / 26.17 (singles not scramble-matched). So far the method only
+  helps when the nights are of similar depth and the search is not capped; it stays a prototype (ARCHIVED).

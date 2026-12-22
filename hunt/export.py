@@ -34,6 +34,8 @@ from pathlib import Path
 import numpy as np
 from astropy.table import Table
 
+from .sanity import read_candidates
+
 RUNS = Path("/data/runs")
 LINKS = Path("/data/links/links.ecsv")
 FINDS = Path("/data/finds.json")
@@ -248,7 +250,7 @@ def _load_runs():
         if _is_calib(i):
             calib.append(i)
             continue
-        c = Table.read(d / "candidates.ecsv") if (d / "candidates.ecsv").exists() else None
+        c = read_candidates(d / "candidates.ecsv") if (d / "candidates.ecsv").exists() else None
         i["_cands"] = c
         if c is not None:             # count from the list itself (older run.json could be stale)
             st = np.asarray(c["status"]).astype(str)
@@ -276,10 +278,10 @@ def _shown(run, cid, alias):
         return run, cid
     k = alias[run]
     try:
-        a = Table.read(RUNS / run / "candidates.ecsv")
+        a = read_candidates(RUNS / run / "candidates.ecsv")
         b = k["_cands"]
         r = a[a["id"] == cid][0]
-        d = np.hypot((np.asarray(b["ra_mid"], float) - float(r["ra_mid"])) * np.cos(np.radians(float(r["dec_mid"]))),
+        d = np.hypot(((np.asarray(b["ra_mid"], float) - float(r["ra_mid"]) + 180) % 360 - 180) * np.cos(np.radians(float(r["dec_mid"]))),
                      np.asarray(b["dec_mid"], float) - float(r["dec_mid"])) * 3600
         j = int(np.argmin(d))
         return (k["_dir"].name, int(b["id"][j])) if d[j] < 2.0 else (None, None)
@@ -313,12 +315,17 @@ def _lead_status(night, cid, lh, fol, ident, bad, codes):
     if cid in bad:
         return 5, "artefact (impossible motion)", "mute"
     if rec:
-        sa = rec[0]["same_as"]
+        if any(fu.get("duplicate") for fu in fl):
+            return 1, "2 nights · possible prior report", "mute"
+        sa = next((fu["same_as"] for fu in rec if fu["same_as"] and "unknown there too" not in fu["same_as"]),
+                  rec[0]["same_as"])
         who = sa.split(", ", 1)[1] if sa.startswith("= #") and ", " in sa else (sa.split(" (")[0] if sa else "")
         if who and who != "unknown there too":
             return 1, f"2 nights · {_short_id(who)}", "mute"
         if idt and idt != ID_NEW:
             return 1, f"2 nights · {_short_id(idt)}", "mute"
+        if not idt or any(fu.get("checked") is False for fu in rec):
+            return 1, "2 nights · checks incomplete", "mute"
         return 0, "2 nights · new?", "red"
     if idt and idt not in (ID_NEW, "identity check incomplete"):
         return 2, _short_id(idt), "mute"
@@ -445,7 +452,7 @@ def _trust(calib):
             continue
         f = i["_dir"] / "candidates.ecsv"
         try:
-            n = int(np.isin(np.asarray(Table.read(f)["status"]).astype(str), LEADS).sum()) if f.exists() else 0
+            n = int(np.isin(np.asarray(read_candidates(f)["status"]).astype(str), LEADS).sum()) if f.exists() else 0
         except Exception:
             continue
         k = (_night(i), int(i["ccdnum"]), _kind(i))
@@ -555,7 +562,7 @@ def _usable_look(r, cols, verdict):
     return True
 
 
-def _followups(d, leads_only=True):
+def _followups(d, leads_only=True, dashboard=False):
     """Lead id -> [dict(night, ccd, verdict, png)] from the run's other-night looks: recovery.ecsv (same CCD) and
     recovery_followup.ecsv (decam-followup: whichever CCD the lead moved to). Images: recovery/<id>_<night>[_f].png."""
     out = {}
@@ -575,7 +582,8 @@ def _followups(d, leads_only=True):
         if not f.exists():
             continue
         try:
-            t = Table.read(f)
+            from .provenance import current_rows
+            t = current_rows(d, Table.read(f))
         except Exception:
             continue
         for r in t:
@@ -601,23 +609,29 @@ def _followups(d, leads_only=True):
                 v = "unclear"
             fu = dict(night=night, filter=filt, verdict=v, snr=0.0 if nocontrol else snr,
                       usable=_usable_look(r, t.colnames, v),
-                      ccd=int(r["ccd"]) if "ccd" in t.colnames else None,
+                      ccd=int(r["ccd"]) if "ccd" in t.colnames else ccd0,
                       png=next((p for p in pngs if p.exists()), None), same_as="", other=None)
+            from .followup import dup_of, NO_DUP, NOT_CHECKED, midpoint_checked
+            dup = dup_of(r)
+            fu["duplicate"] = dup not in (NO_DUP, NOT_CHECKED)
+            fu["checked"] = dup == NO_DUP and midpoint_checked(r)
             if taken:      # no run name, no position: the other detection's number and night only
                 fu["same_as"] = f"another object (#{taken['id']} of {_day(night)}) was at that spot"
             if v in ("recovered", "inconclusive") and night != night0 and "ra_rec" in t.colnames \
                     and np.isfinite(r["ra_rec"]):
                 hit = _same_as(night, fu["ccd"], float(r["ra_rec"]), float(r["dec_rec"]), float(r["mjd_rec"]),
                                rate=rates.get(cid))
-                from .followup import dup_of, NO_DUP, NOT_CHECKED
-                dup = dup_of(r)
-                if not hit and dup not in (NO_DUP, NOT_CHECKED):    # MPC duplicate check at the other-night position
+                if fu["duplicate"]:    # MPC duplicate check at the other-night position
                     hit = (f"already reported by others ({dup.split(',')[0]})", None, None)
                 if hit:
                     fu["same_as"], fu["other"] = hit[0], ((hit[1], hit[2]) if hit[1] else None)
                     # the other night's own blind search detected something at the very spot the follow-up
-                    # points to: two independent methods agree, so it counts as found again
+                    # points to. These methods can share exposures.
                     fu["verdict"] = "recovered"
+            if dashboard:
+                # Kept private and never included in the exported object data.
+                fu["measurement"] = {col: r[col] for col in ("id", "status", "known", "n_exp", "dt_days",
+                                     "snr_exp", "control_p99", "flux_ratio", "offset_arcsec") if col in t.colnames}
             k = (cid, night, filt)
             lst = out.setdefault(cid, [])
             if k in seen:
@@ -652,7 +666,7 @@ def _same_as(night, ccd, ra, dec, mjd, rate=None):
     run, oid, st = m
     ident = _identity(RUNS / run).get(oid, "")
     who = ("already reported by others" if st == "REPORTED" else ident if ident and ident != ID_NEW
-           else "unknown there too" if st in ("PASS", "UNCHECKED") else ident)
+           else "unknown there too" if st in ("PASS", "UNCHECKED") else "catalogue match")
     return f"= #{oid} of {_day(night)}" + (f", {who}" if who else ""), run, oid
 
 
@@ -983,7 +997,8 @@ def _merge_same(leads, objs):
         if EV_RANK[b["ev"]] < EV_RANK[me["ev"]]:
             me.update(ev=b["ev"], sightings=b["sightings"], nights=b["nights"], filters=b["filters"], on=b["on"],
                       why=[f"same object as lead #{b['id']} of {b['day']}"] + b["why"])
-        if b["rank"] < me["rank"]:
+        # A stronger signal cannot clear a prior identity or incomplete check.
+        if b["rank"] < me["rank"] and me["rank"] not in (1, 2):
             me.update(st=b["st"], cls=b["cls"], grp=b["grp"], rank=b["rank"])
         if o:
             o["dl"] = [[a, (me["st"] if a == "Status" else f"{me['ev']}: " + "; ".join(me["why"]) if a == "Evidence"
@@ -1217,7 +1232,7 @@ def _testing(calib, real):
         rows = []
         for i in sorted(scr, key=_night, reverse=True):
             c = i["_dir"] / "candidates.ecsv"
-            n = int(np.isin(np.asarray(Table.read(c)["status"]).astype(str), LEADS).sum()) if c.exists() else ""
+            n = int(np.isin(np.asarray(read_candidates(c)["status"]).astype(str), LEADS).sum()) if c.exists() else ""
             rows.append([_date(_night(i)), _e(_detector(i)), _e(_kind(i)), n])
         parts.append("<h2>Scrambled time order</h2><p>We shuffle the times of the images, so nothing real can move "
                      "along a straight path any more, and search again. Every lead that still turns up is a false "
@@ -1248,6 +1263,10 @@ def _links_data(finds):
     t = Table.read(LINKS)
     if len(t) == 0 or "run" not in t.colnames:
         return []
+    from .names import member
+    from .provenance import link_identity, IDENTIFIED, UNKNOWN
+    from .submissions import own_members
+    own = own_members()
     rows = []
     for g in sorted(set(t["link"])):
         m = t[t["link"] == g]
@@ -1256,8 +1275,17 @@ def _links_data(finds):
         find = next((f for f in finds if f.get("image") and any(
             (str(r["run"]), int(r["id"])) == (f["image"]["run"], int(f["image"]["id"])) for r in m)), None)
         st = set(np.asarray(m["status"]).astype(str))
+        # links.ecsv keeps the identity at link time; a member identified since must not be shown as 'unconfirmed'
+        ident, why = link_identity(RUNS, [member(str(r["run"]), int(r["id"])) for r in m], own=own)
+        names_now = sorted({w.split("=", 1)[1] for v in why.values() for w in v
+                            if w.startswith(("known=", "jpl_match="))})
+        if not known and names_now:
+            known = ", ".join(names_now)
+        if ident == IDENTIFIED:
+            st.add("REPORTED")          # identified now without a designation: an MPC duplicate
         label = (known or (f'{find["title"]} (see Finds)' if find else None)
-                 or ("reported earlier by others" if "REPORTED" in st else "unconfirmed"))
+                 or ("reported earlier by others" if "REPORTED" in st else
+                     "not checked again yet" if ident == UNKNOWN else "unconfirmed"))
         rows.append([label, [_date(x) for x in sorted(set(np.asarray(m["night"]).astype(str)))], len(m)])
     return rows
 

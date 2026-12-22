@@ -49,7 +49,7 @@ def _stamp(run_info, c, row, ccd, half, max_exp, log):
     paths = D.fetch(ex, ccd, log=log)
     # offset of the measured position from the straight-line prediction (orbit curvature over a day)
     ra_p, dec_p = _predict(c, float(row["mjd_rec"]))
-    d_ra = (float(row["ra_rec"]) - ra_p) * np.cos(np.radians(dec_p))
+    d_ra = ((float(row["ra_rec"]) - ra_p + 180) % 360 - 180) * np.cos(np.radians(dec_p))
     d_dec = float(row["dec_rec"]) - dec_p
     dm = float(row["zp_offset"]) if np.isfinite(row["zp_offset"]) else np.nan
     cuts = []
@@ -146,7 +146,8 @@ def colour_image(run, cid, night=None, table="recovery_colours.ecsv", half=30, m
     info = json.loads((run / "run.json").read_text())
     cands = Table.read(run / "candidates.ecsv")
     c = cands[cands["id"] == cid][0]
-    t = Table.read(run / table)
+    from .provenance import current_rows
+    t = current_rows(run, Table.read(run / table))
     night = night or info["night"]
     rows = [r for r in t if int(r["id"]) == cid and str(r["night"]) == night and r["verdict"] == "recovered"]
     if not rows or "ra_rec" not in t.colnames:

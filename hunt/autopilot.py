@@ -107,7 +107,7 @@ def rank(cfg=None, exclude=()):
     for r in sorted(rows, key=lambda r: (r["night"], -r["n"])):     # deepest first per date: it is the one kept
         for f in fields:
             if abs(f[0]["dec"] - r["dec"]) < 0.1 and \
-                    abs(f[0]["ra"] - r["ra"]) * math.cos(math.radians(r["dec"])) < 0.1:
+                    abs((f[0]["ra"] - r["ra"] + 180) % 360 - 180) * math.cos(math.radians(r["dec"])) < 0.1:
                 f.append(r)
                 break
         else:
@@ -199,10 +199,13 @@ QUIET, NORMAL, HIGH, URGENT = 2, 3, 4, 5      # 2 = no sound/vibration; 5 = urge
 
 
 def notify(cfg, title, msg, log=print, priority=NORMAL, click=None):
-    """Push to ntfy. click = the page the phone opens when the message is tapped (ntfy 'Click' header)."""
-    log(f"notify (p{priority}): {title}: {msg}" + (f" [tap: {click}]" if click else ""))
+    """Push to ntfy. click = the page the phone opens when the message is tapped (ntfy 'Click' header).
+    Returns False when the push failed (ntfy down), else True (also when no ntfy_url is configured: nothing to
+    retry then)."""
+    log(f"notify (p{priority}): {title}: {msg}" + (f" [tap: {click}]" if click else ""))   # full text: private log
     if not cfg.get("ntfy_url"):
-        return
+        return True
+    title, msg = _public(title, msg)
     try:
         h = {"Title": title, "Tags": "telescope", "Priority": str(int(priority))}
         if click:
@@ -211,8 +214,30 @@ def notify(cfg, title, msg, log=print, priority=NORMAL, click=None):
             h["Authorization"] = f"Bearer {cfg['ntfy_token']}"
         req = urllib.request.Request(cfg["ntfy_url"], data=msg.encode(), headers=h)
         urllib.request.urlopen(req, timeout=20).read()
+        return True
     except Exception as e:
         log(f"ntfy failed: {e!r}")
+        return False
+
+
+TITLE_MAX, MSG_MAX = 120, 3500
+GENERIC = ("asteroid-hunt: something new", "Details on the dashboard (this message could not be checked for "
+           "private details, so its text is not sent).")
+
+
+def _public(title, msg):
+    """The last gate before a push leaves this computer (2026-12-22 review): run names, run#id leads, field keys,
+    coordinates and host paths become plain words or are removed (names.public_text), BEFORE the length cuts;
+    if that fails or anything is left, only a generic text is sent, never the original."""
+    try:
+        t = names.public_text(title)[:TITLE_MAX]
+        m = names.public_text(msg)[:MSG_MAX]
+        t, m = names.public_text(t), names.public_text(m)          # a cut can't leave a half name either
+        if names.is_public(t) and names.is_public(m):
+            return t, m
+    except Exception:
+        pass
+    return GENERIC
 
 
 # Daily digest (user, 2026-12-15: "too many useless notifs"): routine results (finished jobs, tests, follow-up
@@ -228,7 +253,7 @@ def digest(line, kind="job", log=print):
     try:
         DIGEST.parent.mkdir(parents=True, exist_ok=True)
         with DIGEST.open("a") as f:
-            f.write(json.dumps(dict(t=time.time(), kind=kind, line=line[:300])) + "\n")
+            f.write(json.dumps(dict(t=time.time(), kind=kind, line=line[:2000])) + "\n")   # private; cut when sent
     except OSError as e:
         log(f"digest write failed: {e!r}")
 
@@ -248,11 +273,11 @@ def send_digest(cfg, state, log=print, now=None):
     counts = {}
     for i in items:
         counts[i["kind"]] = counts.get(i["kind"], 0) + 1
-    names = dict(job="jobs finished", test="tests finished", followup="follow-up results", other="other notes")
-    head = ", ".join(f"{n} {names.get(k, k)}" for k, n in sorted(counts.items()))
-    lines = [i["line"] for i in items if i["kind"] != "test"][-DIGEST_LINES:]
+    kinds = dict(job="jobs finished", test="tests finished", followup="follow-up results", other="other notes")
+    head = ", ".join(f"{n} {kinds.get(k, k)}" for k, n in sorted(counts.items()))
+    lines = [names.public_text(i["line"])[:300] for i in items if i["kind"] != "test"][-DIGEST_LINES:]
     msg = head + ". Details on the dashboard." + ("\n- " + "\n- ".join(lines) if lines else "")
-    notify(cfg, "asteroid-hunt: daily summary", msg[:3500], log, QUIET)
+    notify(cfg, "asteroid-hunt: daily summary", msg, log, QUIET)
     DIGEST.write_text("")
     return True
 
@@ -279,6 +304,13 @@ def _new_links(state):
             continue          # already reported to the MPC (by someone, or by us)
         key = names.join_members((r["run"], r["id"]) for r in g)
         if key in seen:
+            continue
+        from .provenance import link_conflict, link_identity, OK
+        if link_conflict(DATA / "runs", g):
+            continue
+        # links.ecsv holds the identity AT LINK TIME: a member identified since (mpc-check) gets no alert and no
+        # draft; one that can't be read is withheld and looked at again next tick. Neither is claimed.
+        if link_identity(DATA / "runs", names.split_members(key))[0] != OK:
             continue
         seen.add(key)
         if any((DATA / "runs" / str(r) / "ARCHIVED").exists() for r in g["run"]):
@@ -314,14 +346,12 @@ def _links_message(links, queued_ok):
 
 def _links_text(links, queued_ok):
     if len(links) == 1:
-        key, nn, mag, rate = links[0]
-        return (f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h): {key}."
+        _, nn, mag, rate = links[0]
+        return (f"Unknown object linked over {nn} nights (mag {mag:.1f}, {rate:.1f}\"/h)."
                 + (" An ADES draft + orbit job is queued (Reports page when done)." if queued_ok else "")
                 + " Check the dashboard / Links page.")
-    fields = sorted({names.parse_member(names.split_members(k)[0])[0].rsplit("_c", 1)[0].replace("decam_", "") for k, *_ in links})
     mags = [m for _, _, m, _ in links]
-    return (f"{len(links)} unknown objects linked over several nights (mag {min(mags):.1f}-{max(mags):.1f}), "
-            f"field(s): {', '.join(fields)}."
+    return (f"{len(links)} unknown objects linked over several nights (mag {min(mags):.1f}-{max(mags):.1f})."
             + (" ADES drafts + orbits are queued (Reports page when done)." if queued_ok else "")
             + " Check the dashboard / Links page.")
 
@@ -357,12 +387,42 @@ def _job_summary(j, limit=350):
                 lines.append("verdicts: " + ", ".join(f"{k} {v}" for k, v in Counter(t["verdict"]).most_common()))
         except Exception:
             pass
-    if j.get("status") == "failed":
-        err = [ln for ln in tail if "Error" in ln or "error:" in ln or "!!" in ln]
-        if err:
-            lines.append(err[-1].strip()[:200])
+    if j.get("status") == "failed":       # never a raw log line in a push: one of a few plain reasons
+        lines = [failure_reason(j, tail)]
     msg = "\n".join(dict.fromkeys(lines))
     return msg[:limit] + ("..." if len(msg) > limit else "")
+
+
+REASONS = (     # (words in the log, plain reason): the first that matches; the full text stays in the job log
+    (("ArchiveDown", "archive unavailable", "unavailable (", "HTTPError", "ConnectionError", "Max retries"),
+     "an archive was unavailable"),
+    (("MemoryError", "out of memory", "OutOfMemory", "CUDA error: out of memory", "Killed"), "out of memory"),
+    (("can't read the current candidate",), "a linked candidate could not be read"),
+    (("images not cached", "are not cached", "not on disk", "FileNotFoundError", "No such file"), "files not on disk"),
+    (("Timeout", "timed out", "KeyboardInterrupt", "interrupted", "cancel"), "timed out or was interrupted"),
+)
+
+
+def failure_reason(j, tail=None):
+    """Plain reason for a failed job, from a fixed list (2026-12-22 review: a raw error line carried a run name)."""
+    if tail is None:
+        tail = _log_tail(j, 40)
+    text = "\n".join(tail[-40:])
+    if j.get("rc") in (-9, 137) and "Killed" not in text:
+        return "stopped (killed, probably out of memory)"
+    for words, reason in REASONS:
+        if any(w in text for w in words):
+            return reason
+    return "stopped with an error"
+
+
+def _failed_text(j):
+    from .jobwords import describe
+    try:
+        what = describe(j)["title"]
+    except Exception:
+        what = "a job"
+    return what, f"{failure_reason(j)}. Details on the dashboard, job {j.get('id', '?')}."
 
 
 ESC = DATA / "autopilot" / "escalations"     # queue/ (requests, written here), reports/ (written by the host)
@@ -383,6 +443,10 @@ def expected_outcome(j):
     These never escalate (user, 2026-12-19: the escalation queue filled with them)."""
     if j.get("cmd") == "ades-link" and j.get("rc") == NOT_MEASURABLE:
         return "one night too faint to measure (S/N < 5), no draft; the link is probably not real"
+    if j.get("cmd") == "ades-link" and j.get("rc") == IDENTIFIED_NOW:
+        return "a member was identified after linking (known or already reported), no draft"
+    if j.get("cmd") == "ades-link" and j.get("rc") == STALE_NOW:
+        return "a run was searched again after linking, no draft; the link is made again and judged afresh"
     miss = [ln for ln in _log_tail(j, 15) if OFFLINE_MISSING in ln] if j.get("status") == "failed" else []
     if miss:
         miss = miss[-1]
@@ -421,7 +485,7 @@ def push_escalation_reports(cfg, state, log=print):
             continue
         txt = f.read_text(errors="replace").strip()
         head = next((ln.strip("# ").strip() for ln in txt.splitlines() if ln.strip()), "report")
-        notify(cfg, f"asteroid-hunt: Claude looked into: {head}"[:120],
+        notify(cfg, f"asteroid-hunt: Claude looked into: {head}",       # notify cuts after removing private names
                txt[:900] + ("\n... (full report: autopilot/escalations/reports/" + f.name + ")" if len(txt) > 900 else ""),
                log, NORMAL)
         done.add(f.name)
@@ -447,6 +511,7 @@ def notify_jobs(cfg, state, jobs, log=print):
         what = j.get("label") or j["cmd"]
         exp = expected_outcome(j) if j["status"] == "failed" else None
         if exp:                      # an answer, not a breakdown (user, 2026-12-15 / 12-19: floods of FAILED pushes)
+            _unclaim_stale_link(j, state, log)
             digest(f"{what}: {exp}", "job", log)
             continue
         if j["status"] == "done":                 # routine: daily summary only
@@ -454,14 +519,16 @@ def notify_jobs(cfg, state, jobs, log=print):
             first = (_job_summary(j) or "").split("\n")[0]
             digest(f"{what}: {first}" if first else what, kind, log)
         else:
-            notify(cfg, f"asteroid-hunt: FAILED: {what}"[:120], f"{dur:.0f} min. " + (_job_summary(j) or "(no summary)"),
-                   log, NORMAL)
+            plain, why = _failed_text(j)          # no raw label or log line: run names hold the field's position
+            notify(cfg, f"asteroid-hunt: FAILED: {plain}", f"{dur:.0f} min. {why}", log, NORMAL)
         if j["status"] == "failed" and j.get("rc") != 3 and not j.get("cancel_requested"):
             request_escalation(j, "job failed", log)
     state["manual_jobs_notified"] = sorted(seen)[-500:]
 
 
 NOT_MEASURABLE = 4      # = cli.NOT_MEASURABLE (ades-link: too faint on one night)
+IDENTIFIED_NOW = 5      # = cli.IDENTIFIED_NOW (ades-link: a member was identified after linking)
+STALE_NOW = 6           # = cli.STALE_NOW (ades-link: a member's run was searched again since linking)
 
 
 class _StateLock:
@@ -511,6 +578,81 @@ def refresh_site(jobs, log=print):
         log(f"site export failed: {e!r}")
 
 
+def _link_rows(key):
+    """The rows of links.ecsv that make up the link with this member key now, or None if there is no such link."""
+    from astropy.table import Table
+    f = DATA / "links" / "links.ecsv"
+    if not f.exists():
+        return None
+    t = Table.read(f)
+    for lid in sorted(set(t["link"])):
+        g = t[t["link"] == lid]
+        if names.join_members((r["run"], r["id"]) for r in g) == key:
+            return g
+    return None
+
+
+def _expected_generations(rows, members):
+    """Each member's fingerprint as stored at link time (older links.ecsv without one: the run's fingerprint now)."""
+    from .provenance import generation
+    by = {names.member(r["run"], r["id"]): str(r["generation"]) for r in rows} if "generation" in rows.colnames else {}
+    return [by.get(m) or generation(DATA / "runs" / names.parse_member(m)[0]) for m in members]
+
+
+def _unclaim_stale_link(j, state, log):
+    """An automatic ades-link that stopped because a run was searched again: forget the link's claim, so the link,
+    once made afresh by `link`, is judged again (alert + draft) instead of staying silent for good."""
+    if j.get("cmd") != "ades-link" or j.get("rc") != STALE_NOW or "[autopilot]" not in (j.get("label") or ""):
+        return
+    args = j.get("args") or []
+    stop = args.index("--expect-generations") if "--expect-generations" in args else len(args)
+    try:
+        key = names.join_members(args[:stop])
+    except ValueError:
+        return
+    claimed = state.setdefault("links_notified", [])
+    if key in claimed:
+        claimed.remove(key)
+        log(f"link {key}: claim dropped after a stale draft job; judged again when linked afresh")
+
+
+def _dispatch_links(cfg, state, log):
+    links = _new_links(state)
+    queued = []
+    for key, nn, mag, rate in links:
+        try:     # measured astrometry (ADES draft, never submitted) + orbit, as a normal queued job
+            members = link_members(key)
+            from .followup import existing_draft, link_conflicts
+            have = existing_draft(members)
+            if have:          # same object as a draft we already have (renumbered after a re-search)
+                digest(f"link {', '.join(members)}: same object as draft {have}; no new draft", "job", log)
+                continue
+            for c in link_conflicts(members):      # a sighting another lead's follow-up also claims (2026-12-19)
+                digest(f"conflict, needs a look: {c}", "job", log)
+            from .provenance import link_conflict, link_identity, OK
+            rows = _link_rows(key)        # links.ecsv as it is NOW (a new `link` may have rewritten it)
+            if rows is None or link_conflict(DATA / "runs", rows):
+                state["links_notified"].remove(key)   # not claimed: judged again once the link is made afresh
+                log(f"link {key}: not queued, its members changed since linking (new search or other-night report)")
+                continue
+            ident, why = link_identity(DATA / "runs", members)     # can change after _new_links read it
+            if ident != OK:   # not claimed: an identified link stays quiet, an unreadable one is tried next tick
+                state["links_notified"].remove(key)
+                log(f"link {key}: not queued, member identity is {ident} now ({why})")
+                continue
+            # each member's candidate-list fingerprint at link time goes with the job: ades-link checks it again
+            # when it starts and before it writes the draft (a re-search can renumber tracks while the job waits)
+            submit("ades-link", members + ["--expect-generations"] + _expected_generations(rows, members),
+                   f"ADES draft + orbit, object over {nn} nights")
+            queued.append((key, nn, mag, rate))
+        except Exception as e:
+            state["links_notified"].remove(key)  # retry dispatch on the next notify tick
+            log(f"could not queue ades-link: {e!r}")
+    if queued:
+        notify(cfg, "asteroid-hunt: object on several nights" if len(queued) == 1 else
+               f"asteroid-hunt: {len(queued)} objects on several nights", _links_message(queued, True), log, HIGH)
+
+
 def _notify_tick(log):
     cfg = config()
     state = _load(STATE, {})
@@ -526,25 +668,7 @@ def _notify_tick(log):
         push_escalation_reports(cfg, state, log)
     except Exception as e:
         log(f"escalation reports: {e!r}")
-    links = _new_links(state)
-    queued_ok = True
-    for key, nn, mag, rate in links:
-        try:     # measured astrometry (ADES draft, never submitted) + orbit, as a normal queued job
-            members = link_members(key)
-            from .followup import existing_draft, link_conflicts
-            have = existing_draft(members)
-            if have:          # same object as a draft we already have (renumbered after a re-search)
-                digest(f"link {', '.join(members)}: same object as draft {have}; no new draft", "job", log)
-                continue
-            for c in link_conflicts(members):      # a sighting another lead's follow-up also claims (2026-12-19)
-                digest(f"conflict, needs a look: {c}", "job", log)
-            submit("ades-link", members, f"ADES draft + orbit, object over {nn} nights")
-        except Exception as e:
-            queued_ok = False
-            log(f"could not queue ades-link: {e!r}")
-    if links:
-        notify(cfg, "asteroid-hunt: object on several nights" if len(links) == 1 else
-               f"asteroid-hunt: {len(links)} objects on several nights", _links_message(links, queued_ok), log, HIGH)
+    _dispatch_links(cfg, state, log)
     try:                                      # what the MPC did with our reports (one cached lookup per day)
         from . import submissions
         _, changes = submissions.check(log=log)
@@ -599,11 +723,7 @@ def _tick(log, dry):
     now = datetime.now(timezone.utc)
     today = now.date().isoformat()
 
-    # 1. notifications
-    links = _new_links(state)
-    if links:
-        notify(cfg, "asteroid-hunt: object on several nights" if len(links) == 1 else
-               f"asteroid-hunt: {len(links)} objects on several nights", _links_message(links, False), log, HIGH)
+    # Only the notification worker claims links and queues their drafts.
     try:
         jobs = _api("/jobs")
     except Exception as e:
@@ -623,7 +743,8 @@ def _tick(log, dry):
                 elif expected_outcome(j):                 # an answer, not a breakdown: daily summary only
                     digest(f"{j.get('label')}: {expected_outcome(j)}", "job", log)
                 else:
-                    notify(cfg, "asteroid-hunt: job failed", f"{j.get('label')} (rc {j.get('rc')}), see {j.get('log')}", log)
+                    plain, why = _failed_text(j)
+                    notify(cfg, "asteroid-hunt: job failed", f"{plain} (started by the autopilot): {why}", log)
                     request_escalation(j, "autopilot job failed", log)
     state["jobs_seen"] = sorted(seen_jobs)[-500:]
 

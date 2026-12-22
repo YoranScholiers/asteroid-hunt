@@ -174,6 +174,48 @@ class TestExport(unittest.TestCase):
             self.assertRegex(js, rf'\["{g}", "')
 
 
+class TestEmptySearch(TestExport):
+    """A search that found nothing saved candidates.ecsv as a table WITHOUT columns (2015-02 RA 150 field,
+    2026-12-20); every export then stopped with KeyError('status') and the site stayed old for two days.
+    It inherits every TestExport test: with such a run beside it, the normal run exports exactly as before."""
+    EMPTY = "decam_2015-02-09_150.1_+2.2_c34"
+
+    def setUp(self):
+        super().setUp()
+        d = self.X.RUNS / self.EMPTY
+        d.mkdir()
+        (d / "run.json").write_text(json.dumps(dict(          # no 'flags' yet: export computes them first
+            survey="decam", night="2015-02-09", ccdnum=34, filter="VR", epochs=20, maglim_median=24.0, mode="tno",
+            ra=150.1, dec=2.2, settings=dict(vmin_arcsec_h=1, vmax_arcsec_h=10), finished=1.)))
+        (d / "candidates.ecsv").write_text("# %ECSV 1.0\n# ---\n# datatype: []\n# schema: astropy-2.0\n\n")
+        self.raw = (d / "candidates.ecsv").read_bytes()
+
+    def test_empty_search_counts_and_normal_run_unchanged(self):
+        self.X.export(self.out, log=lambda *a: None)
+        files = self.texts()
+        self.assertEqual(sorted(l["id"] for l in json.loads(files["data/leads.json"])), [1])   # normal run as before
+        night = json.loads(files["data/nights/2015-02-09.json"])                               # searched, 0 leads
+        self.assertEqual(len(night["searches"]), 1)
+        self.assertIn("data/nights/2019-08-31.json", files)
+        real, calib, alias = self.X._load_runs()
+        self.assertEqual(self.X.leaks(files, real), [])                    # (export itself refuses on a leak)
+        self.assertEqual(sorted(i["_dir"].name for i in real), sorted([RUN, self.EMPTY]))
+        for text in files.values():
+            self.assertNotIn(self.EMPTY, text)
+        d = self.X.RUNS / self.EMPTY
+        self.assertEqual((d / "candidates.ecsv").read_bytes(), self.raw)                       # file left as it is
+        info = json.loads((d / "run.json").read_text())
+        self.assertEqual((info["night"], info["survey"], info["finished"]), ("2015-02-09", "decam", 1.))  # kept
+        self.assertIn("flags", info)
+
+    def test_read_candidates(self):
+        from hunt.sanity import read_candidates
+        t = read_candidates(self.X.RUNS / self.EMPTY / "candidates.ecsv")
+        self.assertEqual(len(t), 0)
+        self.assertTrue({"id", "status", "known", "ra_mid", "dec_mid"} <= set(t.colnames))
+        self.assertEqual(list(read_candidates(self.X.RUNS / RUN / "candidates.ecsv")["id"]), [1, 2, 3])
+
+
 class TestEvidence(unittest.TestCase):
     """The evidence levels (export._evidence) on hand-made sightings."""
     def setUp(self):

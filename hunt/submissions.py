@@ -45,6 +45,13 @@ def load():
     return _load(SUBS, [])
 
 
+def own_members():
+    """'run#id' leads of our own MPC reports: registered submissions + the dashboard's 'submitted' marks."""
+    out = {m for e in load() if isinstance(e, dict) for m in (e.get("members") or [])}
+    marks = _load(DATA / "submitted.json", {})
+    return out | (set(marks) if isinstance(marks, dict) else set())
+
+
 def parse_ack(text):
     """Observation IDs and the submission ID from the MPC's acknowledgement (e-mail or web page text)."""
     sub = SUBID_RE.search(text)

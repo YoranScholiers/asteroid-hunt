@@ -17,6 +17,10 @@ Downloads: a unit whose kind fetches images (DOWNLOAD_ARCHIVE) waits for a permi
 before it is queued, and holds it (renewed by the heartbeat) until the job ends. The server hands out at most one
 permit per archive over ALL workers, so more PCs never means more load on an archive. `--offline` runs need none.
 
+Sleeping: a claim (3 h) or permit (30 min) runs out while this PC sleeps. The first heartbeat after it wakes tells
+what it still holds: a job whose unit is gone is stopped and dropped (no upload, no report); one that only lost its
+permit goes on if it gets a new permit at once, else it is stopped and started again when it has one.
+
 Job reports sent back are fixed fields only (job status, exit code, duration, job id): never log text.
 
 config (mode 600, never in git):
@@ -38,7 +42,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from .ledger import KINDS
+from .ledger import KINDS, PERMIT_S
 
 SAFE_ARG = re.compile(r"^[A-Za-z0-9_.+:=,-]{1,120}$")
 REFUSED_FLAGS = {"--out", "--save", "--header", "--table", "--sequences"}     # flags that name files
@@ -49,6 +53,7 @@ MAX_ARGS = 60
 DOWNLOAD_ARCHIVE = {"decam-run": "noirlab", "decam-night": "noirlab", "followup-next": "noirlab", "colour-image": "noirlab", "cfht-run": "cadc"}
 HEARTBEAT_S = 300
 JOB_POLL_S = 30
+STOP_POLL_S = 5                    # while waiting for a job we stopped
 LABEL_TAG = "[worker]"
 
 
@@ -146,6 +151,9 @@ class Dashboard:
     def submit(self, cmd, args, label):
         return _post(f"{self.url}/api/jobs", dict(cmd=cmd, args=args, label=label), self.token)["id"]
 
+    def cancel(self, jid):
+        return _post(f"{self.url}/api/jobs/{jid}/cancel", {}, self.token)
+
     def paused(self):
         """The owner pressed 'Pause GPU' on this machine's dashboard (older dashboards: never paused)."""
         try:
@@ -169,75 +177,144 @@ class Worker:
         self.now, self.sleep, self.log = now, sleep, log
         self.claims, self.permits = [], []
         self.last_beat = 0
+        self.permit_seen = 0               # when the server last confirmed our permit
         self.state = "idle"
 
     def beat(self, force=False):
-        if not force and self.now() - self.last_beat < HEARTBEAT_S:
+        """Tell the server this worker is alive. Its answer says which units and permits are still ours; the others
+        (they ran out while this machine slept) leave self.claims / self.permits, and run_unit stops their work."""
+        t = self.now()
+        if not force and t - self.last_beat < HEARTBEAT_S:
             return
         try:
-            self.server("heartbeat", dict(status=dict(state=self.state, units=len(self.claims)),
-                                          renew=self.claims, permits=self.permits))
-            self.last_beat = self.now()
+            r = self.server("heartbeat", dict(status=dict(state=self.state, units=len(self.claims)),
+                                              renew=self.claims, permits=self.permits))
         except (OSError, ValueError) as e:            # server away: keep working, the claim lasts 3 h
             self.log(f"heartbeat failed: {e.__class__.__name__}")
+            return
+        self.last_beat = self.permit_seen = t
+        if "units" in r:                              # (a server from before 2026-12-21 answers {})
+            self.claims = [k for k in self.claims if k in r["units"]]
+            self.permits = [p for p in self.permits if p in r["permits"]]
 
-    def _wait_permit(self, archive):
-        while True:
-            r = self.server("permit", dict(archive=archive))
-            if r.get("permit"):
-                return r["permit"]
+    def _ask_permit(self, archive):
+        """One request for a download permit. Returns None if we have it now, else the seconds to wait."""
+        t = self.now()
+        r = self.server("permit", dict(archive=archive))
+        if not r.get("permit"):
+            return max(5, min(300, int(r.get("wait") or 60)))
+        self.permits, self.permit_seen = [r["permit"]], t
+        return None
+
+    def _wait_permit(self, key, archive):
+        """Wait for a download permit. False if the unit itself was lost meanwhile."""
+        while key in self.claims:
+            wait = self._ask_permit(archive)
+            if wait is None:
+                return True
             self.state = f"waiting for {archive}"
             self.beat()
-            self.sleep(max(5, min(300, int(r.get("wait") or 60))))
+            self.sleep(wait)
+        return False
+
+    def _may_download(self, archive):
+        """Do we hold a valid permit? A lost one is asked for again at once, so a job only stops when another
+        worker is downloading. If the server can't be reached for PERMIT_S (e.g. a laptop away from home), the
+        permit has run out there too: no more downloading."""
+        if self.permits and self.now() - self.permit_seen < PERMIT_S:
+            return True
+        self.permits = []
+        try:
+            return self._ask_permit(archive) is None
+        except (OSError, ValueError):
+            return False
+
+    def _watch(self, key, jid, archive):
+        """Follow a job until it ends, and stop it when its unit or its download permit is lost.
+        Returns (the job or None, what was lost: None, 'unit' or 'permit')."""
+        lost = None
+        while True:
+            j = self.dash.status(jid)
+            if not j or j["status"] not in ("queued", "running"):
+                return j, lost
+            if lost is None:
+                self.beat()
+                if key not in self.claims:
+                    lost = "unit"
+                elif archive and not self._may_download(archive):
+                    lost = "permit"
+                if lost:
+                    self.log(f"{key}: this machine lost the {lost} (asleep or offline too long): stopping job {jid}")
+            if lost:
+                try:
+                    self.dash.cancel(jid)
+                except (OSError, ValueError) as e:        # tried again until the job has ended
+                    self.log(f"{key}: could not stop job {jid} ({e.__class__.__name__})")
+            self.sleep(STOP_POLL_S if lost else JOB_POLL_S)
+
+    def _dropped(self, key):
+        self.log(f"{key}: no longer this machine's unit, dropped")
+        return "lost"
+
+    def _finish(self, key, **report):
+        try:
+            return self.server("finish", dict(key=key, **report))["status"]
+        except urllib.error.HTTPError as e:
+            if e.code != 403:
+                raise
+            return self._dropped(key)                     # 403: another worker has it (or had it) by now
 
     def run_unit(self, unit):
-        """Run one claimed unit through the dashboard queue and report it. Returns the status sent."""
+        """Run one claimed unit through the dashboard queue and report it. Returns the status sent, or 'lost' if the
+        unit was no longer ours (then nothing is reported or uploaded)."""
         key = unit["key"]
         why = check_unit(unit, self.kinds)
         if why:
             self.log(f"refused {key}: {why}")
-            return self.server("finish", dict(key=key, ok=False, error=f"refused by worker: {why}"))["status"]
-        self.claims.append(key)
-        permit = None
+            return self._finish(key, ok=False, error=f"refused by worker: {why}")
+        self.claims = [key]
         try:
             arch = needs_archive(unit)
-            if arch:
-                permit = self._wait_permit(arch)
-                self.permits.append(permit)
-            t0 = self.now()
-            label = f"{LABEL_TAG} {unit.get('label') or unit['kind']}"[:200]
-            try:
-                jid = self.dash.submit(unit["kind"], unit["args"], label)
-            except urllib.error.HTTPError as e:      # the dashboard refused the job (e.g. it runs older code):
-                if not 400 <= e.code < 500:          # report it, so the unit goes to another machine first
-                    raise
-                self.log(f"{key}: dashboard refused the job (HTTP {e.code})")
-                return self.server("finish", dict(key=key, ok=False,
-                                                  error=f"dashboard refused the job: HTTP {e.code}"))["status"]
-            self.state = "running"
-            self.log(f"{key}: job {jid}")
-            self.beat(force=True)
-            while True:
-                j = self.dash.status(jid)
+            t0 = None
+            while True:                                   # again only after a job was stopped for a lost permit
+                if arch and not self.permits and not self._wait_permit(key, arch):
+                    return self._dropped(key)
+                self.state = "running"
+                self.beat(force=True)                     # never start a unit we lost while waiting
+                if key not in self.claims:
+                    return self._dropped(key)
+                if arch and not self.permits:
+                    continue
+                t0 = t0 or self.now()
+                label = f"{LABEL_TAG} {unit.get('label') or unit['kind']}"[:200]
+                try:
+                    jid = self.dash.submit(unit["kind"], unit["args"], label)
+                except urllib.error.HTTPError as e:      # the dashboard refused the job (e.g. it runs older code):
+                    if not 400 <= e.code < 500:          # report it, so the unit goes to another machine first
+                        raise
+                    self.log(f"{key}: dashboard refused the job (HTTP {e.code})")
+                    return self._finish(key, ok=False, error=f"dashboard refused the job: HTTP {e.code}")
+                self.log(f"{key}: job {jid}")
+                j, lost = self._watch(key, jid, arch)
                 st = j["status"] if j else "lost"
-                if st not in ("queued", "running"):
-                    break
-                self.beat()
-                self.sleep(JOB_POLL_S)
+                if lost == "permit" and st == "cancelled":
+                    continue                              # still our unit: new permit, then the job again
+                break
+            self.beat(force=True)                         # the machine may have slept while the job ended
+            if key not in self.claims:
+                return self._dropped(key)
             ok = st == "done"
             result = dict(job=jid, status=st, rc=(j or {}).get("rc"), seconds=round(self.now() - t0))
             if ok:
                 result["uploaded"] = self._upload(unit)
-            return self.server("finish", dict(key=key, ok=ok, result=result,
-                                              error=None if ok else f"job {st}"))["status"]
+            return self._finish(key, ok=ok, result=result, error=None if ok else f"job {st}")
         finally:
-            if permit:
+            for permit in self.permits:
                 try:
                     self.server("release", dict(permit=permit))
                 except (OSError, ValueError):
                     pass                                  # it expires by itself
-                self.permits.remove(permit)
-            self.claims.remove(key)
+            self.claims, self.permits = [], []
             self.state = "idle"
 
     def _upload(self, unit):

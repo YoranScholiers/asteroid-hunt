@@ -23,6 +23,22 @@ MANY = {("decam", "slow"): 5, ("decam", "fast"): 40, ("cfht", "slow"): 5, ("cfht
 SLOW_MAX_ARCSEC_H = 10.0
 
 
+# columns every reader may expect; a search that found nothing can write a table with no columns at all
+CANDIDATE_COLUMNS = {"id": int, "status": "U12", "known": "U40", "mjd_mid": float, "ra_mid": float, "dec_mid": float,
+                     "ra_rate": float, "dec_rate": float, "lh": float, "mag": float}
+
+
+def read_candidates(path):
+    """candidates.ecsv as a Table. A search that found nothing may have saved an empty table without columns
+    (2015-02 RA 150 field, 2026-12-20): it reads as an empty list WITH the usual columns, so the run counts as
+    searched with 0 candidates instead of breaking every reader. The file itself is not changed."""
+    t = Table.read(path)
+    if not len(t):
+        for name, dtype in CANDIDATE_COLUMNS.items():
+            if name not in t.colnames:
+                t[name] = np.zeros(0, dtype=dtype)
+    return t
+
 def _speed_range(info):
     """Searched speed range in arcsec/h and its class ('slow' = TNO speeds)."""
     s = info.get("settings", {})
@@ -107,7 +123,7 @@ def compute(run):
     # ---- candidates
     cf = run / "candidates.ecsv"
     if cf.exists() and not calib:
-        c = Table.read(cf)
+        c = read_candidates(cf)
         status = np.asarray(c["status"]).astype(str)
         unk = c[np.isin(status, ["PASS", "UNCHECKED"])]
         n = len(unk)

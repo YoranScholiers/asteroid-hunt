@@ -65,6 +65,14 @@ def _psi_phi(diff, var, sigma):
     return psi, phi
 
 
+def _select_epochs(psis, phis, xy, mjds, on):
+    """Use one selection for images, control boxes, plots and the reported epoch."""
+    if not len(psis) == len(phis) == len(xy) == len(mjds) == len(on):
+        raise ValueError("inconsistent recovery epoch counts")
+    indices = np.flatnonzero(on)
+    return ([psis[i] for i in indices], [phis[i] for i in indices], xy[on], mjds[on])
+
+
 def _box_stack(psis, phis, xy, half):
     """Stack psi and phi over epochs along the predicted pixel positions xy (E,2) for every integer offset
     in a (2 half + 1)^2 box. Returns (snr, flux, phi_sum, n_epochs) maps; NaN where poorly covered.
@@ -75,7 +83,7 @@ def _box_stack(psis, phis, xy, half):
     n = 2 * half + 1
     H, W = psis[0].shape
     Ps, Fs = [], []
-    for psi, phi, (x, y) in zip(psis, phis, xy):
+    for psi, phi, (x, y) in zip(psis, phis, xy, strict=True):
         ix, iy = int(round(x)), int(round(y))
         x0, y0 = ix - half, iy - half
         if x0 < 0 or y0 < 0 or x0 + n > W or y0 + n > H:
@@ -194,6 +202,8 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
     if info.get("survey") != "decam":
         raise SystemExit("recovery is implemented for DECam runs")
     ccdnum = int(ccd or info["ccdnum"])
+    from .provenance import manifest_id, track_id
+    manifest = manifest_id(run)
     disc = json.loads((run / "exposures.json").read_text())
     filt = disc[0]["filter"]
     cands = Table.read(run / "candidates.ecsv")
@@ -317,8 +327,8 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             half = int(np.ceil(_tol_arcsec(rate, dt_d) / D.PIXSCALE))
             on = (x > half) & (x < W - half) & (y > half) & (y < H - half)
             kn = str(c["known"]) if "known" in c.colnames else ""
-            row = dict(id=int(c["id"]), status=str(c["status"]), known="" if kn in ("--", "None") else kn,
-                       night=night, filter=f, n_exp=len(mjds), dt_days=round(dt_d, 3), box_arcsec=round(half * D.PIXSCALE, 1),
+            row = dict(id=int(c["id"]), track_id=track_id(c, manifest), status=str(c["status"]), known="" if kn in ("--", "None") else kn,
+                       night=night, filter=f, n_exp=0, n_available=len(mjds), dt_days=round(dt_d, 3), box_arcsec=round(half * D.PIXSCALE, 1),
                        mag_disc=float(c["mag"]))
             empty = dict(snr=np.nan, snr_exp=np.nan, flux_ratio=np.nan, mag=np.nan, offset_arcsec=np.nan,
                          control_p99=np.nan, p_value=np.nan, zp_offset=dm, mag_cal=np.nan,
@@ -326,12 +336,14 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             if not on.any():
                 rows.append(dict(row, verdict="off CCD", **empty))
                 continue
+            ps, fs, track, times = _select_epochs(psis, phis, xy, mjds, on)
+            row["n_exp"] = len(times)
             if own:
-                move = rate * float(mjds.max() - mjds.min()) * 24
+                move = rate * float(times.max() - times.min()) * 24
                 if move < MIN_MOVE_FWHM * 2.355 * s_t * D.PIXSCALE:
                     rows.append(dict(row, verdict="too slow for a same-night template", **empty))
                     continue
-            snr, flux, F, E, _ = _box_stack(psis, phis, xy[on], half)
+            snr, flux, F, E, _ = _box_stack(ps, fs, track, half)
             # empirical noise scaling (reprojection correlates pixels) and look-elsewhere control:
             # the same box statistic at random places. A control box must be about as usable as the target box:
             # a fixed "> 70% unblanked" threw every control away in crowded fields (2022-08-24/27: ~45% usable),
@@ -340,8 +352,8 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             ctrl, ctrl_all = [], []
             for _ in range(n_control):
                 ox, oy = rng.uniform(half + 50, W - half - 50), rng.uniform(half + 50, H - half - 50)
-                cxy = xy[on] - xy[on].mean(0) + [ox, oy]
-                cs, _, _, _, cp = _box_stack(psis, phis, cxy, half)
+                cxy = track - track.mean(0) + [ox, oy]
+                cs, _, _, _, cp = _box_stack(ps, fs, cxy, half)
                 if np.isfinite(cs).any() and np.isfinite(cs).mean() >= need:
                     ctrl.append(np.nanmax(cs))
                     ctrl_all.append(cp[np.isfinite(cp)].ravel()[::7])   # noise scale from the plain stack
@@ -370,21 +382,22 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             verdict = judge(peak, p99, fr, lo, hi, at_edge, snr_exp)
             mag = float(c["mag"]) - 2.5 * np.log10(fr) if fr > 0 else np.nan
             # where the best offset puts the object at the mean time of the epochs on the CCD (linear motion)
-            pos = wcs.pixel_to_world(*(xy[on].mean(0) + [ix - half, iy - half]))
+            pos = wcs.pixel_to_world(*(track.mean(0) + [ix - half, iy - half]))
             rows.append(dict(row, verdict=verdict, snr=round(peak, 2), snr_exp=round(snr_exp, 2),
                              flux_ratio=round(fr, 2),
                              mag=round(mag, 2), zp_offset=dm, mag_cal=round(mag + dm, 2),
                              ra_rec=round(float(pos.ra.deg), 6), dec_rec=round(float(pos.dec.deg), 6),
-                             mjd_rec=round(float(np.mean(mjds[on])), 5),
+                             mjd_rec=round(float(np.mean(times)), 5),
                              offset_arcsec=round(float(np.hypot(ix - half, iy - half) * D.PIXSCALE), 2),
                              control_p99=round(p99, 2), p_value=round(pval, 4), at_edge=bool(at_edge),
                              # display only (site): how much of the box / of the predicted spot is blanked
                              masked_frac=round(float(np.mean(~np.isfinite(snr_n))), 3),
                              masked_centre=round(float(np.mean(~np.isfinite(
                                  snr_n[max(half - 2, 0):half + 3, max(half - 2, 0):half + 3]))), 3)))
-            _plot(run / "recovery" / (f"{int(c['id']):04d}_{night}" + (f"_{f}" if own else "") + ".png"), psis, phis,
-                  xy[on], half, ix - half, iy - half, snr_n, f"#{int(c['id'])} {night} {f}: {verdict}  S/N {peak:.1f} (expected {snr_exp:.1f}, "
+            _plot(run / "recovery" / (f"{int(c['id']):04d}_{night}" + (f"_{f}" if own else "") + ".png"), ps, fs,
+                  track, half, ix - half, iy - half, snr_n, f"#{int(c['id'])} {night} {f}: {verdict}  S/N {peak:.1f} (expected {snr_exp:.1f}, "
                                      f"control 99% {p99:.1f})  flux ratio {fr:.2f}")
+        ps = fs = None
         del psis, phis
     if fetch_only:
         log(f"recovery downloads ready; archive usage {D.usage()}")
@@ -409,7 +422,7 @@ def _plot(path, psis, phis, xy, half, dx, dy, snr_n, title, r=20):
     # S/N-weighted stack of matched-filter flux around the best position
     P = np.zeros((2 * r + 1, 2 * r + 1))
     F = np.zeros_like(P)
-    for psi, phi, (x, y) in zip(psis, phis, xy):
+    for psi, phi, (x, y) in zip(psis, phis, xy, strict=True):
         ix, iy = int(round(x)) + dx, int(round(y)) + dy
         if r <= ix < psi.shape[1] - r and r <= iy < psi.shape[0] - r:
             P += psi[iy - r:iy + r + 1, ix - r:ix + r + 1]

@@ -41,14 +41,14 @@ class LocalServer:
             self.l.release(self.name, body["permit"])
             return {}
         if path == "heartbeat":
-            self.l.heartbeat(self.name, body.get("status"), body.get("renew", []), body.get("permits", []))
-            return {}
+            return self.l.heartbeat(self.name, body.get("status"), body.get("renew", []), body.get("permits", []))
         raise KeyError(path)
 
 
 class FakeDash:
     def __init__(self, clock, polls=2, final="done"):
         self.clock, self.polls, self.final, self.jobs = clock, polls, final, []
+        self.at = {}                       # poll number -> something that happens then (e.g. the PC sleeps)
 
     def submit(self, cmd, args, label):
         self.jobs.append(dict(cmd=cmd, args=args, label=label, n=0))
@@ -56,8 +56,16 @@ class FakeDash:
 
     def status(self, jid):
         j = self.jobs[int(jid[3:]) - 1]
+        if j.get("cancelled"):
+            return dict(id=jid, status="cancelled", rc=-15)
         j["n"] += 1
+        if j["n"] in self.at:
+            self.at.pop(j["n"])()
         return dict(id=jid, status="running" if j["n"] <= self.polls else self.final, rc=0)
+
+
+    def cancel(self, jid):
+        self.jobs[int(jid[3:]) - 1]["cancelled"] = True
 
 
 class TestCheckUnit(unittest.TestCase):
@@ -156,6 +164,125 @@ class TestWorker(unittest.TestCase):
         polls = int(5 * 3600 / worker.JOB_POLL_S)                        # 5 h, longer than claim and permit
         w, _ = self.mk(dash=FakeDash(self.clock, polls=polls))
         self.assertEqual(w.step(), "done")                              # finish accepted: the claim never expired
+
+    # ---- the PC sleeps longer than its claim (3 h) or its download permit (30 min)
+    def sleeper(self, sleep_s, meanwhile=lambda: None, polls=20, kind="decam-run"):
+        """A worker whose PC sleeps `sleep_s` at the 3rd look at its job; `meanwhile` happens during the sleep."""
+        self.ledger.add("u1", kind, ["--night", "2019-09-01"])
+        dash = FakeDash(self.clock, polls=polls)
+
+        def nap():
+            self.clock.t += sleep_s
+            meanwhile()
+        dash.at[3] = nap
+        return self.mk("laptop", dash=dash)
+
+    def events(self, key="u1"):
+        return [(h["worker"], h["event"]) for h in self.ledger.history(key)]
+
+    def test_slept_and_another_worker_finished_the_unit(self):
+        # 2026-12-18: the laptop slept, the home PC did its unit, the laptop woke up and did it all again
+        def home_pc():
+            self.assertEqual(self.ledger.claim("pc")["key"], "u1")
+            self.ledger.finish("pc", "u1", True)
+        w, srv = self.sleeper(4 * 3600, home_pc)
+        self.assertEqual(w.step(), "lost")
+        self.assertTrue(w.dash.jobs[0]["cancelled"])
+        self.assertLessEqual(w.dash.jobs[0]["n"], 4)                    # stopped at once, not at the end
+        self.assertEqual(len(w.dash.jobs), 1)
+        self.assertFalse(any(p == "finish" for p, _ in srv.calls))
+        self.assertEqual((w.claims, w.permits), ([], []))
+        self.assertEqual(self.events(), [("laptop", "claimed"), ("laptop", "expired"), ("pc", "claimed"),
+                                         ("pc", "done"), ("laptop", "lost")])
+        self.assertIsNone(w.step())                                     # and it goes on with other work (none)
+
+    def test_slept_and_another_worker_is_busy_with_the_unit(self):
+        held = {}
+
+        def home_pc():
+            self.ledger.claim("pc")
+            held["p"] = self.ledger.permit("pc", "noirlab")[0]
+        w, _ = self.sleeper(4 * 3600, home_pc)
+        self.assertEqual(w.step(), "lost")
+        got = self.ledger.heartbeat("pc", renew=["u1"], permits=[held["p"]])     # the other one is not disturbed
+        self.assertEqual(got, dict(units=["u1"], permits=[held["p"]]))
+
+    def test_job_ended_while_the_unit_was_lost(self):
+        w, srv = self.sleeper(4 * 3600, lambda: self.ledger.claim("pc"), polls=2)    # ended just before the sleep
+        self.assertEqual(w.step(), "lost")
+        self.assertFalse(any(p == "finish" for p, _ in srv.calls))
+
+    def test_slept_but_nobody_took_the_unit(self):
+        w, _ = self.sleeper(4 * 3600)
+        self.assertEqual(w.step(), "done")
+        self.assertEqual(len(w.dash.jobs), 1)                           # same job, not stopped
+
+    def test_short_sleep_new_permit_at_once(self):
+        w, srv = self.sleeper(3600, self.ledger.summary)                 # (summary: the server frees old permits)
+        self.assertEqual(w.step(), "done")
+        self.assertEqual(sum(p == "permit" for p, _ in srv.calls), 2)
+        self.assertEqual(len(w.dash.jobs), 1)
+        self.assertEqual(self.ledger.summary()["downloads_active"], {})
+
+    def test_short_sleep_and_another_worker_downloads(self):
+        held = {}
+        w, srv = self.sleeper(3600, lambda: held.update(p=self.ledger.permit("pc", "noirlab")[0]))
+        orig, waits = w.server, []
+
+        def server(path, body=None):
+            r = orig(path, body)
+            if path == "permit" and "wait" in r:
+                waits.append(w.dash.jobs[0].get("cancelled"))
+                if len(waits) == 3:
+                    self.ledger.release("pc", held["p"])
+            return r
+        w.server = server
+        self.assertEqual(w.step(), "done")
+        self.assertEqual(waits, [None, True, True])                     # stopped after the first 'no'
+        self.assertEqual(len(w.dash.jobs), 2)                           # then the same unit again, with a permit
+        self.assertEqual(self.events(), [("laptop", "claimed"), ("laptop", "done")])
+
+    def test_server_out_of_reach_stops_downloads_when_the_permit_runs_out(self):
+        for kind, stopped in (("decam-run", True), ("revet", False)):     # revet downloads nothing: it goes on
+            with self.subTest(kind):
+                self.ledger = Ledger(Path(self.tmp.name) / f"{kind}.sqlite", now=self.clock)
+                w, _ = self.sleeper(0, polls=70, kind=kind)
+                orig, t0 = w.server, self.clock.t
+
+                def server(path, body=None):
+                    if w.dash.jobs and (stopped or self.clock.t < t0 + 2050):
+                        raise OSError("no route")
+                    return orig(path, body)
+                w.server = server
+                if stopped:
+                    self.assertRaises(OSError, w.step)
+                    self.assertTrue(w.dash.jobs[0]["cancelled"])
+                    self.assertLess(self.clock.t - t0, worker.PERMIT_S + 120)
+                else:
+                    self.assertEqual(w.step(), "done")
+
+    def test_unit_lost_while_waiting_for_a_permit(self):
+        self.ledger.add("u1", "decam-run", ["--night", "2019-09-01"])
+        self.ledger.permit("pc", "noirlab")
+        w, _ = self.mk("laptop")
+        slept = []
+
+        def nap(s):
+            self.clock.t += s
+            if not slept:
+                slept.append(1)
+                self.clock.t += 4 * 3600
+                self.assertEqual(self.ledger.claim("pc")["key"], "u1")
+        w.sleep = nap
+        self.assertEqual(w.step(), "lost")
+        self.assertEqual(w.dash.jobs, [])                               # never started
+        self.assertEqual(self.ledger.summary()["downloads_active"], {})
+
+    def test_older_server_without_the_answer(self):
+        w, srv = self.sleeper(0)
+        orig = w.server
+        w.server = lambda path, body=None: (orig(path, body), {})[1] if path == "heartbeat" else orig(path, body)
+        self.assertEqual(w.step(), "done")
 
 
 Worker = worker.Worker
