@@ -5,7 +5,7 @@
     python scripts/cloud_ab.py table [RUN ...]    # the results side by side
 
 RUN = a finished DECam search in /data/runs. Only cached images are read, never downloaded. The searches are written
-ARCHIVED (names <run>_ab-now*, <run>_ab-cloud*), wait for the GPU lock like any job, and skip what is already done.
+ARCHIVED (names <run>_ab-now*, <run>_ab-cloud<VERSION>*; version 2 was plain "cloud"), wait for the GPU lock like any job, and skip what is already done.
 Stops when less memory is free than --min-free-gb. Output of `survey`: /data/validation/clouds_v<VERSION>.ecsv.
 """
 import argparse
@@ -25,7 +25,8 @@ from hunt import decam as D     # noqa: E402
 
 DATA = Path("/data")
 RUNS = DATA / "runs"
-VARIANTS = {"now": [], "cloud": ["--cloud-check"]}      # "now" = today's default cleaning
+CLOUD = f"cloud{clouds.VERSION}"
+VARIANTS = {"now": [], CLOUD: ["--cloud-check"]}          # "now" = today's default cleaning
 
 
 def free_gb():
@@ -85,7 +86,7 @@ def survey(names, jobs, need):
             print(f"{name}: only {len(good)} calibrated exposures, skipped")
             continue
         a = clouds.assess([res[k][1] for k in good], [res[k][0][3] for k in good], [res[k][0][2] for k in good])
-        noise, signal = a["noise"], 1 / a["noise"] ** 2
+        noise, signal = a["noise"], a["signal"]
         noisy = noise > np.quantile(noise, 1 - D.DROP_NOISY)
         out = clouds.leave_out(a, already=noisy)
         for j, k in enumerate(good):
@@ -131,7 +132,7 @@ def paired(a, b):
 
 
 def table(names):
-    stems = names or sorted({d.name.split("_ab-cloud")[0] for d in RUNS.glob("*_ab-cloud*")})
+    stems = names or sorted({d.name.split("_ab-cloud")[0] for d in RUNS.glob(f"*_ab-{CLOUD}*")})
     rows, pairs = [], []
     for b in stems:
         for v in VARIANTS:

@@ -26,7 +26,8 @@ Everything is one CCD of one night (one *unit*):
    - **Cloud check** (`--cloud-check`, 2026-12-21, being A/B tested, off by default; `hunt/clouds.py`): besides the
      noisiest 20%, exposures that look cloudy compared with the rest of the night are left out: starlight lost
      (> 0.3 mag) or most stars missing, or two weaker signs (some light lost, stars missing, bright sky, patchy sky). A
-     clear night loses none. The noisiest go first, as long as they hold at most 5% of the night's signal together. `run.json` `cleaning` records it with the version of the rules.
+     clear night loses none. The noisiest go first, as long as they hold at most 5% of the night's signal together.
+     Nights with only a few cloudy exposures (less than a third) are not touched. `run.json` `cleaning` records it with the version of the rules.
      `scripts/cloud_ab.py` shows which cached exposures look cloudy and compares searches with and without it.
 4. Search in single-night mode (velocity annulus in ″/h), vetting as for ZTF plus two DECam-specific rules:
    - **mask rule**: tracks that pass near masks in > 25% of epochs must also show the source at S/N ≥ 5 in ≥ 5

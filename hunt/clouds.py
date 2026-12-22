@@ -15,22 +15,28 @@ also hides stars and the Moon also brightens the sky. Fewer stars in a brighter 
 twilight do exactly that.
 
 Which cloudy exposures go: the noisiest first, as long as together they hold at most MAX_LOSS of the night's signal.
-A search weighs an exposure by 1/noise^2, so thick cloud costs almost no depth to leave out, thin cloud does.
+A search weighs an exposure by 1/(noise x seeing)^2, so thick cloud costs almost no depth to leave out, thin cloud does.
+On a night with only a few cloudy exposures (< MIN_CLOUDY) nothing is left out: `--drop-noisy` already takes the worst
+fifth, and in the tests leaving out one or two more only lost a few faint objects.
 
 Version 2 (2026-12-21, after a survey of 34 cached fields, before any A/B test): the sky pattern comes from the
 clear exposures (on mostly cloudy nights the median pattern was the cloudy one, and the clear exposures looked
 patchy); the signal limit; stars + sky no longer count as two signs (it flagged twilight on 2025-10-11/13).
+Version 3 (2026-12-22, after 16 A/B pairs with version 2): seeing counts in the signal (on 2019-07-07 the least noisy
+exposures had the worst seeing, so the signal left out was 5-17%, not 5%, and 42 of 855 fakes were lost for 8 gained);
+MIN_CLOUDY (the 7 pairs on other nights: 24 fakes lost, 11 gained, no false alarms to win).
 """
 import numpy as np
 
-VERSION = 2              # goes into run.json `cleaning`: raise it when a rule or limit below changes
+VERSION = 3              # goes into run.json `cleaning`: raise it when a rule or limit below changes
 BLOCK = 64               # px
 DIM, DIM_WEAK = 0.30, 0.15   # mag lost (airmass alone costs < ~0.2 within a night)
 STARS_STRONG, STARS_WEAK = 0.40, 0.70
 SKY = 1.5
 PATCHY = 2.0             # x the night's median, and
 PATCHY_MIN = 3.0         # x the pure-noise level
-MAX_LOSS = 0.05          # of the night's signal (sum of 1/noise^2): ~0.03 mag of depth
+MIN_CLOUDY = 1 / 3       # share of the night that must look cloudy before anything is left out
+MAX_LOSS = 0.05          # of the night's signal: ~0.03 mag of depth
 MAX_DROP = 0.6           # never leave out more than this share, and
 MIN_KEEP = 20            # keep this many (a search needs enough points along a track)
 
@@ -47,10 +53,10 @@ def block_medians(img, b=BLOCK):
     return out
 
 
-def measure(img, sky, n_stars):
-    """Measurements of one sky-subtracted exposure, in the image's own flux units."""
+def measure(img, sky, n_stars, fwhm):
+    """Measurements of one sky-subtracted exposure, in the image's own flux units (fwhm in px)."""
     s = img[::8, ::8]
-    return dict(sky=float(sky), stars=int(n_stars), blocks=block_medians(img),
+    return dict(sky=float(sky), stars=int(n_stars), fwhm=float(fwhm), blocks=block_medians(img),
                 noise=float(1.4826 * np.nanmedian(np.abs(s - np.nanmedian(s)))))
 
 
@@ -108,16 +114,20 @@ def assess(quality, zp, exptime):
     cloudy = strong.any(1) | ((weak.sum(1) >= 2) & (weak[:, 0] | weak[:, 3]))
     words = ("light lost", "stars missing", "bright sky", "patchy sky")
     why = [", ".join(w for w, on in zip(words, row) if on) for row in weak]
-    return dict(dim=dim, stars=stars, sky=sky, patchy=patchy, noise=noise, cloudy=cloudy, why=why)
+    return dict(dim=dim, stars=stars, sky=sky, patchy=patchy, noise=noise, cloudy=cloudy, why=why,
+                signal=np.nan_to_num(1.0 / (noise * np.array([q["fwhm"] for q in quality], float)) ** 2))
 
 
 def leave_out(a, already=None):
-    """Which exposures to leave out: the cloudy ones, noisiest first, within MAX_LOSS, MAX_DROP and MIN_KEEP.
+    """Which exposures to leave out: the cloudy ones, noisiest first, within MAX_LOSS, MAX_DROP and MIN_KEEP;
+    none on a night with few cloudy ones (MIN_CLOUDY).
     already: exposures another rule leaves out anyway (they count towards MAX_DROP and MIN_KEEP)."""
     n = len(a["cloudy"])
     drop = np.zeros(n, bool) if already is None else np.asarray(already, bool).copy()
     room = min(int(MAX_DROP * n), n - MIN_KEEP) - int(drop.sum())
-    signal = np.nan_to_num(1.0 / np.asarray(a["noise"], float) ** 2)
+    if np.mean(a["cloudy"]) < MIN_CLOUDY:
+        return drop
+    signal = np.asarray(a["signal"], float)
     budget = MAX_LOSS * signal[~drop].sum()
     for k in np.argsort(signal, kind="stable"):
         if not a["cloudy"][k] or drop[k]:

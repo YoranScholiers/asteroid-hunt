@@ -436,7 +436,7 @@ def _load_one(img_path, msk_path, ccdnum, ref_hdr, shape, quality=False):
     good = binary_erosion(np.isfinite(img), iterations=EDGE_PX, border_value=0)
     img[~good] = np.nan
     if quality:
-        return (img, mjd, fwhm, exptime, zp), clouds.measure(img, sky, len(_stars(img, 10.0, fwhm)))
+        return (img, mjd, fwhm, exptime, zp), clouds.measure(img, sky, len(_stars(img, 10.0, fwhm)), fwhm)
     return img, mjd, fwhm, exptime, zp
 
 
@@ -719,7 +719,7 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
         cloudy, extra = int(a["cloudy"].sum()), out & keep
         log(f"{label}: --cloud-check: {cloudy} of {len(res)} exposures look cloudy; leaving out {int(extra.sum())} more")
         for k in np.flatnonzero(a["cloudy"]):
-            log(f"{label}:   {'left out' if out[k] else 'kept (too much signal to lose)'}: {ok_names[k]}: {a['why'][k]} ({a['dim'][k]:.2f} mag dimmer, "
+            log(f"{label}:   {'left out' if out[k] else 'kept (few cloudy ones, or too much signal to lose)'}: {ok_names[k]}: {a['why'][k]} ({a['dim'][k]:.2f} mag dimmer, "
                 f"stars {a['stars'][k]:.0%}, sky {a['sky'][k]:.1f}x, patchiness {a['patchy'][k]:.1f})")
         keep &= ~out
     if not keep.all():
