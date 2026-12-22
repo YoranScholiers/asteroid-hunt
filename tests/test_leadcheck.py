@@ -66,6 +66,13 @@ class TestSheet(unittest.TestCase):
             self.assertTrue(L.picture(x).startswith(b"\x89PNG"))
 
 
+    def test_bright_object_is_not_left_empty(self):
+        p = np.full((6, 25, 25), 0.0)              # noise far below one grey step
+        p[:, 10:15, 10:15] = 1.0
+        x = L.stacks(p)
+        self.assertGreater(x[:6, 12, 12].min(), 5)
+
+
 class TestAnswerKey(unittest.TestCase):
     def rows(self, *a, **k):
         with tempfile.TemporaryDirectory() as t:
@@ -76,6 +83,10 @@ class TestAnswerKey(unittest.TestCase):
         self.assertEqual({i: q["src"] for i, q in r.items()}, {1: "junk", 2: "keep", 4: "known"})
         self.assertFalse(r[1]["stale"])
         self.assertTrue(r[2]["stale"])             # marked before the last search: the number may mean another lead
+
+    def test_known_must_be_as_strong_as_a_lead(self):
+        weak = self.rows(dict(lh_min=15.5))        # both Vesta tracks are weaker than any lead of this search
+        self.assertNotIn("known", {q["src"] for q in weak.values()})
 
     def test_test_runs(self):
         self.assertEqual({q["src"] for q in self.rows(dict(scramble=True), archived=True).values()}, {"scramble"})
@@ -104,6 +115,12 @@ class TestCompare(unittest.TestCase):
         self.assertEqual(r["junk"], (400, 400))
         self.assertLess(r["known"][0], 15)
         self.assertAlmostEqual(L.auc(np.ones(5), np.ones(5)), 0.5)
+
+    def test_no_opinion_where_real_examples_are_rare(self):
+        src = np.array(["known"] * 20 + ["junk"] * 20)
+        r = L.judge(np.where(src == "known", 0.9, 0.1), src, np.full(40, 11.0), np.arange(40) % 2)
+        self.assertEqual(r["junk"], (0, 20))
+        self.assertEqual(r["steps"][0]["false"], (0, 20))
 
     def test_llm_answers(self):
         self.assertEqual(L.parse_answer('ok {"real": 80, "why": "dot"}'), dict(real=0.8, why="dot"))

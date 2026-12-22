@@ -36,6 +36,8 @@ CELL = N + 2                 # stamp + padding in vet.plot_candidate's mosaic
 NCOL, PANEL_PX, HEAD_PX = 12, 90, 50
 NUMBERS = ["lh", "nobs", "rate_arcsec_h", "psf_corr", "trail_px", "frac_pos", "near_mask", "far_epochs", "far_snr",
            "far_ratio", "mean_med", "half_ratio1", "half_ratio2", "mag_above_limit"]
+FAINT = (12, 14, 18)         # lh steps that get their own cut: real and false look more alike the fainter they are
+MIN_REAL = 50                # fewer real examples than this in a step: no "junk" opinion there at all
 REAL, FALSE = ("known", "fake"), ("scramble", "junk")
 
 
@@ -80,7 +82,9 @@ def _noise(im):
     if ok.sum() < 50:
         return np.nan
     x = im[ok]
-    return 1.4826 * np.median(np.abs(x - np.median(x)))
+    # a bright object fills the 8-bit scale and the noise can fall within one grey step: half a step at least,
+    # else the panel would have no noise and be left empty (seen on 21 bright known asteroids)
+    return max(1.4826 * np.median(np.abs(x - np.median(x))), 0.5 * 2.5 / 255)
 
 
 def _combine(p):
@@ -114,6 +118,17 @@ def stacks(panels):
 # ---------------------------------------------------------------- answer key
 def _is_known(x):
     return str(x).strip() not in ("", "--", "None", "0", "0.0", "nan")
+
+
+def strong_enough(r, lh_min):
+    """Would this track be a lead if it were unknown? status KNOWN hides the answer: a catalogue position next to a
+    noise track of lh 6-9 is also KNOWN, with nothing to see in the picture. The cuts of vet.classify that can be
+    redone from the table (not nobs and masks)."""
+    from .vet import SPLIT_FRAC, SPLIT_NSIG
+    half = all(float(r[f"lh_half{k}"]) >= min(float(r[f"exp_half{k}"]) - SPLIT_NSIG, SPLIT_FRAC * float(r[f"exp_half{k}"]))
+               for k in (1, 2))
+    return (float(r["lh"]) >= lh_min and float(r["psf_corr"]) >= 0.5 and float(r["frac_pos"]) >= 0.6
+            and 0.3 < float(r["mean_med"]) < 3.0 and half)
 
 
 def match_fakes(inj, cands):
@@ -153,7 +168,9 @@ def rows_of_run(d):
         for r in t:
             if _is_known(r["known"]) and float(r["lh"]) > best.get(str(r["known"]), (0, 0))[0]:
                 best[str(r["known"])] = (float(r["lh"]), int(r["id"]))
-    known = {i: name for name, (_, i) in best.items()}
+    lh_min = float(st.get("lh_min") or 10)
+    good = {int(r["id"]) for r in t if strong_enough(r, lh_min)} if best else set()
+    known = {i: name for name, (_, i) in best.items() if i in good}
     # the table is written by every search and revet; 'finished' is the last search
     done = float(info.get("finished") or (d / "candidates.ecsv").stat().st_mtime)
     out = []
@@ -189,9 +206,12 @@ def rows_of_run(d):
 
 def dataset(a):
     OUT.mkdir(exist_ok=True)
-    rows, skipped = [], {}
+    rows, skipped, ab = [], {}, 0
     for d in sorted((DATA / "runs").iterdir()):
         if not (d / "candidates.ecsv").exists() or not (d / "run.json").exists():
+            continue
+        if "_ab-" in d.name:      # comparisons of settings: the same fakes and noise over and over, some still running
+            ab += 1
             continue
         try:
             rows += rows_of_run(d)
@@ -200,10 +220,11 @@ def dataset(a):
     stale = sum(r["stale"] for r in rows)
     rows = [r for r in rows if not r["stale"] and r["night"]]
     rng = np.random.default_rng(1)
-    n_fake = sum(r["src"] == "fake" for r in rows)
-    if n_fake > a.max_fakes:             # plenty of fakes: a random part keeps the training quick
-        p = a.max_fakes / n_fake
-        rows = [r for r in rows if r["src"] != "fake" or rng.random() < p]
+    easy = lambda r: r["src"] == "fake" and r["numbers"][0] >= FAINT[-1]
+    n_easy = sum(map(easy, rows))
+    if n_easy > a.max_fakes:             # plenty of bright fakes: a random part will do; every faint one is kept
+        p = a.max_fakes / n_easy
+        rows = [r for r in rows if not easy(r) or rng.random() < p]
     X, keep = [], []
     for r in rows:
         try:
@@ -214,7 +235,8 @@ def dataset(a):
     np.savez_compressed(OUT / "stacks.npz", x=np.stack(X))
     (OUT / "rows.json").write_text(json.dumps(keep))
     (OUT / "skipped.json").write_text(json.dumps(skipped, indent=1))
-    print(f"{len(keep)} pictures; {stale} marks older than their run's last search left out; {len(skipped)} skipped")
+    print(f"{len(keep)} pictures; {stale} marks older than their run's last search left out; {len(skipped)} skipped; "
+          f"{ab} settings-comparison runs not used")
     for s in ("known", "fake", "scramble", "junk", "keep", "lead"):
         q = [r for r in keep if r["src"] == s]
         print(f"  {s:9s} {len(q):6d} on {len({r['night'] for r in q})} nights"
@@ -353,10 +375,10 @@ def picture(x, scale=9):
 PROMPT = """You check candidate asteroids. Many telescope images of one night were shifted along the candidate's motion and \
 added up. Each picture shows six small stacks centred on the candidate: mean and median of the whole night, and the \
 night cut into four quarters.
-Real: a compact round dot (or a short even streak) exactly in the centre of mean and median, and some light in the \
-centre in most quarters. It may be faint: a quarter with too few images can look empty.
-False: light in only one quarter, a long line or smear, a blob off centre, the edge of a star or a masked area, or only \
-random noise in the centre.
+Real: a compact round dot, or for a fast one a straight even streak, exactly in the centre of mean and median, and some \
+light in the centre in most quarters. It may be faint: a quarter with too few images can look empty.
+False: light in only one quarter, an uneven smear, a line running out of the picture, a blob off centre, the edge of a \
+star or a masked area, or only random noise in the centre.
 Answer with JSON only: {"real": <0-100, how likely it is real>, "why": "<at most 12 words>"}"""
 
 
@@ -417,15 +439,20 @@ def llm(a):
     for i in s["examples"][:a.examples]:
         head += [img(i), dict(type="text", text="This one is " + ("real." if rows[i]["src"] in REAL else "false."))]
     todo = [i for i in s["test"] if i not in done][:a.limit]
+    t0 = time.time()
     with open(f, "a") as out:
         for i in todo:
             t = time.time()
+            if t - t0 > a.minutes * 60:
+                break
             try:
                 r = ask(a.url, a.model, head + [dict(type="text", text="Now judge this one:"), img(i)])
             except OSError as e:
                 raise SystemExit(f"model server: {e!r}")
             out.write(json.dumps(dict(i=i, sec=round(time.time() - t, 2), **r)) + "\n")
             out.flush()
+    left = len(s["test"]) - len({json.loads(q)["i"] for q in f.read_text().splitlines()})
+    print(f"{left} leads left")
 
 
 # ---------------------------------------------------------------- comparison
@@ -443,16 +470,20 @@ def judge(score, src, lh, fold, lose=0.01):
     folds, so it is never tuned on the leads it is applied to."""
     score = np.where(np.isfinite(score), score, 0.5)           # no usable answer = "don't know"
     real, false = np.isin(src, REAL), np.isin(src, FALSE)
-    call = np.zeros(len(score), bool)
+    call, step = np.zeros(len(score), bool), np.digitize(lh, FAINT)
     for j in np.unique(fold):
-        ref = score[real & (fold != j)]
-        if len(ref):
-            call[fold == j] = score[fold == j] < np.quantile(ref, lose)
+        for b in range(len(FAINT) + 1):
+            ref = score[real & (fold != j) & (step == b)]
+            if len(ref) >= MIN_REAL:
+                m = (fold == j) & (step == b)
+                call[m] = score[m] < np.quantile(ref, lose, method="lower")
     pct = lambda m: (int(call[m].sum()), int(m.sum()))
     faint = lh < 14
     return dict(auc=auc(score[real], score[false]), auc_faint=auc(score[real & faint], score[false & faint]),
                 **{s: pct(src == s) for s in REAL + FALSE + ("keep", "lead")},
-                known_faint=pct((src == "known") & faint), fake_faint=pct((src == "fake") & faint))
+                steps=[dict(lh=f"{lo}-{hi}", real=pct(real & (step == b)), false=pct(false & (step == b)),
+                            lead=pct((src == "lead") & (step == b)))
+                       for b, (lo, hi) in enumerate(zip((10,) + FAINT, FAINT + ("",)))])
 
 
 def report(a):
@@ -481,6 +512,8 @@ def report(a):
         for k, v in q.items():
             print(f"  {k:12s} AUC {v['auc']:.3f} (faint {v['auc_faint']:.3f})  "
                   + "  ".join(f"{s} {c}/{n}" for s, x in v.items() if isinstance(x, tuple) for c, n in [x] if n))
+            for q in v["steps"]:
+                print(f"      lh {q['lh']:6s} " + "  ".join(f"{s} {q[s][0]}/{q[s][1]}" for s in ("real", "false", "lead")))
     (OUT / "report.json").write_text(json.dumps(res, indent=1))
 
 
@@ -488,12 +521,12 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="hunt.leadcheck", description=__doc__.split("\n")[0])
     sp = p.add_subparsers(dest="cmd", required=True)
     q = sp.add_parser("dataset")
-    q.add_argument("--max-fakes", type=int, default=5000)
+    q.add_argument("--max-fakes", type=int, default=3000)
     q = sp.add_parser("train")
     q.add_argument("--threads", type=int, default=4)
     q.add_argument("--seeds", type=int, default=3)
     q = sp.add_parser("sample")
-    q.add_argument("--n", type=int, default=150)
+    q.add_argument("--n", type=int, default=200)
     q.add_argument("--example-fold", type=int, default=0)
     q = sp.add_parser("llm")
     q.add_argument("--url", default="http://127.0.0.1:8080")
@@ -501,6 +534,7 @@ def main(argv=None):
     q.add_argument("--tag", required=True)
     q.add_argument("--examples", type=int, default=15)
     q.add_argument("--limit", type=int, default=10 ** 6)
+    q.add_argument("--minutes", type=float, default=1e6, help="stop after this long; the next call goes on")
     q = sp.add_parser("report")
     q.add_argument("--lose", type=float, default=0.01)
     a = p.parse_args(argv)
