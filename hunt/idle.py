@@ -128,7 +128,11 @@ def tasks(runs_dir=RUNS):
 
 
 def _done(runs_dir, name):
-    return (runs_dir / name / "run.json").exists()
+    """Finished: a search that was cut off (reboot) leaves a run.json with status 'incomplete'."""
+    try:
+        return json.loads((runs_dir / name / "run.json").read_text()).get("status") != "incomplete"
+    except (OSError, ValueError):
+        return False
 
 
 def _real(runs_dir, vmin, vmax):

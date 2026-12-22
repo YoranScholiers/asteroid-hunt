@@ -196,6 +196,8 @@ class TestAB(unittest.TestCase):
         (root / "decam_a_c28_ab-base").mkdir()
         (root / "decam_a_c28_ab-base" / "run.json").write_text("{}")
         self.assertEqual(len(idle.ab_tasks(root)), len(idle.AB_VARIANTS) * 3 - 1)   # done ones drop out
+        (root / "decam_a_c28_ab-base" / "run.json").write_text('{"status": "incomplete"}')
+        self.assertEqual(len(idle.ab_tasks(root)), len(idle.AB_VARIANTS) * 3)       # cut off by a reboot: again
 
 
 class TestLoaderOpts(unittest.TestCase):

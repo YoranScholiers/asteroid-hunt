@@ -121,6 +121,13 @@ to operate the project and the rules that are not in the README. Private/infra n
   ("image cleaning: ..."), so runs can be found and redone with another method. Checked: a default run of 2019-07-08
   c27_mba is identical to the A/B drop run. Rule (user): an A/B option becomes the default only after MANY tests with
   consistently fewer false alarms and the same or more finds, not after one win.
+- **Cloud check** (`--cloud-check`, `hunt/clouds.py`, 2026-12-22): OFF by default, recorded in run.json `cleaning`
+  (`cloud-check v3`). Leaves out cloudy exposures on nights where >= 1/3 look cloudy, at most 5% of the signal. A/B v3 on 4
+  cloudy nights (21 searches, `scripts/cloud_ab.py`, runs `*_ab-now*` / `*_ab-cloud3*`; `*_ab-cloud_*`/`*_ab-cloud` = v2):
+  false alarms 37 -> 16, fakes lost/gained 172/381, but 2019-07-07 loses depth (52/15), so not consistent enough for the
+  default (user's rule). Known weak spots: real objects near the limit of 10 usable images (2015 KY108, 2019-07-06 c29 #40),
+  and the signal left out on 2019-07-07 is ~7%, not 5%. The limits were tuned on these nights: judge it on NEW cloudy
+  nights, don't tune further on the same ones. Not tested at distant-object speeds.
 - **Junk marks + quieter site** (user, 2026-12-16): the public site shows only leads seen on two or more nights or
   identified (`export.SHOWN`), plus leads named in finds.json; the rest is one "Not shown: N ..." line (site.json
   `hidden`), without object pages or pictures. The dashboard "junk" button (label 'artefact' in runs/<run>/notes.json,

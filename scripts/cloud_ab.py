@@ -139,13 +139,14 @@ def table(names):
             def info(suffix):
                 f = RUNS / f"{b}_ab-{v}{suffix}" / "run.json"
                 return json.loads(f.read_text()) if f.exists() else {}
+            # known asteroids that no service could name are counted as leads: say so
             s, x, d = info(""), info("_scramble_scrambled"), info("_inj_inj300")
             exp = s.get("known_expected")
             rows.append(dict(run=b, method=v, used=s.get("exposures_used", -1),
                              cloudy=(s.get("cleaning") or {}).get("cloudy", -1),
                              leads=s.get("n_pass", -1), false_alarms=x.get("n_pass", -1),
                              fakes_found=round((d.get("injection") or {}).get("passed", np.nan), 3),
-                             known="-" if exp is None else f"{len(exp) - len(s.get('known_missed') or [])}/{len(exp)}"))
+                             known="no lookup" if s.get("known_check_ok") is False else "-" if exp is None else f"{len(exp) - len(s.get('known_missed') or [])}/{len(exp)}"))
         n = paired(*(RUNS / f"{b}_ab-{v}_inj_inj300" for v in VARIANTS))
         if n:
             pairs.append(dict(run=b, same_fakes=n[0], only_now=n[1], only_cloud=n[2]))
