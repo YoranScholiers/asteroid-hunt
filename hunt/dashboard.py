@@ -334,7 +334,7 @@ def helpers_cached(max_age=60):
 
 def eye_review(limit=200):
     """Leads still to look at by eye (user, 2026-12-16; dashboard Review page): unknown leads (PASS/UNCHECKED, no known
-    match) of non-archived runs that have a picture and no label yet; newest night first, strongest first. Positions
+    match) of non-archived runs (no test searches, user, 2026-12-22) that have a picture and no label yet; newest night first, strongest first. Positions
     are not sent (the page only shows the picture and a few numbers)."""
     from astropy.table import Table
     todo, n = [], 0
@@ -346,6 +346,9 @@ def eye_review(limit=200):
             info = json.loads((d / "run.json").read_text())
             t = Table.read(f)
         except Exception:
+            continue
+        s = info.get("settings") or {}
+        if s.get("inject") or s.get("scramble"):    # test search: planted fakes / shuffled times, nothing to review
             continue
         nts = _notes(d)
         labelled = {k for k, v in nts.items() if isinstance(v, dict) and v.get("label")}
