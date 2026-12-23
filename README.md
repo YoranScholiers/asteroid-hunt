@@ -110,24 +110,20 @@ Astro Data Archive, our main source:
 - **Public data only.** Images whose release date is still in the future are never requested.
 - **Only the parts we need.** One CCD at a time through the archive's retrieve API (`hdus` option): about 5 MB per
   image and 0.2 MB per mask, instead of about 318 MB for a whole exposure.
-- **Few connections.** At most 2 at a time per computer, with at least 1 second between requests. (CFHT: 1 connection, 2 s.
-  ZTF: 2 connections, 0.5 s.)
+- **Few connections.** 2 at a time by default, with at least 1 second between requests. NOIRLab allowed this project 8
+  in total (December 2026). Our computers take turns: a work server hands out one download permit at a time, whose holder
+  may be set to use up to 5 connections (`noirlab_connections`); a computer that can't reach the work server uses at
+  most 2. (CFHT: 1 connection, 2 s. ZTF: 2 connections, 0.5 s.)
 - **Slowing down.** When an answer takes longer than 30 s, or fails, it drops to 1 connection with 10 to 20 s between
   requests. After an error it also waits 20 s, then 40 s, 80 s and 160 s. A job stops after at most 5
-  errors in a row.
+  errors in a row. Then nothing is downloaded from that archive for 24 hours, on any of our computers.
 - **A daily limit.** The autopilot starts at most 6 new nights per day. Smaller follow-up downloads come on top.
 - **Caching.** Downloaded images are kept and reused, so repeating a search or a test downloads nothing.
 
 **How much is that?** From 11 to 22 December 2026 we kept about 8 GB on a median day and 15 GB on the busiest day. Six
 new nights would typically be about 20 GB, and about 45 GB if all six were as large as our largest so far.
 
-**Known gaps**, as of 23 December 2026:
-- On some nights the files leave out a dead CCD. The software then fetches the wrong CCD first and has to ask again,
-  which doubled the traffic on one day (5.2 GB downloaded, 2.6 GB kept).
-- Each computer has its own cache and its own limit of 2 connections. New nights are shared out so that only one
-  computer downloads at a time, but follow-up downloads are not yet part of that.
-- When the archive is down, the autopilot pauses for 24 hours only after a follow-up job was stopped by it. After a
-  new night was stopped, the next night on the list can still start.
+Each computer has its own cache, so a night searched on one computer and followed up on another is downloaded twice.
 
 Requests identify themselves as `asteroid-hunt/0.1 (python-requests)`. If you use this software yourself, please ask the
 archive before running anything large.

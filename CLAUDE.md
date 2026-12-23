@@ -5,8 +5,8 @@ to operate the project and the rules that are not in the README. Private/infra n
 
 ## Rules from the user (always apply)
 - **Be polite to data archives** (IRSA, NOIRLab, JPL, MPC): minimal requests, cache everything, never flood.
-  Limits live in `hunt/ztf.py` / `hunt/decam.py` (`_request`: ≤2 connections, ≥1 s apart for NOIRLab, backoff,
-  stop after 5 failures). Don't raise them. The user should email IRSA/NOIRLab before big campaigns.
+  Limits live in `hunt/ztf.py` / `hunt/decam.py` (`_request`: ≥1 s apart for NOIRLab, backoff,
+  stop after 5 failures) and `hunt/budget.py` (NOIRLab connections). Don't raise them. The user should email IRSA/NOIRLab before big campaigns.
 - **Never submit anything to the MPC.** ADES files are drafts; the user submits by hand. `mpc-check` only queries.
 - **No personal data in external requests** (User-Agent is `asteroid-hunt/0.1 (python-requests)`).
 - No passwordless sudo: explain anything that needs sudo and let the user run it.
@@ -19,11 +19,21 @@ to operate the project and the rules that are not in the README. Private/infra n
 - The user wants work carried through to the end without stopping to ask.
 
 ## How to run things
+- **NOIRLab budget** (`hunt/budget.py`, 2026-12-23; NOIRLab's Sean allowed 8 connections in total, over all computers):
+  config.json `noirlab_connections` (default 2, capped at 5 = `FAIL_STOP`, so one hiccup gives at most 5 errors) counts
+  only while the job is covered by the work server's single download permit; without it at most 2. So <= 7 in total. Jobs
+  queued on the PC itself take a permit with the `workserver` token (order: 'noirlab' lock first, then permit; the permit
+  is a file next to the locks, so the next job takes over what a killed job left). While a [worker] download job is
+  queued/running here, other local jobs download on its permit with 2 connections. Outage: any `ArchiveDown` writes
+  /data/.locks/noirlab.outage.json and tells the work server: 24 h no downloads on any computer; a unit that ended with
+  rc 3 goes back on the list without losing an attempt. Dashboard Resume ends it everywhere. Tests that call
+  `decam._request` must patch `budget` (else they would pause the real thing).
+  Files that leave out a dead CCD: `decam._shifts` learns the extension from the mask (0.2 MB, fetched before the image).
 - Code in `hunt/` is mounted into the containers (no rebuild needed). Data: `$DATA_DIR` (.env) on the host
   = `/data` in the containers (runs/, decam/cache/, plans/, jobs/, links/, coverage/).
 - **Run jobs through the dashboard queue**, which runs up to 2 jobs side by side (since 2026-12-14): heavy parts
   take the GPU lock (one stack in memory), downloads take a per-archive lock (`hunt/locks.py`: 'noirlab', 'irsa';
-  also 'links'), so one job downloads while the other computes and each archive still sees <= 2 connections.
+  also 'links'), so one job downloads while the other computes and each archive sees one downloading job.
   Lock order: never wait for the GPU lock while holding an archive lock in the same thread. Queue:
   `T=$(grep JUPYTER_TOKEN .env|cut -d= -f2); curl -s -H "X-Token: $T" -H 'Content-Type: application/json'
   -d '{"cmd":"decam-run","args":[...],"label":"..."}' http://127.0.0.1:8890/api/jobs`.

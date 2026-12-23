@@ -1,7 +1,7 @@
 """Named locks shared by every process on this machine (file locks on the data drive).
 
 Used so that jobs running side by side never talk to the same archive at once: each process
-keeps its own polite limits (e.g. <= 2 connections to NOIRLab), and this lock makes those limits hold
+keeps its own polite limits (connections, spacing), and this lock makes those limits hold
 across processes too. Re-entrant within one process (any thread), so a batch's prefetch thread and its
 main thread share the lock instead of blocking each other.
 
@@ -63,6 +63,22 @@ def named(name, what="", log=None):
                     pass
                 fcntl.flock(fh, fcntl.LOCK_UN)
                 fh.close()
+
+
+def if_free(name, fn):
+    """Run fn() while holding the lock, only if nobody (this process included) holds it now. Returns True if it ran."""
+    s = _entry(name)
+    with s["mu"]:
+        if s["count"]:
+            return False
+        DIR.mkdir(parents=True, exist_ok=True)
+        with open(DIR / f"{name}.lock", "a+") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            fn()                                  # closing the file frees the lock
+    return True
 
 
 def holder(name):

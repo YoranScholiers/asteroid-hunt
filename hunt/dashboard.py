@@ -47,6 +47,16 @@ JOB_KINDS = {
 }
 
 
+def _job_env(j):
+    """A job of the worker agent is told so: the agent holds the download permit for it (hunt/budget.py)."""
+    from .worker import LABEL_TAG
+    env = {k: v for k, v in os.environ.items() if k != "HUNT_WORKER_JOB"}
+    env["PYTHONUNBUFFERED"] = "1"
+    if (j.get("label") or "").startswith(LABEL_TAG):
+        env["HUNT_WORKER_JOB"] = "1"
+    return env
+
+
 def job_kind(cmd):
     return next((k for k, cmds in JOB_KINDS.items() if cmd in cmds), "download")     # unknown: assume the slow kind
 
@@ -549,7 +559,7 @@ class Jobs:
 
     Running side by side is safe because the heavy parts serialise themselves: searches/recoveries/ADES take
     the GPU lock (so only one stack is ever in memory), and downloads take a per-archive lock (hunt/locks.py),
-    so each archive still sees at most our usual <= 2 connections. In practice one job downloads while the
+    so each archive still sees at most our usual few connections. In practice one job downloads while the
     other computes."""
     MAX_PARALLEL = 2
 
@@ -641,7 +651,7 @@ class Jobs:
                     logf.flush()
                     proc = subprocess.Popen(argv, cwd="/work", stdout=logf, stderr=subprocess.STDOUT,
                                             stdin=subprocess.DEVNULL, start_new_session=True,
-                                            env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                                            env=_job_env(j))
                     self.procs[j["id"]] = proc
             if nxt is None:
                 self.wake.wait(5)
@@ -677,11 +687,11 @@ def gpu_state():
 
 def automation():
     """What the autopilot and the follow-up worker are doing (read-only)."""
-    from . import autopilot as A, fuqueue as Q
+    from . import autopilot as A, budget, fuqueue as Q
     cfg = A.config()
     st = A._load(A.STATE, {})
     today = time.strftime("%Y-%m-%d", time.gmtime())
-    pause = st.get("pause_until")
+    pause = budget.pause_until(st)
     try:
         paused = bool(pause) and datetime.now().astimezone() < datetime.fromisoformat(pause)
     except ValueError:
@@ -724,7 +734,9 @@ def automation_action(action, body):
                 msg = f"paused for {hours:g} h"
             elif action == "resume":
                 st.pop("pause_until", None)
-                msg = "resumed"
+                from . import budget
+                msg = "resumed" if budget.clear_outage() else \
+                    "resumed here, but the work server can't be reached: it may still hold back downloads"
             else:
                 msg = Q.kick(A.config(), st, JOBQ.all(),
                              lambda c, a, l: JOBQ.submit(c, a, f"[autopilot] {l}"), log=lambda *a: None, force=True)

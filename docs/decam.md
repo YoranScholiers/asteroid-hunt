@@ -9,7 +9,7 @@ Everything is one CCD of one night (one *unit*):
 1. `find_exposures`: one cached metadata query per night (and proposal). Images still under the proprietary period
    (release date in the future) are never requested.
 2. `fetch`: one CCD per exposure (`retrieve/<md5>/?hdus=0,<ccd>`, ~5 MB) plus the mask file. Polite by design:
-   at most 2 connections, ≥ 1 s between requests, backoff 20/40/80/160 s on errors, and a stop (`ArchiveDown`,
+   2 connections (up to 5 with the shared download permit, `hunt/budget.py`), ≥ 1 s between requests, backoff 20/40/80/160 s on errors, and a stop (`ArchiveDown`,
    batch exit code 3) after 5 failures in a row. Everything is cached under `/data/decam/cache`; re-runs and
    revets download nothing. The archive is slow (~10–25 s per CCD request on their side), so downloads are the
    bottleneck: ~15 min for a 115-exposure CCD.

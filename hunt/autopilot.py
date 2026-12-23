@@ -10,7 +10,7 @@ Each tick:
      item at a time, paced by notify_tick: followup_gap_min, followup_items_per_day);
   4. queues the next field(s) of the ranked plan as a decam-batch job, up to `nights_per_day` nights per day.
 Never submits anything to the MPC. Archive politeness: only queues work; the download limits in decam.py apply,
-and an archive outage (batch exit code 3) pauses the autopilot for a day.
+and an archive outage in any job, on any computer, pauses all of it for a day (hunt/budget.py).
 
 Ranking ("good for TNOs"): fields near the ecliptic, outside the Milky Way, with several nights within
 `max_gap` days (a second night is what confirms a slow candidate), many exposures per night (depth), and a
@@ -702,7 +702,8 @@ def _notify_tick(log):
             log(f"idle work: {e!r}")
         try:                                  # public status page (allow-listed fields only, see hunt/status.py)
             from . import status
-            status.write(jobs, cfg, state)
+            from . import budget
+            status.write(jobs, cfg, dict(state, pause_until=budget.pause_until(state)))
         except Exception as e:
             log(f"status page: {e!r}")
     except Exception as e:
@@ -737,9 +738,8 @@ def _tick(log, dry):
             seen_jobs.add(j["id"])
             if j["status"] == "failed" or (j.get("rc") not in (0, None)):
                 if j.get("rc") == 3:
-                    state["pause_until"] = (now + timedelta(days=1)).isoformat()
                     notify(cfg, "asteroid-hunt: archive unavailable",
-                           "NOIRLab archive reported a problem; autopilot pauses for 24 h.", log, QUIET)
+                           "NOIRLab archive reported a problem; all downloads from it pause for 24 h.", log, QUIET)
                 elif expected_outcome(j):                 # an answer, not a breakdown: daily summary only
                     digest(f"{j.get('label')}: {expected_outcome(j)}", "job", log)
                 else:
@@ -758,8 +758,10 @@ def _tick(log, dry):
         log("queue busy: nothing to do")
         _save(STATE, state)
         return
-    if state.get("pause_until") and now < datetime.fromisoformat(state["pause_until"]):
-        log(f"paused until {state['pause_until']}")
+    from . import budget
+    pause = budget.pause_until(state)      # by hand, or after an archive outage in any job on any computer
+    if pause and now < datetime.fromisoformat(pause):
+        log(f"paused until {pause}")
         _save(STATE, state)
         return
     st = os.statvfs(str(DATA))

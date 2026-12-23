@@ -1199,10 +1199,11 @@ def cmd_followup_next(a):
     def stop():
         """Pause GPU on this machine, or the autopilot paused/off: stop after the current piece."""
         from datetime import datetime, timezone
+        from . import budget
         if paused() or not A.config().get("enabled", True):
             return True
         try:
-            until = json.loads(A.STATE.read_text()).get("pause_until")
+            until = budget.pause_until(json.loads(A.STATE.read_text()))
             return bool(until) and datetime.now(timezone.utc) < datetime.fromisoformat(until)
         except (OSError, ValueError):
             return False

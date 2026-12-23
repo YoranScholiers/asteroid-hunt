@@ -8,7 +8,8 @@ objects are partly subtracted; that sets the minimum rate (~0.7"/h for a 4 h nig
 Being polite to the archive (its server is slow; we don't know what it runs on):
   * only the CCD we need is requested, still Rice-compressed (~5 MB instead of the 318 MB exposure), and only
     that CCD of the mask file (earlier versions fetched the whole ~7 MB mask; those cached files are still used);
-  * at most MAX_CONNECTIONS requests at a time, >= MIN_INTERVAL_S between request starts,
+  * a few connections at a time (budget.limit(): 2, or up to 5 while holding the download permit that all our computers
+    share; NOIRLab allows us 8 in total, 2026-12-23), >= MIN_INTERVAL_S between request starts,
     backoff on errors, and a circuit breaker that stops after repeated failures;
   * a slow answer (> SLOW_S: busy or throttled server) or an error switches to one connection and a gap that
     doubles up to MAX_GAP_S; fast answers relax it again. Slowness alone never stops a job; SLOW_STOP answers
@@ -38,20 +39,38 @@ from scipy.spatial import cKDTree
 warnings.filterwarnings("ignore", category=fits.verify.VerifyWarning)
 warnings.filterwarnings("ignore", message="The following header keyword is invalid")   # card.py, AstropyUserWarning
 
-from . import clouds
+from . import budget, clouds
+from .budget import ArchiveDown
 from .stack import EDGE_PX, ZP_COMMON, finalize_stack, gaussian_kernel, reproject_bilinear
 
 API = "https://astroarchive.noirlab.edu/api"
 CACHE = Path("/data/decam/cache")
 UA = {"User-Agent": "asteroid-hunt/0.1 (python-requests)"}
-MAX_CONNECTIONS = 2
 MIN_INTERVAL_S = 1.0
 FAIL_STOP = 5                 # consecutive failed requests -> stop (ArchiveDown)
 PIXSCALE = 0.263              # arcsec/px
 CTIO = EarthLocation(lon=-70.81489 * u.deg, lat=-30.16606 * u.deg, height=2207 * u.m)
 MPC_CODE = "W84"              # Cerro Tololo-DECam
 
-_slots = threading.Semaphore(MAX_CONNECTIONS)
+
+class _Slots:
+    """At most budget.limit() requests at a time; the limit may change while a job runs."""
+    def __init__(self):
+        self.n, self.cond = 0, threading.Condition()
+
+    def __enter__(self):
+        with self.cond:
+            while self.n >= budget.limit():
+                self.cond.wait(5)
+            self.n += 1
+
+    def __exit__(self, *a):
+        with self.cond:
+            self.n -= 1
+            self.cond.notify_all()
+
+
+_slots = _Slots()
 _lock = threading.Lock()
 _nolock = contextlib.nullcontext()
 _state = dict(last=0.0, fails=0, slow=0, gap=MIN_INTERVAL_S, requests=0, bytes=0)
@@ -75,8 +94,10 @@ def _relax():
             print("   archive responsive again: back to normal pacing", flush=True)
 
 
-class ArchiveDown(RuntimeError):
-    pass
+def _down(why):
+    """Give up on the archive: every job on every computer leaves it alone for a day (hunt/budget.py)."""
+    budget.report_outage(why)
+    return ArchiveDown(why)
 
 
 def usage():
@@ -84,19 +105,20 @@ def usage():
 
 
 def _request(method, url, tries=4, timeout=300, **kw):
-    """The only function that talks to the archive. The 'noirlab' lock keeps the limits across processes."""
-    from .locks import named
-    with named("noirlab", "NOIRLab request"):
+    """The only function that talks to the archive. The 'noirlab' lock keeps the limits across processes, the download
+    permit across computers (hunt/budget.py)."""
+    with budget.session("NOIRLab request"):
         return _request1(method, url, tries, timeout, **kw)
 
 
 def _request1(method, url, tries=4, timeout=300, **kw):
     for attempt in range(tries):
         if _state["fails"] >= FAIL_STOP:
-            raise ArchiveDown(f"{_state['fails']} consecutive failures; stopping to spare the archive")
+            raise _down(f"{_state['fails']} consecutive failures; stopping to spare the archive")
         if _state["slow"] >= SLOW_STOP:
-            raise ArchiveDown(f"{_state['slow']} requests in a row took over {VERY_SLOW_S:.0f} s; stopping to spare "
-                              "the archive")
+            raise _down(f"{_state['slow']} requests in a row took over {VERY_SLOW_S:.0f} s; stopping to spare "
+                        "the archive")
+        budget.ensure()
         strained = _state["gap"] > MIN_INTERVAL_S
         with _slots, (_single if strained else _nolock):
             with _lock:
@@ -127,7 +149,7 @@ def _request1(method, url, tries=4, timeout=300, **kw):
         _state["fails"] += 1
         _strain(f"HTTP {r.status_code}" if r is not None else type(err).__name__)
         time.sleep(min(300, 20 * 2 ** attempt))          # 20, 40, 80, 160 s
-    raise ArchiveDown(f"giving up on {url} ({r.status_code if r is not None else err})")
+    raise _down(f"giving up on {url} ({r.status_code if r is not None else err})")
 
 
 # ------------------------------------------------------------------ finding a sequence
@@ -299,24 +321,42 @@ def _file_ccdnum(path):
         return -1
 
 
+class CcdMissing(ValueError):
+    """The file does not hold this CCD (it was dead that night)."""
+
+
+_shifts = {}         # (date, processing version) -> {ccd: how many CCDs the files leave out before it}, learned here
+
+
+def _shift(e, ccdnum):
+    """How far this CCD's extension is moved down in the files of this night: as seen for this CCD, else for the
+    nearest CCD seen, else 0."""
+    seen = dict(_shifts.get((e["date"][:10], _version(e["name"])), {}))
+    return seen[min(seen, key=lambda c: abs(c - ccdnum))] if seen else 0
+
+
 def _fetch_ccd(e, ccdnum, img, key="image"):
     """One CCD of an exposure's image (key='image') or mask (key='mask'), checked against CCDNUM. Some instcal
-    files leave out a dead CCD, so later extensions shift down by one: then fetch once more at the corrected
-    index (one extra request)."""
+    files leave out a dead CCD, so later extensions shift down by one: a wrong guess is fetched once more at the
+    corrected index, and remembered for the other files of that night."""
     if img.exists():
         return True
-    idx = ccd_hdu_index(ccdnum)
-    _download(f"{API}/retrieve/{e[key]}/?hdus=0,{idx}", img)
-    got = _file_ccdnum(img)
-    if got == ccdnum:
-        return True
-    img.unlink(missing_ok=True)
-    if got > 0 and 0 < idx - (got - ccdnum) != idx:
-        _download(f"{API}/retrieve/{e[key]}/?hdus=0,{idx - (got - ccdnum)}", img)
-        if _file_ccdnum(img) == ccdnum:
+    first = idx = max(1, ccd_hdu_index(ccdnum) - _shift(e, ccdnum))
+    held = {}
+    while idx > 0 and idx not in held and len(held) < 3:
+        _download(f"{API}/retrieve/{e[key]}/?hdus=0,{idx}", img)
+        got = held[idx] = _file_ccdnum(img)
+        if got > 0:
+            _shifts.setdefault((e["date"][:10], _version(e["name"])), {})[got] = got - idx
+        if got == ccdnum:
             return True
         img.unlink(missing_ok=True)
-    raise ValueError(f"CCD {ccdnum} not found in the {key} of {e['name']} (extension {idx} holds CCDNUM {got})")
+        if got <= 0:
+            break
+        idx -= got - ccdnum
+    # its place lies between two neighbours that both are in the file: this CCD is not
+    kind = CcdMissing if any(held.get(i, 99) < ccdnum < held.get(i + 1, -1) for i in held) else ValueError
+    raise kind(f"CCD {ccdnum} not found in the {key} of {e['name']} (extension {first} holds CCDNUM {held.get(first)})")
 
 
 def _ccd_paths(e, ccdnum):
@@ -343,16 +383,16 @@ def _fetch_one(e, ccdnum, log):
     """One exposure's CCD image + mask (cached). (img, mask) or None; ArchiveDown propagates."""
     img, msk = _ccd_paths(e, ccdnum)
     try:
-        _fetch_ccd(e, ccdnum, img)
         if not msk.name.endswith(".fits.fz"):
             try:
                 _fetch_ccd(e, ccdnum, msk, key="mask")
-            except ArchiveDown:
+            except (ArchiveDown, CcdMissing):
                 raise
             except (ValueError, RuntimeError) as ex:    # fall back to the whole mask file
                 log(f"  one-CCD mask of {e['name']} failed ({ex}); fetching the whole mask file")
                 msk = CACHE / e["date"][:10] / f"{e['image']}.mask_{e['mask']}.fits.fz"
                 _download(f"{API}/retrieve/{e['mask']}/", msk)
+        _fetch_ccd(e, ccdnum, img)       # after its 30x smaller mask: a wrong guess of the extension costs little
         return img, msk
     except ArchiveDown:
         raise
@@ -369,13 +409,13 @@ def fetch(exposures, ccdnum, log=print):
 def fetch_ccds(exposures, ccds, log=print):
     """Several CCDs of each exposure, EXPOSURE BY EXPOSURE (NOIRLab is tape-backed: once an exposure is staged its
     other CCDs come quickly, so all wanted CCDs of one exposure are fetched before the next one). At most
-    MAX_CONNECTIONS requests at a time, the usual >= MIN_INTERVAL_S spacing (_request). Returns
+    budget.limit() requests at a time, the usual >= MIN_INTERVAL_S spacing (_request). Returns
     {ccd: [(img, mask) or None per exposure]}."""
     ccds = [int(c) for c in ccds]
     jobs = [(e, c) for e in exposures for c in ccds]
     todo = sum(missing_files(exposures, c) for c in ccds)
     log(f"DECam fetch: {len(exposures)} exposures x {len(ccds)} CCD(s), {todo} files to download "
-        f"(cached: {2 * len(jobs) - todo}); {MAX_CONNECTIONS} connections, >= {MIN_INTERVAL_S:.0f} s apart")
+        f"(cached: {2 * len(jobs) - todo}); {budget.wanted()} connections, >= {MIN_INTERVAL_S:.0f} s apart")
     t0 = time.time()
     done = [0]
 
@@ -387,10 +427,12 @@ def fetch_ccds(exposures, ccds, log=print):
             if done[0] % (10 * len(ccds)) == 0:
                 log(f"  {done[0] // len(ccds)}/{len(exposures)} exposures ready ({time.time() - t0:.0f} s, {usage()})")
 
-    from .locks import named          # one downloading job at a time (jobs may run side by side)
     label = f"DECam download CCD {ccds[0]}" if len(ccds) == 1 else f"DECam download CCDs {','.join(map(str, ccds))}"
-    with (named("noirlab", label, log) if todo else contextlib.nullcontext()):
-        with ThreadPoolExecutor(MAX_CONNECTIONS) as pool:
+    # one downloading job at a time (jobs may run side by side)
+    with (budget.session(label, log) if todo else contextlib.nullcontext()):
+        if todo:
+            budget.ensure(log)
+        with ThreadPoolExecutor(budget.wanted()) as pool:
             res = list(pool.map(one, jobs))          # pool.map keeps the exposure-major order of the requests
     log(f"DECam fetch done in {time.time() - t0:.0f} s; archive usage {usage()}")
     out = {c: [] for c in ccds}
