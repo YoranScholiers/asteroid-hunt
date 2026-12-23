@@ -17,6 +17,11 @@ to operate the project and the rules that are not in the README. Private/infra n
   unvalidated work stays local (commit or branch) until it is; cleanups (removing private/machine-specific info): push those automatically, and squash/force-push
   history so no private info stays in it (user's OK, 2026-12-13). Never commit secrets, hostnames, IPs or home-network details in tracked files. Those go in `CLAUDE.local.md` / `deploy/local/` (gitignored).
 - The user wants work carried through to the end without stopping to ask.
+- **Tests: extend before you add** (user, 2026-12-23). First look for a test in `tests/` that already covers the
+  same behaviour and add your case there; write a new test only for a new kind of bug or behaviour, and a new file
+  only when no file fits. Set-up comes from `tests/helpers.py` (temp folder, patches, pretend run, follow-up queue,
+  local server). Never inherit from a class that holds tests: they all run again. Don't drop a test that guards a
+  bug that really happened.
 
 ## How to run things
 - **NOIRLab budget** (`hunt/budget.py`, 2026-12-23; NOIRLab's Sean allowed 8 connections in total, over all computers):

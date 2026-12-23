@@ -1,14 +1,13 @@
 """PC worker: refuses unsafe units, waits for download permits, reports fixed fields only."""
 import json
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 
+from helpers import serve
 from hunt import worker
 from hunt.ledger import Ledger
 from hunt.server import make_handler
-from http.server import ThreadingHTTPServer
 
 
 class Clock:
@@ -295,10 +294,8 @@ class TestHttp(unittest.TestCase):
             led = Ledger(Path(d) / "l.sqlite")
             led.add("u1", "link", [], label="link all")
             tok = "t" * 40
-            srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(led, {tok: "pc"}))
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            url, stop = serve(make_handler(led, {tok: "pc"}))
             try:
-                url = f"http://127.0.0.1:{srv.server_address[1]}"
                 clock = Clock()
                 w = Worker(worker.Server(url, tok), FakeDash(clock), sleep=clock.sleep, log=lambda m: None)
                 self.assertEqual(w.step(), "done")
@@ -307,7 +304,7 @@ class TestHttp(unittest.TestCase):
                 with self.assertRaises(OSError):                       # HTTPError 401 is an OSError
                     bad.step()
             finally:
-                srv.shutdown()
+                stop()
 
 
 if __name__ == "__main__":

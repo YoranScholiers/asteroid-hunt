@@ -1,27 +1,18 @@
 """Notifications (user, 2026-12-15): finished jobs go to one quiet daily summary; failures are still pushed."""
-import tempfile
 import time
 import unittest
-from pathlib import Path
 from unittest import mock
 
+from helpers import TempCase
 from hunt import autopilot as A
 
 
-class TestDigest(unittest.TestCase):
+class TestDigest(TempCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.p = mock.patch.object(A, "DIGEST", Path(self.tmp.name) / "digest.jsonl")
-        self.p.start()
+        super().setUp()
         self.sent = []
-        self.n = mock.patch.object(A, "notify", side_effect=lambda cfg, t, m, log=None, priority=3:
-                                   self.sent.append((t, m, priority)))
-        self.n.start()
-
-    def tearDown(self):
-        self.n.stop()
-        self.p.stop()
-        self.tmp.cleanup()
+        self.patch(A, "DIGEST", self.tmp / "digest.jsonl")
+        self.patch(A, "notify", side_effect=lambda cfg, t, m, log=None, priority=3: self.sent.append((t, m, priority)))
 
     def test_done_is_digested_failed_is_pushed(self):
         state = dict(notify_jobs_since=0)
@@ -51,23 +42,14 @@ class TestDigest(unittest.TestCase):
         self.assertFalse(A.send_digest(cfg, state, log=lambda *a: None, now=later + 60))   # once a day
 
 
-class TestExpectedOutcomes(unittest.TestCase):
+class TestExpectedOutcomes(TempCase):
     """User, 2026-12-19: expected answers (ADES rc 4, --offline with images not cached) never escalate."""
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        (root / "jobs").mkdir()
-        self.ps = [mock.patch.object(A, "DATA", root), mock.patch.object(A, "ESC", root / "esc"),
-                   mock.patch.object(A, "DIGEST", root / "digest.jsonl"),
-                   mock.patch.object(A, "notify", side_effect=lambda *a, **k: self.sent.append(a[1]))]
-        for p in self.ps:
-            p.start()
-        self.root, self.sent = root, []
-
-    def tearDown(self):
-        for p in self.ps:
-            p.stop()
-        self.tmp.cleanup()
+        super().setUp()
+        self.root, self.sent = self.tmp, []
+        (self.root / "jobs").mkdir()
+        self.patch_all((A, "DATA", self.root), (A, "ESC", self.root / "esc"), (A, "DIGEST", self.root / "digest.jsonl"))
+        self.patch(A, "notify", side_effect=lambda *a, **k: self.sent.append(a[1]))
 
     def job(self, id, cmd, rc, tail, label="x"):
         (self.root / "jobs" / f"{id}.log").write_text(tail)

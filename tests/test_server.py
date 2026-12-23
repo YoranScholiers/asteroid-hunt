@@ -1,11 +1,11 @@
 import json
 import tempfile
-import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
+
+from helpers import serve
 
 TOK1, TOK2 = "a" * 40, "b" * 40
 
@@ -16,13 +16,8 @@ class TestServer(unittest.TestCase):
         from hunt.ledger import Ledger
         from hunt.server import make_handler
         cls.L = Ledger(Path(tempfile.mkdtemp()) / "l.sqlite")
-        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(cls.L, {TOK1: "pc1", TOK2: "pc2"}))
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        cls.url = f"http://127.0.0.1:{cls.srv.server_address[1]}"
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.srv.shutdown()
+        cls.url, stop = serve(make_handler(cls.L, {TOK1: "pc1", TOK2: "pc2"}))
+        cls.addClassCleanup(stop)
 
     def call(self, path, body=None, token=TOK1):
         r = urllib.request.Request(self.url + path, data=json.dumps(body or {}).encode(),

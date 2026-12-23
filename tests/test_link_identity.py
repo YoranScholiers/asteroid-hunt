@@ -2,50 +2,40 @@
 time; generation() ignores annotations on purpose, so before an alert, an ADES draft, a 'needs you' entry or a
 public label the members' CURRENT rows are read. All names and numbers here are synthetic."""
 import json
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from astropy.table import Table
 
+from helpers import TempCase
 from hunt import autopilot as A, cli, dashboard, export, followup as F, provenance as P, submissions
 
 KEY = "decam_2000-01-02_f_c05#1+decam_2000-01-03_f_c05#1"
 RUN1, RUN2 = "decam_2000-01-02_f_c05", "decam_2000-01-03_f_c05"
 
 
-class LinkIdentity(unittest.TestCase):
+class LinkIdentity(TempCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.data = Path(tmp.name)
+        super().setUp()
+        self.data = self.tmp
         self.runs = self.data / "runs"
         for i, run in enumerate((RUN1, RUN2)):
             self.make_run(run, f"2000-01-0{2 + i}")
         (self.data / "links").mkdir()
         self.write_links()
-        for mod, key, val in [(A, "DATA", self.data), (dashboard, "DATA", self.data),
-                              (dashboard, "SUBMITTED", self.data / "submitted.json"),
-                              (dashboard, "ON_HOLD", self.data / "on_hold.json"),
-                              (export, "LINKS", self.data / "links" / "links.ecsv"), (export, "RUNS", self.runs),
-                              (submissions, "DATA", self.data), (submissions, "SUBS", self.data / "submissions.json"),
-                              (cli, "RUNS", self.runs), (F, "RUNS", self.runs)]:
-            p = patch.object(mod, key, val)
-            p.start()
-            self.addCleanup(p.stop)
+        self.patch_all((A, "DATA", self.data), (dashboard, "DATA", self.data),
+                       (dashboard, "SUBMITTED", self.data / "submitted.json"),
+                       (dashboard, "ON_HOLD", self.data / "on_hold.json"),
+                       (export, "LINKS", self.data / "links" / "links.ecsv"), (export, "RUNS", self.runs),
+                       (submissions, "DATA", self.data), (submissions, "SUBS", self.data / "submissions.json"),
+                       (cli, "RUNS", self.runs), (F, "RUNS", self.runs))
         self.sent, self.jobs = [], []
-        for name, fn in [("notify", lambda *a, **k: self.sent.append(a[1]) or True),
-                         ("submit", lambda cmd, args, label: self.jobs.append((cmd, list(args)))),
-                         ("digest", lambda *a, **k: None)]:
-            p = patch.object(A, name, fn)
-            p.start()
-            self.addCleanup(p.stop)
-        for name, val in [("existing_draft", None), ("link_conflicts", [])]:
-            p = patch.object(F, name, return_value=val)
-            p.start()
-            self.addCleanup(p.stop)
+        self.patch_all((A, "notify", lambda *a, **k: self.sent.append(a[1]) or True),
+                       (A, "submit", lambda cmd, args, label: self.jobs.append((cmd, list(args)))),
+                       (A, "digest", lambda *a, **k: None))
+        self.patch(F, "existing_draft", return_value=None)
+        self.patch(F, "link_conflicts", return_value=[])
 
     def make_run(self, run, night, status="PASS", **extra):
         d = self.runs / run
