@@ -92,11 +92,13 @@ function userBusy() {
   const sel = window.getSelection && window.getSelection();
   return !!(sel && String(sel).length);
 }
-const every = (ms, fn) => { timers.push(setInterval(async () => {
-  if (document.hidden || !autoOn() || userBusy()) return;
+// A refresh that is still waiting for its answer is not asked again: slow answers can't pile up.
+const every = (ms, fn) => { let waiting = false; timers.push(setInterval(async () => {
+  if (waiting || document.hidden || !autoOn() || userBusy()) return;
+  waiting = true;
   const x = window.scrollX, y = window.scrollY, app = $("#app");
   app.style.minHeight = app.offsetHeight + "px";      // no collapse while re-rendering -> no scroll jump
-  try { await fn(); } finally { window.scrollTo(x, y); app.style.minHeight = ""; }
+  try { await fn(); } finally { waiting = false; window.scrollTo(x, y); app.style.minHeight = ""; }
 }, ms)); };
 // replace an element's HTML only when it actually changed (keeps focus, hover, open panels)
 function setHTML(el, html) { if (!el || el._html === html) return false; el.innerHTML = html; el._html = html; return true; }

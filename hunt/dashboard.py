@@ -110,6 +110,13 @@ def clean(o):
 
 
 def read_table(path):
+    """(rows, meta) of a table file, parsed only when the file changed. The rows are copies: callers may add to them."""
+    from .tablecache import cached
+    rows, meta = cached(path, "rows", _parse_table)
+    return [dict(r) for r in rows], dict(meta)
+
+
+def _parse_table(path):
     from astropy.table import Table
     t = Table.read(path)
     rows = []
@@ -178,24 +185,57 @@ def gpu_status():
     return out
 
 
-def disk_status():
-    u = shutil.disk_usage(DATA)
+def folder_sizes():
+    """Bytes per data folder. Walks every file (hundreds of thousands), so only now and then: see disk_cached."""
     sizes = {}
     for d in ("ztf", "runs", "pilot", "plans", "jobs"):
         p = DATA / d
         if p.exists():
-            r = subprocess.run(["du", "-sb", str(p)], capture_output=True, text=True, timeout=60)
-            sizes[d] = int(r.stdout.split()[0]) if r.stdout else None
-    return dict(total=u.total, free=u.free, used=u.used, dirs=sizes)
+            try:
+                r = subprocess.run(["du", "-sb", str(p)], capture_output=True, text=True, timeout=600)
+                sizes[d] = int(r.stdout.split()[0]) if r.stdout else None
+            except (OSError, ValueError, subprocess.SubprocessError):
+                sizes[d] = None
+    return sizes
 
 
-_disk_cache = dict(t=0, v=None)
+FOLDER_SIZES_S = 3600           # the free space is always current; the sizes per folder are at most this old
+_disk_cache = dict(t=0, v={})
+_disk_lock = threading.Lock()
 
 
 def disk_cached():
-    if time.time() - _disk_cache["t"] > 60:
-        _disk_cache.update(t=time.time(), v=disk_status())
-    return _disk_cache["v"]
+    """Free space now, plus the folder sizes counted at most once an hour in the background (no page waits for it)."""
+    def count():
+        _disk_cache["v"] = folder_sizes()
+    with _disk_lock:
+        if time.time() - _disk_cache["t"] > FOLDER_SIZES_S:
+            _disk_cache["t"] = time.time()
+            threading.Thread(target=count, daemon=True).start()
+    u = shutil.disk_usage(DATA)
+    return dict(total=u.total, free=u.free, used=u.used, dirs=dict(_disk_cache["v"]))
+
+
+class Shared:
+    """One answer for requests that come in together (several tabs, or a page that asks again while the first answer
+    is still being made): one thread works, the others wait and get the same answer. An answer is used for at most
+    max_age s, and never after reset() (every button press), so a page always shows what was just clicked."""
+
+    def __init__(self, make, max_age):
+        self.make, self.max_age = make, max_age
+        self.lock, self.version, self.hit = threading.Lock(), 0, None
+
+    def reset(self):
+        self.version += 1
+
+    def get(self):
+        with self.lock:
+            if self.hit and self.hit[0] == self.version and time.time() - self.hit[1] < self.max_age:
+                return self.hit[2]
+            version = self.version          # before the work: a click meanwhile makes this answer old
+            value = self.make()
+            self.hit = (version, time.time(), value)
+            return value
 
 
 # ------------------------------------------------------------------ runs
@@ -348,7 +388,7 @@ def eye_review(limit=200, pile=""):
     are not sent (the page only shows the picture and a few numbers).
     pile "unsure": the leads marked "can't tell" instead (user, 2026-12-22). That mark only takes a lead off the list:
     it still counts for the site, the follow-up and the links, and never as an example of real or junk."""
-    from astropy.table import Table
+    from .tablecache import table
     todo, n, n_unsure = [], 0, 0
     for d in sorted(RUNS.iterdir(), key=lambda p: p.name):
         f = d / "candidates.ecsv"
@@ -356,7 +396,7 @@ def eye_review(limit=200, pile=""):
             continue
         try:
             info = json.loads((d / "run.json").read_text())
-            t = Table.read(f)
+            t = table(f)
         except Exception:
             continue
         s = info.get("settings") or {}
@@ -423,10 +463,10 @@ def needs_you():
         sub = json.loads(SUBMITTED.read_text()) if SUBMITTED.exists() else {}
     except Exception:
         sub = {}
-    from astropy.table import Table
+    from .tablecache import table as shared_table
     from .provenance import link_conflict, link_identity, IDENTIFIED, UNKNOWN
-    table = Table.read(lf)
-    rows = clean(read_table(lf)[0])
+    table = shared_table(lf)
+    rows = read_table(lf)[0]
     out, done, hold, ident_now = [], [], [], []
     held = _held()
     for lid in sorted({r["link"] for r in rows}):
@@ -493,10 +533,10 @@ def set_hold(keys, on, reason=""):
     return dict(on_hold=len(h))
 
 
-def review_queue():
+def review_queue(runs=None):
     """PASS/UNCHECKED candidates of search runs that have no note yet."""
     out = []
-    for r in list_runs():
+    for r in list_runs() if runs is None else runs:
         if r["kind"] != "search" or r["state"] != "done" or not r.get("n_pass") or r["archived"]:
             continue
         d = RUNS / r["name"]
@@ -789,6 +829,21 @@ def with_about(job):
     return dict(job, about=about)
 
 
+def overview():
+    runs = list_runs()
+    jobs = JOBQ.all()
+    return dict(
+        irsa=dict(_irsa), gpu=gpu_status(), disk=disk_cached(), coverage=coverage_summary(),
+        running_runs=[r for r in runs if r["state"] == "running"],
+        latest_runs=[r for r in runs if not r["archived"]][:8],
+        jobs_running=[with_about(j) for j in jobs if j["status"] == "running"],
+        jobs_queued=[with_about(j) for j in jobs if j["status"] == "queued"],
+        review=review_queue(runs)[:50], needs=needs_you(), helpers=helpers_cached(), now=time.time())
+
+
+OVERVIEW = Shared(overview, max_age=5)       # the page asks every 10 s
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "asteroid-hunt-dashboard"
 
@@ -812,6 +867,8 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(cand.encode(), TOKEN.encode())
 
     def _send(self, code, body, ctype="application/json", extra=None):
+        if self.command == "POST":        # a button may have changed what the Overview shows
+            OVERVIEW.reset()
         if isinstance(body, (dict, list)):
             body = json.dumps(clean(body))
         if isinstance(body, str):
@@ -859,15 +916,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _route_get(self, path, qs):
         if path == "/api/overview":
-            runs = list_runs()
-            jobs = JOBQ.all()
-            return self._send(200, dict(
-                irsa=dict(_irsa), gpu=gpu_status(), disk=disk_cached(), coverage=coverage_summary(),
-                running_runs=[r for r in runs if r["state"] == "running"],
-                latest_runs=[r for r in runs if not r["archived"]][:8],
-                jobs_running=[with_about(j) for j in jobs if j["status"] == "running"],
-                jobs_queued=[with_about(j) for j in jobs if j["status"] == "queued"],
-                review=review_queue()[:50], needs=needs_you(), helpers=helpers_cached(), now=time.time()))
+            return self._send(200, OVERVIEW.get())
         if path == "/api/runs":
             return self._send(200, list_runs())
         if path.startswith("/api/run/"):

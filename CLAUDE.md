@@ -48,6 +48,12 @@ to operate the project and the rules that are not in the README. Private/infra n
 - **Memory: 31 GB RAM, shared with the desktop.** A TNO-mode DECam stack of ~130 exposures takes ~14 GB, an asteroid
   run ~6 GB. Never load two stacks at once: scripts that call `decam.load_sequence` (validation scripts, ades) must
   wait until the job queue is idle, not run beside a job. Check `free -g` before starting heavy work.
+- **Dashboard speed** (2026-12-23): the Overview re-read ~400 tables every 10 s (5 s, ~50 s with three requests at once). Now
+  `hunt/tablecache.py` parses a table once and keeps it in memory until the file changes (shared: never modify what
+  `table()` returns; `dashboard.read_table` gives copies). Use it for every table the dashboard reads repeatedly; a
+  database could replace it there later (user's wish: SQLite one day; the files stay the record). `dashboard.Shared`:
+  one Overview answer for all tabs, dropped at every POST. The page never asks again while an answer is under way.
+  Folder sizes (`du`) hourly in the background. First load after a restart ~6 s, then ~0.4 s.
 - GPU lock: fcntl flock on `/data/.gpu.lock` (JSON holder info). Searches, revets and recover take it
   (recover downloads first, then locks). ZTF `run_unit` still downloads inside the GPU lock (todo if ZTF is used more).
 - Orbit fit: Find_Orb is built into the image (offline, DE440). Automatic: `link` (also at the end of every
