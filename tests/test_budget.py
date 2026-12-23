@@ -7,10 +7,10 @@ import tempfile
 import threading
 import time
 import unittest
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+from helpers import serve
 from hunt import autopilot, budget, locks
 from hunt import decam as D
 from hunt.ledger import OUTAGE_S, PERMIT_S, Ledger
@@ -25,9 +25,8 @@ class Hub(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         self.skew = 0
         self.L = Ledger(tmp / "l.sqlite", now=lambda: time.time() + self.skew, archives={"noirlab": (1, 0)})
-        self.srv = ThreadingHTTPServer(("127.0.0.1", 0),
-                                       make_handler(self.L, {ADMIN: {"name": "home", "admin": True}, LAPTOP: "laptop"}))
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url, self.stop_srv = serve(
+            make_handler(self.L, {ADMIN: {"name": "home", "admin": True}, LAPTOP: "laptop"}))
         self.cfg = tmp / "config.json"
         self.config(noirlab_connections=5)
         self.worker_active = False
@@ -42,14 +41,13 @@ class Hub(unittest.TestCase):
         self.addCleanup(lambda: budget._st["timer"] and budget._st["timer"].cancel())
 
     def config(self, url=None, **kw):
-        url = url or f"http://127.0.0.1:{self.srv.server_address[1]}"
+        url = url or self.url
         self.cfg.write_text(json.dumps(dict(workserver=dict(url=url, admin_token=ADMIN), **kw)))
 
     def stop_hub(self):
-        if self.srv:
-            self.srv.shutdown()
-            self.srv.server_close()
-            self.srv = None
+        if self.stop_srv:
+            self.stop_srv()
+            self.stop_srv = None
 
     def active(self):
         return self.L.summary()["downloads_active"].get("noirlab", 0)

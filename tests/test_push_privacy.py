@@ -6,7 +6,6 @@ import contextlib
 import io
 import json
 import re
-import tempfile
 import time
 import unittest
 from datetime import datetime
@@ -17,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from astropy.table import Table
 
+from helpers import TempCase
 from hunt import autopilot as A, cli, export, followup as F, fuqueue as Q, names
 
 R1 = "decam_2031-02-03_0.4_+1.5_c05_mba"             # RA near 0, positive Dec
@@ -32,11 +32,10 @@ CFG = dict(ntfy_url="https://ntfy.invalid/topic", ntfy_token="tok", timezone="UT
 LEAK = re.compile(r"(?:decam|cfht|ztf|multi)_|\d{4}-\d\d-\d\d_\d|/data/|/home/|/mnt/|\$DATA")
 
 
-class PushPrivacy(unittest.TestCase):
+class PushPrivacy(TempCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.data = Path(tmp.name)
+        super().setUp()
+        self.data = self.tmp
         for r, night in zip(RUNS, ("2031-02-03", "2031-02-04", "2031-02-03", "2031-02-05")):
             d = self.data / "runs" / r
             d.mkdir(parents=True)
@@ -45,25 +44,18 @@ class PushPrivacy(unittest.TestCase):
                              dec_mid=1.5, ra_rate=-30., dec_rate=5.) for i in (7, 8, 9)]).write(d / "candidates.ecsv")
         (self.data / "jobs").mkdir()
         (self.data / "autopilot").mkdir()
-        for mod, key, val in [(A, "DATA", self.data), (A, "DIGEST", self.data / "autopilot/digest.jsonl"),
-                              (A, "ESC", self.data / "autopilot/escalations"), (A, "STATE", self.data / "state.json"),
-                              (F, "RUNS", self.data / "runs"), (cli, "RUNS", self.data / "runs"),
-                              (export, "SALT", self.data / "autopilot/site_salt")]:
-            p = mock.patch.object(mod, key, val)
-            p.start()
-            self.addCleanup(p.stop)
+        self.patch_all((A, "DATA", self.data), (A, "DIGEST", self.data / "autopilot/digest.jsonl"),
+                       (A, "ESC", self.data / "autopilot/escalations"), (A, "STATE", self.data / "state.json"),
+                       (F, "RUNS", self.data / "runs"), (cli, "RUNS", self.data / "runs"),
+                       (export, "SALT", self.data / "autopilot/site_salt"))
         self.posts = []
 
         def urlopen(req, timeout=None):
             self.posts.append((dict(req.header_items()), req.data.decode()))
             return SimpleNamespace(read=lambda: b"")
-        p = mock.patch.object(A.urllib.request, "urlopen", urlopen)
-        p.start()
-        self.addCleanup(p.stop)
-        for name, val in [("config", CFG), ("request_escalation", None)]:
-            p = mock.patch.object(A, name, return_value=val)
-            p.start()
-            self.addCleanup(p.stop)
+        self.patch(A.urllib.request, "urlopen", urlopen)
+        self.patch(A, "config", return_value=CFG)
+        self.patch(A, "request_escalation", return_value=None)
 
     def assert_clean(self, *useful):
         self.assertTrue(self.posts, "nothing was pushed")

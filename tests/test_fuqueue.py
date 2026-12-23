@@ -1,29 +1,11 @@
 import json
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
+from helpers import QueueCase
 
-class TestFollowupQueue(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        self.runs, self.dir = root / "runs", root / "followup"
-        (self.runs / "r").mkdir(parents=True)
-        (self.runs / "r" / "run.json").write_text(json.dumps({"night": "2019-08-31"}))
-        from hunt import fuqueue as Q
-        self.Q = Q
-        self.p = [mock.patch.object(Q, "DIR", self.dir), mock.patch.object(Q, "QUEUE", self.dir / "queue.json"),
-                  mock.patch.object(Q.F, "RUNS", self.runs)]
-        for p in self.p:
-            p.start()
 
-    def tearDown(self):
-        for p in self.p:
-            p.stop()
-        self.tmp.cleanup()
-
+class TestFollowupQueue(QueueCase):
     def test_fifo_flow_every_group_then_finish(self):
         Q, F = self.Q, self.Q.F
         self.assertTrue(Q.enqueue_run("r", log=lambda *a: None))

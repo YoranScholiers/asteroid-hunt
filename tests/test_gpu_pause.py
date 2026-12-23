@@ -1,27 +1,18 @@
 """'Pause GPU': the search in progress finishes, no new GPU work starts, the worker agent takes no new units."""
-import tempfile
 import threading
 import time
 import unittest
-from pathlib import Path
 from unittest import mock
 
+from helpers import TempCase
 from hunt import gpulock, worker
 from hunt.ledger import Ledger
 
 
-class TestPause(unittest.TestCase):
+class TestPause(TempCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        d = Path(self.tmp.name)
-        self.p = [mock.patch.object(gpulock, "PAUSE", d / ".gpu.pause"), mock.patch.object(gpulock, "LOCK", d / ".gpu.lock")]
-        for p in self.p:
-            p.start()
-
-    def tearDown(self):
-        for p in self.p:
-            p.stop()
-        self.tmp.cleanup()
+        super().setUp()
+        self.patch_all((gpulock, "PAUSE", self.tmp / ".gpu.pause"), (gpulock, "LOCK", self.tmp / ".gpu.lock"))
 
     def test_on_off_and_expiry(self):
         self.assertIsNone(gpulock.paused())
@@ -51,7 +42,7 @@ class TestPause(unittest.TestCase):
             t.join()
 
     def test_worker_takes_no_work_while_paused(self):
-        led = Ledger(Path(self.tmp.name) / "l.sqlite")
+        led = Ledger(self.tmp / "l.sqlite")
         led.add("u1", "revet", ["r"])
         calls = []
 

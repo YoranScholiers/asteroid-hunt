@@ -2,39 +2,29 @@
 looks of NAMED leads only. Everything here is synthetic and offline; the MPC is mocked."""
 import contextlib
 import json
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 from astropy.table import Table
 
+from helpers import TempCase
 from hunt import autopilot as A, followup as F, fuqueue as Q, mpc as M
 
 RUN = "decam_2000-01-02_10.0_+0.0_c05"
 EXPOSURES = [dict(date=f"2000-01-03T0{h}:00:00", filter="g") for h in (3, 4, 5)]
 
 
-class Recheck(unittest.TestCase):
+class Recheck(TempCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        super().setUp()
+        self.root = self.tmp
         self.make_run(RUN)
-        for mod, key, val in [(F, "RUNS", self.root)]:
-            p = patch.object(mod, key, val)
-            p.start()
-            self.addCleanup(p.stop)
-        for target, kw in [((F.D, "find_exposures"), dict(side_effect=lambda *a, **k: EXPOSURES)),
-                           ((A, "notify"), dict(side_effect=AssertionError("no push"))),
-                           ((F, "_notify"), dict(side_effect=AssertionError("no push"))),
-                           ((F, "_lead_alert"), dict(side_effect=AssertionError("no push"))),
-                           ((Q, "_add"), dict(side_effect=AssertionError("no queue item"))),
-                           ((A, "submit"), dict(side_effect=AssertionError("no job")))]:
-            p = patch.object(*target, **kw)
-            p.start()
-            self.addCleanup(p.stop)
+        self.patch(F, "RUNS", self.root)
+        self.patch(F.D, "find_exposures", side_effect=lambda *a, **k: EXPOSURES)
+        for target, name, why in [(A, "notify", "no push"), (F, "_notify", "no push"), (F, "_lead_alert", "no push"),
+                                  (Q, "_add", "no queue item"), (A, "submit", "no job")]:
+            self.patch(target, name, side_effect=AssertionError(why))
         self.calls = []
 
     def make_run(self, run):
