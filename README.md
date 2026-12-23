@@ -5,12 +5,20 @@ A GPU search for faint asteroids and trans-Neptunian objects (TNOs) in public ar
 
 Objects too faint to see in any single image can still be found by **shift-and-stack**: add up dozens of exposures
 along every possible direction and speed of motion, so a moving object's light piles up while noise averages out.
-The search is KBMOD-style and runs on one consumer GPU (RTX 3080).
+The search uses [KBMOD](https://github.com/dirac-institute/kbmod) and runs on one consumer GPU (RTX 3080).
+
+This is a one-person hobby project.
+
+- **Results:** [asteroids.yoran-scholiers.be](https://asteroids.yoran-scholiers.be) (read-only; positions of unconfirmed
+  objects are left out)
+- **Do you run an archive we download from?** See [how we download](#being-polite-to-the-archives). To ask us to slow
+  down, change something or stop, please [open an issue](https://github.com/YoranScholiers/asteroid-hunt/issues).
 
 ## How it works
 
 1. **Pick a field:** patches of sky near the ecliptic, imaged many times in one or a few nights.
-2. **Download** one CCD of each exposure, slowly and politely (see below), and cache everything.
+2. **Download** only the CCDs we search (now 8 of about 60 per exposure), slowly and politely (see below), and
+   cache everything.
 3. **Subtract** the static sky: each exposure minus the night's median, so only things that move or change remain.
 4. **Search** millions of straight-line tracks on the GPU, at asteroid speeds (6–60″/h) and TNO speeds (1–6″/h).
 5. **Vet** the candidates: PSF shape, consistent brightness, a split-half test, masks and duplicate tracks.
@@ -26,24 +34,29 @@ only for an object seen on two nights that passed every identity check.
 
 ## Results so far
 
-Validated on the DEEP survey field (DECam, 2022-08-23, 115 × 120 s exposures):
+As of 23 December 2026, on DECam: 23 nights and 165 combinations of night and CCD searched.
 
-| | asteroid speeds | TNO speeds |
-|---|---|---|
-| known objects recovered | 3 / 3 | 3 / 3 |
-| depth (50% of injected fakes found) | ~26.1 mag | ~26.6 mag |
-| false detections in time-scrambled tests | 0 | 0 |
-| position accuracy vs JPL | ~0.06″ | |
+**Finds**
+- **Reported:** one main-belt asteroid seen on two nights (2019-08-31 and 09-01), submitted to the MPC by hand on
+  12 December. It is still in the MPC's queue, without a designation.
+- **Unconfirmed:** 23 unknown objects seen on two or more nights. 14 of them involve the same two 2019 nights, where
+  the tests below do give false alarms, so some may not be real.
+- Three more turned out to be already reported by other observers, which the checks are there to catch.
 
-Across 16 ordinary runs, 40 of the 41 known objects expected in the searched images and speed range were found.
-The one miss was at the night's detection limit. On ZTF, the pilot recovered Makemake blind, and the depth was
-~21.8 mag with no false detections. On CFHT MegaCam, a known TNO (V 23.3) was found blind at the right speed.
-CFHT positions are tied to Gaia DR3 stars: known asteroids land within 0.13″ (star-rich field) to 0.32″ (sparse field)
-of their JPL positions.
+**Known objects:** 479 different known objects were found again (all telescopes), and 22 that we expected to see were missed.
+Measured positions are typically 0.10″ from JPL's (median of 107 measurements of 38 objects).
 
-First reports: one main-belt asteroid seen on two nights (2019-08-31 and 09-01, about 200 m across) was submitted to
-the MPC by hand and awaits the review that archival DECam data needs. Several more two-night objects from the same
-field are unmatched so far; others turned out to be already reported by other observers, which the checks catch.
+**Depth:** half of the fake objects we plant are still found at magnitude ~26.1 (asteroid speeds) and ~26.6 (TNO speeds)
+on our best test field (DEEP survey, 2022-08-23, 115 × 120 s). On ordinary nights the limit is about 1.1 magnitudes
+fainter than a single image.
+
+**False alarms:** we repeat searches with the image times shuffled, so that everything still found is false. This
+depends strongly on the field. Of 118 such tests on DECam, 78 gave none, including all 10 on the DEEP field. Busy or
+cloudy fields do worse: up to 21 false alarms in one search in July 2019, and 27 on 2019-09-01. This is why a detection on one
+night is never enough. (Not counted: a search for faster objects, still a prototype, which gives more false alarms.)
+
+**Other telescopes:** on ZTF, the dwarf planet Makemake was found without using its known position (depth ~21.8 mag).
+On CFHT MegaCam, a known TNO (V 23.3) was found the same way.
 
 ## Quick start
 
@@ -91,10 +104,33 @@ until the dashboard has no running job, restarts it and re-creates the worker (w
 
 ## Being polite to the archives
 
-The archives are shared, free and often slow. Downloads use at most 2 connections and at least 1 s between requests,
-back off on errors and stop after repeated failures. Everything is cached and never fetched twice, and only the
-needed CCD is requested (~5 MB instead of a 318 MB exposure). The autopilot downloads at most a few nights per day.
-Please ask the archive before running anything large.
+The archives are shared, free and often slow. This is what the software does today, with the numbers for the NOIRLab
+Astro Data Archive, our main source:
+
+- **Public data only.** Images whose release date is still in the future are never requested.
+- **Only the parts we need.** One CCD at a time through the archive's retrieve API (`hdus` option): about 5 MB per
+  image and 0.2 MB per mask, instead of about 318 MB for a whole exposure.
+- **Few connections.** At most 2 at a time per computer, with at least 1 second between requests. (CFHT: 1 connection, 2 s.
+  ZTF: 2 connections, 0.5 s.)
+- **Slowing down.** When an answer takes longer than 30 s, or fails, it drops to 1 connection with 10 to 20 s between
+  requests. After an error it also waits 20 s, then 40 s, 80 s and 160 s. A job stops after at most 5
+  errors in a row.
+- **A daily limit.** The autopilot starts at most 6 new nights per day. Smaller follow-up downloads come on top.
+- **Caching.** Downloaded images are kept and reused, so repeating a search or a test downloads nothing.
+
+**How much is that?** From 11 to 22 December 2026 we kept about 8 GB on a median day and 15 GB on the busiest day. Six
+new nights would typically be about 20 GB, and about 45 GB if all six were as large as our largest so far.
+
+**Known gaps**, as of 23 December 2026:
+- On some nights the files leave out a dead CCD. The software then fetches the wrong CCD first and has to ask again,
+  which doubled the traffic on one day (5.2 GB downloaded, 2.6 GB kept).
+- Each computer has its own cache and its own limit of 2 connections. New nights are shared out so that only one
+  computer downloads at a time, but follow-up downloads are not yet part of that.
+- When the archive is down, the autopilot pauses for 24 hours only after a follow-up job was stopped by it. After a
+  new night was stopped, the next night on the list can still start.
+
+Requests identify themselves as `asteroid-hunt/0.1 (python-requests)`. If you use this software yourself, please ask the
+archive before running anything large.
 
 ## Documentation
 
@@ -107,45 +143,11 @@ Please ask the archive before running anything large.
 
 ## Roadmap
 
-**Now**
-- Split follow-up work into download and compute jobs so the GPU works while the (tape-backed) archive is slow.
-- A/B tests of image-cleaning options on fields where the search hits its limits.
-
-**Done recently**
-- Two images (small server, big worker) and a work server on a home server that hands out work and download permits;
-  PCs only connect outward.
-- CFHT: nights are linked like DECam, and objects get draft reports with Gaia-tied positions.
-
-- A public status page (`status.html` on the site): what is running, its step and progress, the queue, the
-  follow-up list and the autopilot, built only from an allow-list of safe fields.
-
-- Idle work: while the graphics card is free, it runs false-alarm tests (scrambled image times) and depth tests
-  (fake objects) on saved images of every search that has none yet. These never download anything.
-
-**Next**
-- A track record: every submission, the MPC's verdict and how far our positions are from the MPC's orbits. The goal
-  is "N accepted, 0 false" before asking experienced observers to review the method.
-- Multi-night stacking for TNOs: correct each image for Earth's motion at a few trial distances, then search all
-  nights of a field together (inspired by heliostack, arXiv 2604.16731). Validated with known TNOs, injected fakes
-  and scrambled controls before use.
-- Cache-aware job kinds (a job whose images are all saved counts as local work).
-- Health checks (heartbeats to an uptime monitor).
-
-**Later**
-- A one-step installer for new worker machines (Windows: checks WSL, Docker and the GPU, fixes permissions, signs
-  up with the code, builds and starts), learned from setting up the first laptop.
-- Graphics-memory-aware work: every search records its peak graphics memory; each machine tells the work server
-  how much it has, and only gets jobs that fit (measured on test runs first).
-- A shared image cache on the NAS (network folder on its NVMe, size cap with oldest-first cleanup, safe writes
-  from several machines: write to a temporary name, then rename), so a night downloaded once serves every machine
-  and follow-ups can run anywhere; peer-to-peer sharing only if machines end up in different places.
-- Longer arcs: find two-night objects again weeks later via images covering the predicted path (CADC SSOIS).
-- Faster-motion searches (60–150″/h) and a streak search for near-Earth objects.
-- More CCDs per field once the archive agrees to more traffic.
-
-**Dream**
-- A central work server with volunteer clients, BOINC-style: the server downloads each campaign once, clients run
-  the searches, every work unit is run twice and contains hidden test objects, and results count only when they agree.
+- **Now:** fewer false alarms, by handling cloudy images and noise near bright stars better.
+- **Next:** a public track record of every submission and the MPC's verdict, and more objects seen on three nights.
+- **Later:** new search methods (difference imaging, multi-night stacking for TNOs, faster-moving objects), each tested
+  against known objects, planted fakes and shuffled image times before it is trusted.
+- **Someday:** letting other people's computers join in.
 
 ## How this was made
 
@@ -153,5 +155,16 @@ Built by Yoran Scholiers with the help of an AI coding assistant (Anthropic's Cl
 trusted until it has been validated against known objects, injected fake objects and time-scrambled control runs
 (numbers above). Nothing is ever submitted to the Minor Planet Center automatically: the software only writes draft
 reports, and only objects seen on more than one night and checked by eye are submitted, by hand.
+
+## Data credits
+
+This research draws upon DECam data as distributed by the Astro Data Archive at NSF NOIRLab. NOIRLab is managed by the
+Association of Universities for Research in Astronomy (AURA) under a cooperative agreement with the U.S. National
+Science Foundation. The full DECam acknowledgement, with the observing programs we used, is on the
+results site's Method page.
+
+ZTF images come from IRSA and CFHT images from the CADC.
+
+## License
 
 Licensed under the MIT License (see `LICENSE`).
