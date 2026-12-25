@@ -35,6 +35,7 @@ PLAN = DATA / "plans" / "autopilot_tno.ecsv"
 BUSY_CMDS = {"decam-batch", "decam-run", "decam-recover", "decam-followup", "decam-autofollow"}   # running one of these: don't queue more
 # (mpc-check left out 2026-12-14: a "network" job that only asks JPL/MPC; it held up the whole hourly tick)
 SEQUENCES = DATA / "decam" / "sequences.json"
+SHORT = DATA / "plans" / "short_nights.json"
 API = "http://127.0.0.1:8890/api"
 
 DEFAULTS = dict(enabled=False, nights_per_day=3, max_nights_per_field=3, ccds="28", ntfy_url="", ntfy_token="",
@@ -142,13 +143,14 @@ def rank(cfg=None, exclude=()):
     return out
 
 
-def write_plan(camps, path=PLAN):
+def write_plan(camps, path=None):
     """Flattened plan in decam-batch format; campaigns stay contiguous, best first."""
     from astropy.table import Table
     rows = [(r["night"], float(r["ra"]), float(r["dec"]), r["proposal"], int(r["n"]), float(r.get("beta", np.nan)),
              ",".join(_filters(r)), i) for i, c in enumerate(camps) for r in c["rows"]]
     t = Table(rows=rows, names=("night", "ra", "dec", "proposal", "n", "beta", "filters", "campaign"))
     t.meta.update(survey="decam", note="autopilot TNO ranking: multi-night fields first")
+    path = path or PLAN
     path.parent.mkdir(parents=True, exist_ok=True)
     t.write(path, overwrite=True)
     return t
@@ -167,13 +169,76 @@ def _all_done():
     for d in (DATA / "runs").glob("decam_*_c[0-9][0-9]"):
         p = d.name.split("_")          # decam_<night>_<ra>_<dec>_cNN
         if len(p) == 5 and (d / "candidates.ecsv").exists():
-            done.add(f"{p[1]}_{p[2]}_{p[3] if p[3].startswith('-') else '+' + p[3]}_{p[4]}")
+            # the sign is in the name since 2026-12: '+' + '+2.2' made finished northern nights look unfinished
+            done.add(f"{p[1]}_{p[2]}_{p[3] if p[3][0] in '+-' else '+' + p[3]}_{p[4]}")
     return done
 
 
-def _failing(plan=PLAN, times=2):
+def _searchable(row):
+    """The images a search of this night would use (broad band, one filter), or None when the image list is not cached:
+    never a request just to find out."""
+    from . import decam
+    if not decam.query_cached(row["night"], row.get("proposal")):
+        return None
+    ex = decam.find_exposures(row["night"], row.get("proposal"), row["ra"], row["dec"])
+    return decam.one_filter(decam.usable(ex, 6.0, log=lambda *a: None))     # as run_decam (TNO speeds: the widest set)
+
+
+def _short_nights(ccds):
+    """Nights with too few images to search, as unit keys: never picked. They are kept in SHORT for tests on short
+    nights when there is nothing else to do (user, 2026-12-25)."""
+    from . import decam
+    first = int(str(ccds).split(",")[0].split("-")[0])
+    keys, nights = set(), {}
+    for r in _load(SEQUENCES, []):
+        try:
+            ex = _searchable(r)
+        except Exception:              # unreadable list: the search itself will tell
+            continue
+        if ex is None or len(ex) >= decam.MIN_EXPOSURES:
+            continue
+        k = unit_key(r["night"], r["ra"], r["dec"], first)
+        if k in keys:
+            continue
+        keys.add(k)
+        nights[k.rsplit("_", 1)[0]] = dict(
+            night=r["night"], ra=r["ra"], dec=r["dec"], proposal=r.get("proposal"), images=len(ex),
+            filter=ex[0]["filter"] if ex else None, reason=f"fewer than {decam.MIN_EXPOSURES} images in one filter")
+    if nights != _load(SHORT, {}):
+        _save(SHORT, nights)
+    return keys
+
+
+def _skip(cfg, state):
+    """Unit keys the plan leaves out: finished, failing, too short, or already given to the work server."""
+    first = int(str(cfg["ccds"]).split(",")[0].split("-")[0])
+    fed = {f"{k.split(':')[1]}_c{first:02d}" for k in state.get("fed", {})}
+    return _all_done() | _failing() | _short_nights(cfg["ccds"]) | fed
+
+
+def _unit_row(key, fed):
+    night, ra, dec = key.split(":")[1].split("_")
+    return dict(night=night, ra=float(ra), dec=float(dec), proposal=fed.get("proposal"))
+
+
+def _still_to_download(cfg, state, over):
+    """How many nights given to the work server earlier still have to be downloaded. They take a place on the day
+    they are downloaded, so a slow day is never followed by more than nights_per_day. over: finished or failing keys."""
+    from . import collect as W
+    first, n = int(str(cfg["ccds"]).split(",")[0].split("-")[0]), 0
+    for key, f in state.get("fed", {}).items():
+        if f.get("over"):
+            continue
+        if f"{key.split(':')[1]}_c{first:02d}" in over or W.last_event(cfg, key) == "done":
+            f["over"] = True
+        elif _needs_download(_unit_row(key, f), cfg["ccds"]):
+            n += 1
+    return n
+
+
+def _failing(plan=None, times=2):
     """Units that failed at least `times` times (e.g. proprietary data, broken files): skip them."""
-    p = plan.with_suffix(".failed")
+    p = (plan or PLAN).with_suffix(".failed")
     if not p.exists():
         return set()
     from collections import Counter
@@ -800,13 +865,20 @@ def _tick(log, dry):
         log(f"follow-up queue: added {todo}")
 
     # 4. next field(s) within today's budget
-    used = state.setdefault("nights_queued", {}).get(today, 0)
+    from . import collect as W
+    feeding = W.feeding(cfg)       # the work server hands the searches to any worker (this PC's too)
+    queued = state.setdefault("nights_queued", {})
+    if feeding and not dry and today not in queued:
+        queued[today] = _still_to_download(cfg, state, _all_done() | _failing())
+        if queued[today]:
+            log(f"{queued[today]} night(s) of an earlier day still to download: they count for today")
+    used = queued.get(today, 0)
     budget = cfg["nights_per_day"] - used
     if budget <= 0:
         log(f"daily budget used ({used} nights today)")
         _save(STATE, state)
         return
-    camps = rank(cfg, exclude=_all_done() | _failing())
+    camps = rank(cfg, exclude=_skip(cfg, state))
     if not camps:
         log("nothing left in the plan")
         _save(STATE, state)
@@ -814,31 +886,45 @@ def _tick(log, dry):
     t = write_plan(camps)
     # decam-batch runs the first --top rows that are not done: take whole campaigns that fit the budget
     # only nights that still need files from the archive count (user, 2026-12-15): a cached night costs nothing
-    top, n = 0, 0
+    top, n, picked = 0, 0, []
     for c in camps:
         cost = sum(_needs_download(r, cfg["ccds"]) for r in c["rows"])
-        if n and n + cost > budget:
+        if n + cost > budget and (n or used):     # never over the day's limit; the field waits for tomorrow
             break
         if top and top + c["nights"] > 2 * cfg["nights_per_day"]:
             break                      # cached nights are free, but one batch stays a normal size
         top += c["nights"]
         n += cost
+        picked += c["rows"]
         if n >= budget:
             break
+    if not top:
+        log(f"{budget} place(s) left today, too few for the next field: it waits for tomorrow")
+        _save(STATE, state)
+        return
     first = camps[0]
     label = (f"{top} night(s) ({n} to download): field RA {first['ra']:.1f} Dec {first['dec']:+.1f}, {first['nights']} night(s) "
              f"{first['filter']}, score {first['score']}")
     if not dry:
-        from . import collect as W
-        if W.feeding(cfg):       # the work server hands the searches to any worker (this PC's too)
-            from astropy.table import Table
-            rows = [r for r in Table.read(PLAN)[:top]]
-            ccds = [int(c) for c in str(cfg["ccds"]).split(",")]
-            W.feed(cfg, [dict(zip(r.colnames, r)) for r in rows], ccds, log)
+        if feeding:
+            ccds, n, new = [int(c) for c in str(cfg["ccds"]).split(",")], 0, 0
+            fed = state.setdefault("fed", {})
+            for i, r in enumerate(picked):
+                need = _needs_download(r, cfg["ccds"])
+                key, added = W.feed_one(cfg, r, ccds, priority=-i)          # first field first
+                new += added
+                n += added and need        # on the list already (or twice in the plan): not one more night
+                if key not in fed:
+                    fed[key] = dict(day=today, proposal=r.get("proposal"),
+                                    **({} if added or W.last_event(cfg, key) not in (None, "done") else dict(over=True)))
+                queued[today] = used + n   # saved per night: a server that goes away halfway loses no count
+                _save(STATE, state)
+            log(f"work server: {new} new night(s) of {len(picked)}, {n} to download")
             label = "work server: " + label
         else:
             submit("decam-batch", [str(PLAN), "--top", str(top), "--ccds", str(cfg["ccds"])], label)
-    state["nights_queued"][today] = used + n
+    if not dry:
+        queued[today] = used + n
     state["nights_queued"] = dict(sorted(state["nights_queued"].items())[-30:])
     log(f"queued decam-batch --top {top}: {label}")
     _save(STATE, state)
@@ -849,15 +935,9 @@ def _needs_download(row, ccds):
     CCDs is not cached. When unsure (errors, 'all' CCDs), True: it counts against the daily budget."""
     try:
         from . import decam
-        if str(ccds).strip() == "all" or not decam.query_cached(row["night"], row.get("proposal")):
+        if str(ccds).strip() == "all" or (ex := _searchable(row)) is None:
             return True
-        ex = decam.find_exposures(row["night"], row.get("proposal"), row["ra"], row["dec"])
-        ex = decam.usable(ex, 6.0, log=lambda *a: None)       # as run_decam picks them (TNO speeds: the widest set)
-        if not ex:
-            return True
-        f = max({e["filter"] for e in ex}, key=lambda f: sum(e["filter"] == f for e in ex))
-        ex = [e for e in ex if e["filter"] == f]
-        return any(decam.missing_files(ex, int(k)) for k in str(ccds).split(","))
+        return len(ex) >= decam.MIN_EXPOSURES and any(decam.missing_files(ex, int(k)) for k in str(ccds).split(","))
     except Exception:
         return True
 
@@ -865,7 +945,7 @@ def _needs_download(row, ccds):
 def status(log=print):
     cfg = config()
     state = _load(STATE, {})
-    camps = rank(cfg, exclude=_all_done() | _failing())
+    camps = rank(cfg, exclude=_skip(cfg, state))
     log(f"enabled: {cfg['enabled']}; {cfg['nights_per_day']} nights/day; ntfy: {'on' if cfg['ntfy_url'] else 'off'}")
     log(f"nights queued recently: {state.get('nights_queued', {})}")
     log(f"fields left: {len(camps)} ({sum(c['nights'] > 1 for c in camps)} with several nights)")

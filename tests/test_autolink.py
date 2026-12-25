@@ -77,13 +77,13 @@ class TestBudgetCache(unittest.TestCase):
     def test_needs_download(self):
         from hunt import decam
         row = dict(night="2019-08-31", proposal="P", ra=1.0, dec=2.0)
-        ex = [dict(filter="g", exptime=90), dict(filter="g", exptime=90), dict(filter="r", exptime=90)]
+        ex = [dict(filter="g", exptime=90)] * 10 + [dict(filter="r", exptime=90)]
         with mock.patch.object(decam, "query_cached", return_value=True), \
                 mock.patch.object(decam, "find_exposures", return_value=ex), \
                 mock.patch.object(decam, "usable", side_effect=lambda e, v, log=None: e):
             with mock.patch.object(decam, "missing_files", return_value=0) as mf:
                 self.assertFalse(autopilot._needs_download(row, "28,35"))
-                self.assertEqual(len(mf.call_args_list[0].args[0]), 2)      # the most common filter only
+                self.assertEqual(len(mf.call_args_list[0].args[0]), 10)     # the most common filter only
             with mock.patch.object(decam, "missing_files", side_effect=lambda e, k: k == 35):
                 self.assertTrue(autopilot._needs_download(row, "28,35"))
             self.assertTrue(autopilot._needs_download(row, "all"))

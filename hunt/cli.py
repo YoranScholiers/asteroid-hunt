@@ -350,16 +350,13 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
         if getattr(opts, "offline", False) and not D.query_cached(night, proposal):
             raise SystemExit(f"--offline: the image list of {night} is not cached; not asking the archive")
         ex = D.usable(D.find_exposures(night, proposal, ra, dec), opts.vmax_arcsec_h, log=log)
-        filters = sorted({e["filter"] for e in ex})
-        if len(filters) > 1:            # one filter per sequence: keep the most common (before subsampling,
-            f = max(filters, key=lambda f: sum(e["filter"] == f for e in ex))   # which would thin it out)
-            ex = [e for e in ex if e["filter"] == f]
+        ex = D.one_filter(ex)           # before subsampling, which would thin it out
         if opts.max_exposures and len(ex) > opts.max_exposures:
             ex = [ex[i] for i in np.linspace(0, len(ex) - 1, opts.max_exposures).astype(int)]
         outdir.mkdir(parents=True, exist_ok=True)
         (outdir / "exposures.json").write_text(json.dumps(ex, indent=1))
     log(f"{len(ex)} exposures ({ex[0]['date'][11:16]}-{ex[-1]['date'][11:16]} UT, filter {ex[0]['filter']})" if ex else "no exposures")
-    if len(ex) < 10:
+    if len(ex) < D.MIN_EXPOSURES:
         log("too few exposures; skipping")
         return None
     if getattr(opts, "offline", False) and D.missing_files(ex, ccdnum):
@@ -957,12 +954,10 @@ def _decam_unit_opts(a, mode):
 
 def _decam_prefetch(row, ccd):
     from . import decam as D
-    ex = D.usable(D.find_exposures(row["night"], row["proposal"], float(row["ra"]), float(row["dec"])))
-    if len(ex) < 10:
+    ex = D.one_filter(D.usable(D.find_exposures(row["night"], row["proposal"], float(row["ra"]), float(row["dec"]))))
+    if len(ex) < D.MIN_EXPOSURES:
         return
-    filters = sorted({e["filter"] for e in ex})
-    f = max(filters, key=lambda f: sum(e["filter"] == f for e in ex))
-    D.fetch([e for e in ex if e["filter"] == f], ccd, log=lambda m: print(f"   [prefetch c{ccd:02d}] {m}", flush=True))
+    D.fetch(ex, ccd, log=lambda m: print(f"   [prefetch c{ccd:02d}] {m}", flush=True))
 
 
 def cmd_decam_batch(a):
@@ -1082,10 +1077,9 @@ def cmd_decam_night(a):
     ccds = todo
     if not a.offline:              # all CCDs exposure by exposure, before the searches
         try:
-            ex = D.usable(D.find_exposures(a.night, a.proposal, a.ra, a.dec))
-            if len(ex) >= 10:
-                f = max({e["filter"] for e in ex}, key=lambda f: sum(e["filter"] == f for e in ex))
-                D.fetch_ccds([e for e in ex if e["filter"] == f], ccds, log=lambda m: print(m, flush=True))
+            ex = D.one_filter(D.usable(D.find_exposures(a.night, a.proposal, a.ra, a.dec)))
+            if len(ex) >= D.MIN_EXPOSURES:
+                D.fetch_ccds(ex, ccds, log=lambda m: print(m, flush=True))
         except D.ArchiveDown as e:
             print(f"!! NOIRLab archive unavailable ({e}); stopping.", flush=True)
             sys.exit(3)

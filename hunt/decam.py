@@ -272,6 +272,18 @@ def usable(ex, vmax_arcsec_h=None, log=None):
     return out
 
 
+MIN_EXPOSURES = 10              # fewer images in one filter: no search (too shallow, too many false alarms)
+
+
+def one_filter(ex):
+    """The exposures of the most used filter: a search never mixes filters."""
+    if not ex:
+        return []
+    fs = [e["filter"] for e in ex]
+    f = max(sorted(set(fs)), key=fs.count)
+    return [e for e in ex if e["filter"] == f]
+
+
 def pointings(night, proposal=None, min_n=10):
     """Summary of the night: pointings (0.1 deg) with their exposure counts."""
     ex = find_exposures(night, proposal)
@@ -349,9 +361,13 @@ def _fetch_ccd(e, ccdnum, img, key="image"):
         if got > 0:
             _shifts.setdefault((e["date"][:10], _version(e["name"])), {})[got] = got - idx
         if got == ccdnum:
+            if key == "image":
+                _note_broken(img, False)
             return True
         img.unlink(missing_ok=True)
         if got <= 0:
+            if key == "image":
+                _note_broken(img, True)
             break
         idx -= got - ccdnum
     # its place lies between two neighbours that both are in the file: this CCD is not
@@ -370,8 +386,43 @@ def _ccd_paths(e, ccdnum):
 
 
 def missing_files(exposures, ccdnum):
-    """How many image/mask files fetch() would still have to download (0 = everything is cached)."""
-    return sum((not i.exists()) + (not m.exists()) for i, m in (_ccd_paths(e, ccdnum) for e in exposures))
+    """How many image/mask files fetch() would still have to download (0 = everything is cached). Images known to be
+    broken are not asked for, so they (and their masks) don't count."""
+    return sum((not i.exists()) + (not m.exists()) for i, m in (_ccd_paths(e, ccdnum) for e in exposures)
+               if i.exists() or not is_broken(i))
+
+
+# Images that arrive complete but cannot be read (2021-05-07, exposure c4d_210508_032750, CCD 29: 4 x 5 MB for nothing).
+# Only an answer that is a FITS file whose CCD can't be read counts, never a server error, a timeout or an outage.
+BROKEN_AFTER = 2                # this many unreadable downloads (one could be a hiccup) ...
+BROKEN_DAYS = 30                # ... then leave it alone this long; after that one new try, in case it was repaired
+_broken_mu = threading.Lock()
+
+
+def _broken_list():
+    try:
+        return json.loads((CACHE / "broken.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def is_broken(img):
+    b = _broken_list().get(img.name)
+    return bool(b) and b["n"] >= BROKEN_AFTER and time.time() - b["last"] < BROKEN_DAYS * 86400
+
+
+def _note_broken(img, broken):
+    """Count one more unreadable download of this image, or forget it because it is fine now. Called while downloading,
+    so under the 'noirlab' lock: no other process writes the list."""
+    with _broken_mu:
+        d = _broken_list()
+        if broken:
+            d[img.name] = dict(n=d.get(img.name, {}).get("n", 0) + 1, last=time.time())
+        elif d.pop(img.name, None) is None:
+            return
+        tmp = CACHE / "broken.json.part"
+        tmp.write_text(json.dumps(d, indent=1))
+        tmp.replace(CACHE / "broken.json")
 
 
 def query_cached(night, proposal=None):
@@ -382,6 +433,9 @@ def query_cached(night, proposal=None):
 def _fetch_one(e, ccdnum, log):
     """One exposure's CCD image + mask (cached). (img, mask) or None; ArchiveDown propagates."""
     img, msk = _ccd_paths(e, ccdnum)
+    if not img.exists() and is_broken(img):
+        log(f"  left out {e['name']} CCD {ccdnum}: the archive's file is unreadable (next try after {BROKEN_DAYS} days)")
+        return None
     try:
         if not msk.name.endswith(".fits.fz"):
             try:

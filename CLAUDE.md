@@ -250,7 +250,11 @@ to operate the project and the rules that are not in the README. Private/infra n
   (enabled, nights_per_day=3, ntfy_url, ntfy_token, ...; mode 600, never print or log the token), state
   `/data/autopilot/state.json`. Ranks fields for TNOs (multi-night within 10 d, |beta| <= 15, |b| >= 15, depth, filter VR > r > i > g) into `/data/plans/autopilot_tno.ecsv`, queues
   whole fields within the daily night budget, retries a failed identity check once, pauses 24 h on archive outage,
-  skips units that failed twice; only nights that still need archive files count against nights_per_day (2026-12-15, `_needs_download`). `autopilot status` shows the ranking; `autopilot dry` = tick without queueing.
+  skips units that failed twice; choice of nights (2026-12-25, tests/test_night_choice.py): nights with < 10 usable images
+  in one filter are never picked but kept in plans/short_nights.json for tests when there is nothing else to do (user);
+  nights given to the work server are remembered in state.json `fed` and not picked again; those still to download from
+  an earlier day take a place of today, so a day never downloads more than nights_per_day new nights. Images that arrive
+  but can't be read (`decam.is_broken`, cache/broken.json) are left alone for 30 days after 2 tries; only nights that still need archive files count against nights_per_day (2026-12-15, `_needs_download`). `autopilot status` shows the ranking; `autopilot dry` = tick without queueing.
   ENABLED 2026-12-13. Notifications: host timer `asteroid-notify.timer` runs `autopilot notify` every 5 min
   (finished manual jobs with a short summary, new multi-night objects): no need for Claude to watch jobs. Fields = nights within 4 days in total (one CCD is 9'x18': a TNO at ~3"/h stays on it,
   main-belt asteroids leave within a day, so they link only on consecutive nights).
