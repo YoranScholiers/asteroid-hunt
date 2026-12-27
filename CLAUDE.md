@@ -182,6 +182,13 @@ to operate the project and the rules that are not in the README. Private/infra n
   to test later filter versions against these marks). Junk-marked leads are still linked: a link with one is called
   out ("marked junk by you: mistake?") in notifications and on Needs you. Dashboard **Review** page (`#/review`,
   `/api/review`): unlabelled unknown leads one by one, keys J junk / K keep / S skip / U undo.
+- **One count of nights on the site** (user, 2026-12-27: 4 nights on the dashboard, never more than 2 on the site):
+  `export._linked` + `_count_nights`: nights where a follow-up found it + nights whose own search found it (links.ecsv).
+  Lead fields `nights`/`dates`, status "N nights · ...", Finds and leads sorted by most nights, "Seen on several nights"
+  from the same list. Links not counted: with a junk-marked member, old lead numbers, two-night links with a member below
+  the limit or an asteroid's name on only one night. Chance test (every night shifted a few arcmin, linked again, 18
+  nights): unknown on 3+ nights 10 real vs 0.3 by chance; two clear nights 72 vs 6. So 3+ nights in no catalogue = a
+  Find; a two-night link alone is a lead with weak evidence. Trial exports: on a COPY of the data (export can write run.json).
 - **Phone alerts for two-night leads** (user, 2026-12-16): one ntfy push per lead (`followup._lead_alert`): plain title,
   no run names, text with date/detector/mag/speed, and a tap link (ntfy `Click` header) to the lead's public object
   page, built from config `site_url` (private, in config.json) + the salted run key. No `site_url` = no link.

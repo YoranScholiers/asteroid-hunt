@@ -312,21 +312,22 @@ def _lead_status(night, cid, lh, fol, ident, bad, codes):
     fl = fol.get(cid, [])
     rec = [fu for fu in fl if fu["verdict"] == "recovered" and fu["night"] != night]   # other nights
     idt = ident.get(cid, "")
+    seen = f"{len({night} | {fu['night'] for fu in rec})} nights"
     if cid in bad:
         return 5, "artefact (impossible motion)", "mute"
     if rec:
         if any(fu.get("duplicate") for fu in fl):
-            return 1, "2 nights · possible prior report", "mute"
+            return 1, f"{seen} · possible prior report", "mute"
         sa = next((fu["same_as"] for fu in rec if fu["same_as"] and "unknown there too" not in fu["same_as"]),
                   rec[0]["same_as"])
         who = sa.split(", ", 1)[1] if sa.startswith("= #") and ", " in sa else (sa.split(" (")[0] if sa else "")
         if who and who != "unknown there too":
-            return 1, f"2 nights · {_short_id(who)}", "mute"
+            return 1, f"{seen} · {_short_id(who)}", "mute"
         if idt and idt != ID_NEW:
-            return 1, f"2 nights · {_short_id(idt)}", "mute"
+            return 1, f"{seen} · {_short_id(idt)}", "mute"
         if not idt or any(fu.get("checked") is False for fu in rec):
-            return 1, "2 nights · checks incomplete", "mute"
-        return 0, "2 nights · new?", "red"
+            return 1, f"{seen} · checks incomplete", "mute"
+        return 0, f"{seen} · new?", "red"
     if idt and idt not in (ID_NEW, "identity check incomplete"):
         return 2, _short_id(idt), "mute"
     if "weak_candidates" in codes and lh < WEAK_LH:
@@ -471,15 +472,20 @@ def _evidence(i, fol):
       strong: seen on another night clearly (S/N >= 10) in >= 2 filters, or once clearly AND found there
               independently by that night's own search, or once very clearly (S/N >= 25)
       good:   seen on another night (S/N >= 7, or found there independently)
-      weak:   other-night sightings only on noisy detectors below S/N 20
+      weak:   other-night sightings only on noisy detectors below S/N 20, or found again but only faintly (S/N < 7)
+    dates = every night it was seen on: the one count of nights used all over the site (_count_nights adds the nights
+    on which the searches found the same object by themselves).
     Checked 2026-12-14 on known asteroids found again by the follow-ups (all strong or good) and the CCD 35 leads
     (all weak)."""
     night0, ccd0, kind = _night(i), i.get("ccdnum"), _kind(i)
     seen = {(night0, str(i.get("filter") or ""))}           # the discovery itself
+    faint = set()                                            # found again, too faint to say much: still a night
     other = []                                               # other-night sightings: (filter, snr, trusted, indep)
     for fu in fol:
         clear = fu["verdict"] == "recovered" and (fu.get("snr", 0) >= CLEAR_SNR or fu.get("other"))
         if not clear:
+            if fu["verdict"] == "recovered" and fu["night"] != night0:
+                faint.add((fu["night"], fu["filter"]))
             continue
         seen.add((fu["night"], fu["filter"]))
         if fu["night"] != night0:
@@ -495,10 +501,11 @@ def _evidence(i, fol):
         ev = "strong"
     elif trusted:
         ev = "good"
-    elif other:
+    elif other or faint:
         ev = "weak"
     else:
         ev = "one night"
+    seen |= faint
     nights = sorted({n for n, f in seen})
     filters = sorted({f for n, f in seen if f}, key=lambda f: "griz".find(f) if f in "griz" else 9)
     why = [f"seen {len(seen)} time{'s' if len(seen) > 1 else ''}: {len(nights)} night{'s' if len(nights) > 1 else ''}"
@@ -509,7 +516,10 @@ def _evidence(i, fol):
         why.append("the other night's own search found it too")
     if other and not trusted:
         why.append(f"only faintly, on a detector where a false-alarm test let {max(o[4] for o in other)} fakes through")
-    return dict(ev=ev, sightings=len(seen), nights=len(nights), filters=filters, why=why, on=[_day(n) for n in nights])
+    if faint and not other:
+        why.append("found again only faintly")
+    return dict(ev=ev, sightings=len(seen), nights=len(nights), filters=filters, why=why, on=[_day(n) for n in nights],
+                dates=nights)
 
 
 ID_NEW = "unknown to JPL and MPC"
@@ -978,11 +988,11 @@ def _recovery_stamp(src, dst):
 def _finds_data(out, alias, imgs, objkeys):
     """Finds section (from finds.json, edited by hand) as data for the front page."""
     if not FINDS.exists():
-        return [], []
+        return []
     try:
         finds = json.loads(FINDS.read_text())
     except ValueError:
-        return [], []
+        return []
     (out / "img").mkdir(parents=True, exist_ok=True)
     rows = []
     for f in finds:
@@ -1016,7 +1026,7 @@ def _finds_data(out, alias, imgs, objkeys):
                          status=[x for x in str(f.get("status_text") or "").split(" · ") if x],
                          red=f.get("status") in ("reported", "confirmed"),
                          checks_text=str(f.get("checks_text") or "") if checks else "", checks=checks))
-    return rows, finds
+    return rows
 
 
 def _intro(n):
@@ -1066,7 +1076,7 @@ def _merge_same(leads, objs):
                     row["cap"] = [f"Discovered on its own by the search of {x['day']}, as lead #{x['id']}",
                                   "that lead's follow-up then found this one; click for its page"]
         if EV_RANK[b["ev"]] < EV_RANK[me["ev"]]:
-            me.update(ev=b["ev"], sightings=b["sightings"], nights=b["nights"], filters=b["filters"], on=b["on"],
+            me.update(ev=b["ev"], sightings=b["sightings"], nights=b["nights"], filters=b["filters"], on=b["on"], dates=b["dates"],
                       why=[f"same object as lead #{b['id']} of {b['day']}"] + b["why"])
         # A stronger signal cannot clear a prior identity or incomplete check.
         if b["rank"] < me["rank"] and me["rank"] not in (1, 2):
@@ -1105,10 +1115,17 @@ def _nights_word(k):
     return {2: "two", 3: "three", 4: "four", 5: "five"}.get(k, str(k)) + " nights"
 
 
+def _other_days(l):
+    """'16 Sep', '7 Jul and 8 Jul': the nights a lead was seen on besides the one it was found on (which can be the
+    later one: a follow-up also looks at earlier nights)."""
+    days = [_day(n) for n in l["dates"] if n != l["night"]]
+    return " and ".join([", ".join(days[:-1])] * (len(days) > 1) + days[-1:]) or "another night"
+
+
 def _auto_finds(over, leads, objs):
     """Finds, worked out from the evidence (hand-written entries from finds.json replace the automatic text of
     the same lead, and keep their place for reported/confirmed ones):
-      1. reported/confirmed (finds.json), 2. two-night objects in no catalogue with strong or good evidence,
+      1. reported/confirmed (finds.json), 2. objects in no catalogue with strong or good evidence, most nights first,
       3. objects others reported that we saw on one more night (one entry), 4. single-night candidates from
       finds.json as one line. Returns (rows, also, counts)."""
     by_key = {r["key"]: r for r in over if r.get("key")}
@@ -1116,7 +1133,7 @@ def _auto_finds(over, leads, objs):
     rows = [r for r in over if r["st"] in ("reported", "confirmed")]
     used |= {r["key"] for r in rows}
     ok = lambda l: l["ev"] in ("strong", "good")
-    order = lambda l: (EV_RANK[l["ev"]], -l["sightings"], -(l["score"] or 0))
+    order = lambda l: (-l["nights"], EV_RANK[l["ev"]], -l["sightings"], -(l["score"] or 0))
     leads = [l for l in leads if not l.get("same")]        # one find per object
     new = sorted([l for l in leads if l["grp"] == "new" and ok(l)], key=order)
     for l in new:
@@ -1131,7 +1148,7 @@ def _auto_finds(over, leads, objs):
         fl = ", ".join(l["filters"])
         rows.append(dict(
             key=key, st="candidate", title=f"{what} seen on {_nights_word(l.get('nights'))}, in no catalogue so far",
-            text=(f"Found on {_date(l['night'])} in {l['where']} and seen again on {' and '.join(l['on'][1:]) or 'another night'}: "
+            text=(f"Found on {_date(l['night'])} in {l['where']} and also seen on {_other_days(l)}: "
                   f"{l['sightings']} separate sightings" + (f" in filters {fl}" if len(l["filters"]) > 1 else "")
                   + f". Magnitude {_f(l['mag'], 1)}, moving {_f(l['rate'], 1)}″ per hour. Not in the JPL or Minor "
                   "Planet Center lists so far."),
@@ -1186,7 +1203,13 @@ without being told where to look, and how many false alarms a scrambled-time tes
 <dl><dt>strong</dt><dd>seen clearly (S/N 10 or more) on another night in two or more filters; or once clearly and also
 found there by that night's own search; or once very clearly (S/N 25 or more)</dd>
 <dt>good</dt><dd>seen on another night (S/N 7 or more, or found there by that night's own search)</dd>
-<dt>weak</dt><dd>only seen faintly on a detector where the false-alarm test let many fake objects through</dd></dl>
+<dt>weak</dt><dd>only seen faintly, or on a detector where the false-alarm test let many fake objects through; or two
+nights' searches each found something that fits, and nobody has looked closer yet</dd></dl>
+<p><b>How we count nights.</b> A night counts when a follow-up found the object there, or when that night's own search
+found it without being told where to look. When three or more nights' searches find the same object by themselves, that
+is strong evidence too: with the nights shifted on purpose, so that nothing real can match, it almost never happens
+(0.3 times, against 10 in the real data). Between only two nights chance matches do happen, so those stay leads until
+a follow-up has looked.</p>
 <p>Known asteroids found again this way all come out strong or good. Finds on the Results page are picked from these
 levels automatically: only strong and good objects that are in no catalogue are shown as finds.</p>
 <h2>Why positions are withheld</h2>
@@ -1327,37 +1350,173 @@ def _testing(calib, real):
     return "".join(parts)
 
 
-def _links_data(finds):
-    """'Seen on several nights' rows: [label, [dates], detections]."""
+def _linked(real, alias):
+    """Objects that the searches of several nights found by themselves (links.ecsv, made by `link`):
+    [dict(members=[dict(run, id, night, filter, low)], dates, state, name)], most nights first. state: 'new' (in no
+    catalogue, every check answered), 'known' (name = what it is) or 'open' (a check is missing).
+    Left out, because the count would mean nothing: links with a lead the user marked junk, numbers of an older
+    version of a search, and nights that match too easily by chance. Measured 2026-12-27 by shifting every night a few
+    arcminutes and linking again (18 busiest nights): unknown objects on 3 or more nights 10 (chance 0.3); on 2 nights
+    72 (chance 6), but 42 (chance 21) when one of the two sightings was below the usual limit, and links to a known
+    asteroid's name on only one of the nights are mostly chance."""
     if not LINKS.exists():
         return []
     t = Table.read(LINKS)
     if len(t) == 0 or "run" not in t.colnames:
         return []
+    import re as _re
+    from .marks import junk_members
     from .names import member
-    from .provenance import link_identity, IDENTIFIED, UNKNOWN
+    from .provenance import generation, link_identity, IDENTIFIED, OK
     from .submissions import own_members
-    own = own_members()
+    own, shown, ids, gens = own_members(), {i["_dir"].name: i for i in real}, {}, {}
+
+    def current(run, gen):
+        if run not in gens:
+            try:
+                gens[run] = generation(RUNS / run)
+            except Exception:              # missing or half-written: not counted this time
+                gens[run] = None
+        return gen is None or gens[run] == gen
+
+    def ident(run, cid):
+        if run not in ids:
+            ids[run] = _identity(RUNS / run)
+        return ids[run].get(cid, "")
+    groups = {}
+    for r in t:
+        groups.setdefault(int(r["link"]), []).append(r)
+    out = []
+    for rows in groups.values():
+        mem, names = {}, {}
+        for r in rows:
+            run, cid = str(r["run"]), int(r["id"])
+            if not current(run, str(r["generation"]) if "generation" in t.colnames else None):
+                continue
+            state, why = link_identity(RUNS, [(run, cid)], own=own)
+            srun, scid = _shown(run, cid, alias)
+            if srun not in shown:
+                continue
+            m = mem.setdefault((srun, scid), dict(run=srun, id=scid, night=str(r["night"]), low=str(r["status"]) == "low",
+                                                  filter=str(shown[srun].get("filter") or ""), state=state, src=(run, cid)))
+            for w in [x for v in why.values() for x in v if x.startswith(("known=", "jpl_match="))]:
+                name = w.split("=", 1)[1]           # '515701 (2014 QD201)' (JPL) is '2014 QD201' (SkyBoT)
+                names.setdefault(_re.sub(r"^(?:\d+ )?\((\d{4} \w+)\)$", r"\1", name), set()).add(m["night"])
+        ms = sorted(mem.values(), key=lambda m: (m["night"], m["low"], m["run"], m["id"]))
+        dates = sorted({m["night"] for m in ms})
+        clear = {m["night"] for m in ms if not m["low"]}
+        if len(dates) < 2 or junk_members([m["src"] for m in ms], RUNS):
+            continue
+        if len(dates) == 2 and (len(clear) < 2 or (names and max(map(len, names.values())) < 2)):
+            continue
+        texts = {ident(*m["src"]) for m in ms}
+        other = sorted(_short_id(x) for x in texts if x and x not in (ID_NEW, OWN_REPORT, "identity check incomplete"))
+        if any(member(*m["src"]) in own for m in ms):
+            state, name = "known", _short_id(OWN_REPORT)
+        elif names:       # the name that was seen on the most nights; several = the catalogue can't say which
+            top = max(map(len, names.values()))
+            state, name = "known", " or ".join(sorted(k for k, v in names.items() if len(v) == top))
+        elif any(m["state"] == IDENTIFIED for m in ms):
+            state, name = "known", "reported by others"
+        elif other:
+            state, name = "known", other[0]
+        elif all(m["state"] == OK and (m["low"] or ident(*m["src"]) == ID_NEW) for m in ms):
+            state, name = "new", ""
+        else:
+            state, name = "open", ""
+        out.append(dict(members=ms, dates=dates, clear=len(clear), state=state, name=name))
+    return sorted(out, key=lambda o: (-len(o["dates"]), [m["night"] for m in o["members"]]))
+
+
+def _count_nights(linked, leads, objs, imgs, out):
+    """One count of nights everywhere: a lead that other nights' searches found too (linked) gets all those nights on
+    top of the ones its own follow-up saw, and the leads of one object share the count, the evidence and one main
+    lead (Finds shows an object once). Evidence from the searches alone: three clear nights = strong, other objects
+    on 3+ nights = good, two nights = weak (about 1 in 12 such pairs is chance), so that one is no find until a
+    follow-up has looked."""
+    by = {f"{l['k']}-{l['id']}": l for l in leads}
+    for ob in linked:
+        keys = [f"{_key(m['run'])}-{m['id']}" for m in ob["members"]]
+        ls = [by[k] for k in keys if k in by]
+        if not ls:
+            continue
+        main = next((l for l in ls if not l.get("same")), None) or by.get(ls[0]["same"], ls[0])
+        group = {f"{l['k']}-{l['id']}": l for l in [main] + ls}
+        dates = sorted(set(ob["dates"]).union(*(l["dates"] for l in group.values())))
+        n = len(dates)
+        ev = "weak" if n == 2 else "strong" if ob["clear"] >= 3 else "good"
+        best = min(group.values(), key=lambda l: EV_RANK[l["ev"]])
+        why = [f"seen on {n} nights: {', '.join(map(_day, dates))}",
+               f"the searches of {len(ob['dates'])} nights found it by themselves"]
+        if EV_RANK[best["ev"]] <= EV_RANK[ev]:
+            ev, why = best["ev"], (why if n > best["nights"] else []) + best["why"]     # same nights: said once
+        filters = sorted({f for l in group.values() for f in l["filters"]} | {m["filter"] for m in ob["members"]} - {""},
+                         key=lambda f: "griz".find(f) if f in "griz" else 9)
+        sightings = max([l["sightings"] for l in group.values()] + [0])
+        sightings += len(set(ob["dates"]) - set(max(group.values(), key=lambda l: l["sightings"])["dates"]))
+        ranks = {l["rank"] for l in group.values()}
+        if ob["state"] == "known":
+            rank, st = 1, ob["name"]
+        elif 1 in ranks:            # a follow-up knows more (reported by others, a check missing): its words win
+            rank, st = 1, next(l["st"] for l in group.values() if l["rank"] == 1).split(" · ", 1)[-1]
+        elif 2 in ranks:
+            rank, st = 1, next(l["st"] for l in group.values() if l["rank"] == 2)
+        elif ob["state"] == "open" and 0 not in ranks:
+            rank, st = 1, "checks incomplete"
+        else:
+            rank, st = 0, "new?"
+        for key, l in group.items():
+            if l["rank"] == 5:      # impossible motion: stays an artefact
+                continue
+            l.update(ev=ev, why=why, nights=n, dates=dates, on=[_day(x) for x in dates], sightings=sightings,
+                     filters=filters, rank=rank, grp=GROUP[rank], st=f"{n} nights · {st}", cls="mute" if rank else "red")
+            o = objs.get(key)
+            if o:
+                new = dict(Status=l["st"], Evidence=f"{ev}: " + "; ".join(why))
+                o["dl"] = [[a, new.get(a, v)] for a, v in o["dl"]]
+                _linked_rows(o, l, ob, by, objs, imgs, out)
+            if l is main or l.get("same"):
+                continue
+            l["same"], l["same_as"] = f"{main['k']}-{main['id']}", f"= #{main['id']} of {main['day']}"
+            href = lambda x: f"object.html?k={x['k']}&id={x['id']}"
+            if o and not o.get("same"):
+                o["same"] = dict(id=main["id"], day=main["day"], href=href(main))
+            om = objs.get(f"{main['k']}-{main['id']}")
+            if om is not None and href(l) not in [x["href"] for x in om.get("also", [])]:
+                om.setdefault("also", []).append(dict(id=l["id"], day=l["day"], href=href(l)))
+
+
+def _linked_rows(o, l, ob, by, objs, imgs, out):
+    """Object page: one picture per other night whose own search found the object, unless the page already shows it."""
+    told = {_href_key(h) for r in o["rows"] for h in [r.get("href"), (r.get("link") or {}).get("href")] if h}
+    for m in ob["members"]:
+        key = f"{_key(m['run'])}-{m['id']}"
+        if m["night"] == l["night"] or key in told or (m["low"] and any(
+                x["night"] == m["night"] and not x["low"] for x in ob["members"])):
+            continue
+        png, sn = RUNS / m["run"] / "cands" / f"{m['id']:04d}.png", f"{_key(m['run'])}_{m['id']:04d}_s.png"
+        has = png.exists() and _stamp(png, out / "img" / sn)
+        if has:
+            imgs.add(sn)
+        o["rows"].append(dict(
+            day=_day(m["night"]), img=sn if has else None, full=None, _n=m["night"], _o=(0,),
+            href=f"object.html?k={_key(m['run'])}&id={m['id']}" if key in objs else None, link=None,
+            short=f"{_day(m['night'])} · {m['filter']} · found",
+            cap=[f"Found by that night's own search too, filter {m['filter']}" + (f", as lead #{m['id']}" if key in objs else ""),
+                 "fainter than our usual limit, but in the right place and moving the same way" if m["low"] else
+                 "in the right place and moving the same way"]))
+
+
+def _links_data(linked, leads):
+    """'Seen on several nights' rows, from the same count as everything else: [name, [dates], detections, page]."""
+    pages = {f"{l['k']}-{l['id']}" for l in leads}
     rows = []
-    for g in sorted(set(t["link"])):
-        m = t[t["link"] == g]
-        known = str(m["known"][0]) if "known" in m.colnames and str(m["known"][0]) not in ("", "--") else ""
-        known = ", ".join(x.strip() for x in known.split(","))
-        find = next((f for f in finds if f.get("image") and any(
-            (str(r["run"]), int(r["id"])) == (f["image"]["run"], int(f["image"]["id"])) for r in m)), None)
-        st = set(np.asarray(m["status"]).astype(str))
-        # links.ecsv keeps the identity at link time; a member identified since must not be shown as 'unconfirmed'
-        ident, why = link_identity(RUNS, [member(str(r["run"]), int(r["id"])) for r in m], own=own)
-        names_now = sorted({w.split("=", 1)[1] for v in why.values() for w in v
-                            if w.startswith(("known=", "jpl_match="))})
-        if not known and names_now:
-            known = ", ".join(names_now)
-        if ident == IDENTIFIED:
-            st.add("REPORTED")          # identified now without a designation: an MPC duplicate
-        label = (known or (f'{find["title"]} (see Finds)' if find else None)
-                 or ("reported earlier by others" if "REPORTED" in st else
-                     "not checked again yet" if ident == UNKNOWN else "unconfirmed"))
-        rows.append([label, [_date(x) for x in sorted(set(np.asarray(m["night"]).astype(str)))], len(m)])
+    for ob in linked:
+        keys = [f"{_key(m['run'])}-{m['id']}" for m in ob["members"]]
+        k = next((k for k in keys if k in pages), None)
+        label = ob["name"] or ("in no catalogue so far" if ob["state"] == "new" else "checks incomplete")
+        rows.append([label, [_date(x) for x in ob["dates"]], len(ob["members"]),
+                     "object.html?k={}&id={}".format(*k.split("-")) if k else None])
     return rows
 
 
@@ -1495,6 +1654,8 @@ def export(out="/data/site", log=print):
                            known=len({k for i in rs for k in (i.get("known_recovered") or [])}),
                            leads=sum(i.get("n_pass") or 0 for i in rs), notes=notes))
     _merge_same(all_leads, objs)
+    linked = _linked(real, alias)
+    _count_nights(linked, all_leads, objs, imgs, out)
     all_leads, hidden = _hide_noise(all_leads, objs, night_data, _junk_keys(real), _finds_keys(alias))
     for n, nd in night_data.items():
         files[f"data/nights/{n}.json"] = _json(nd)
@@ -1505,14 +1666,14 @@ def export(out="/data/site", log=print):
         if f"{k}-{cid}" in objs:
             files[p] = _redirect(f"../object.html?k={k}&id={cid}")
 
-    over, finds = _finds_data(out, alias, imgs, set(objs))
+    over = _finds_data(out, alias, imgs, set(objs))
     finds_rows, also, counts = _auto_finds(over, all_leads, objs)
     known = {k for i in real for k in (i.get("known_recovered") or [])}
     fields = {(_night(i), i.get("ccdnum") or (i.get("field"), i.get("ccd"), i.get("qid"))) for i in real}
     site = dict(updated=time.strftime("%-d %B %Y", time.gmtime()), intro=_intro(counts), finds=finds_rows, also=also,
                 totals=dict(nights=len(by), fields=len(fields), known=len(known),
                             depth=_num(max((float(i.get("maglim_median") or 0) for i in real), default=0), 1)),
-                nights=nights, links=_links_data(finds), hidden=hidden)
+                nights=nights, links=_links_data(linked, all_leads), hidden=hidden)
     files["data/site.json"] = _json(site)
     files["data/leads.json"] = _json(all_leads)
     files["style.css"] = CSS

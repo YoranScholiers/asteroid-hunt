@@ -13,10 +13,10 @@ const IMG = name => `img/${encodeURIComponent(name)}?v=${IMGV}`;
 const param = k => new URLSearchParams(location.search).get(k) || "";
 
 const GROUPS = [   // lead status groups (export.GROUP), most interesting first
-  ["new", "Two nights, in no catalogue"], ["two", "Two nights, identified"], ["known", "Identified or reported"],
+  ["new", "Two or more nights, in no catalogue"], ["two", "Two or more nights, identified or being checked"], ["known", "Identified or reported"],
   ["single", "One night so far"], ["weak", "Weak: likely noise"], ["artefact", "Artefact"]];
 const EVS = ["strong", "good", "weak", "one night"];
-const SORTS = [["rank", "Most interesting first"], ["certain", "Most certain"], ["seen", "Most sightings"], ["score", "Highest score"], ["bright", "Brightest"],
+const SORTS = [["rank", "Most interesting first"], ["nights", "Most nights"], ["certain", "Most certain"], ["seen", "Most sightings"], ["score", "Highest score"], ["bright", "Brightest"],
   ["fast", "Fastest"], ["new", "Newest night"]];
 
 async function get(path) {
@@ -78,7 +78,7 @@ async function index() {
     [hid.junk, "checked by eye and judged noise"]].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(", ");
   h += `<h2 id=leads-h>Leads</h2><p class="small mute">Detections seen on two or more nights, or identified, positions ` +
     `withheld. Each image is all exposures added up along the detected motion; click one for details and every ` +
-    `sighting. Red: seen on two nights and in no catalogue.</p>` +
+    `sighting. Red: seen on two or more nights and in no catalogue.</p>` +
     (nh ? `<p class="small mute">Not shown: ${nh} more detections (${E(hidWords)}). Most of these are noise. They ` +
       `stay in our records and come back here if they are seen on another night.</p>` : "") + `<div class=filters>` +
     `<input id=q type=search placeholder="Search: #118, 2 nights, detector 28 …" aria-label="Search leads">` +
@@ -89,9 +89,9 @@ async function index() {
     }).join("")}</select>` +
     `<select id=fs aria-label="Sort">${SORTS.map(([k, v]) => `<option value="${k}">${E(v)}</option>`).join("")}</select>` +
     `</div><p id=lc class="small mute"></p><div class=thumbs id=leads></div><button class=more id=more hidden>Show more</button>`;
-  if (s.links.length) h += `<h2>Seen on several nights</h2><p class='small mute'>Detections on different nights ` +
-    `that move consistently, so they are the same object. This is how a lead gets confirmed.</p>` +
-    table(["Object", "Nights", "Detections"], s.links.map(([a, b, c]) => [E(a), E(b.join(", ")), c]), {right: [2]});
+  if (s.links.length) h += `<h2>Seen on several nights</h2><p class='small mute'>Objects that the searches of ` +
+    `different nights each found by themselves, in the right place and moving the same way. Most nights first.</p>` +
+    table(["Object", "Nights", "Detections"], s.links.map(([a, b, c, href]) => [href ? `<a href="${E(href)}">${E(a)}</a>` : E(a), E(b.join(", ")), c]), {right: [2]});
   app.innerHTML = h;
   nightTable(s.nights);
   leadList(leads);
@@ -125,7 +125,8 @@ function leadList(all) {
     lc = document.getElementById("lc");
   const rank = Object.fromEntries(GROUPS.map(([k], i) => [k, i]));
   const by = {
-    rank: (a, b) => rank[a.grp] - rank[b.grp] || b.night.localeCompare(a.night) || (b.score ?? 0) - (a.score ?? 0),
+    rank: (a, b) => rank[a.grp] - rank[b.grp] || b.nights - a.nights || b.night.localeCompare(a.night) || (b.score ?? 0) - (a.score ?? 0),
+    nights: (a, b) => b.nights - a.nights || EVS.indexOf(a.ev) - EVS.indexOf(b.ev) || (b.score ?? 0) - (a.score ?? 0),
     score: (a, b) => (b.score ?? 0) - (a.score ?? 0),
     certain: (a, b) => EVS.indexOf(a.ev) - EVS.indexOf(b.ev) || b.sightings - a.sightings || (b.score ?? 0) - (a.score ?? 0),
     seen: (a, b) => b.sightings - a.sightings || EVS.indexOf(a.ev) - EVS.indexOf(b.ev) || (b.score ?? 0) - (a.score ?? 0),
@@ -182,7 +183,7 @@ async function night() {
         s.known.map(r => [E(r[0]), F(r[1]), F(r[2]), F(r[3], 4), F(r[4], 4), F(r[5], 4)]), {right: [1, 2, 3, 4, 5], muted: [3, 4, 5]});
     if (s.leads.length) h += `<p class="small mute" style="margin-top:22px">Leads: unconfirmed, positions withheld. ` +
       `Each image is all exposures added up along the detected motion; click one for details (and every sighting, if it ` +
-      `was looked for on other nights). Red: seen on two nights and in no catalogue.</p>` +
+      `was looked for on other nights). Red: seen on two or more nights and in no catalogue.</p>` +
       `<div class=thumbs>${s.leads.map(l => thumb(l, false)).join("")}</div>`;
     if (s.hidden) h += `<p class="small mute">${s.hidden} more detection${s.hidden > 1 ? "s" : ""} from this search ` +
       `not shown: seen on one night only, weak or artefacts. Most are noise; they come back if seen on another night.</p>`;
