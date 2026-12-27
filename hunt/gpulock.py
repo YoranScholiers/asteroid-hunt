@@ -11,6 +11,10 @@ import time
 from pathlib import Path
 
 LOCK = Path("/data/.gpu.lock")
+# The search runs on the graphics card. HUNT_DEVICE=cpu runs it on the processor instead (slow; for repeating a result on
+# a computer without an NVIDIA card, docs/reproduce.md). Never chosen automatically: a broken driver must stop a job, not
+# turn a 2-minute search into one of hours.
+DEVICE = "cpu" if os.environ.get("HUNT_DEVICE") == "cpu" else "cuda"
 PAUSE = Path("/data/.gpu.pause")     # "Pause GPU" on the dashboard: no NEW GPU work on this machine until removed
 
 

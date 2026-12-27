@@ -360,6 +360,10 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
     log(f"== {name}  DECam night {night}  RA {ra} Dec {dec}  CCD {ccdnum}")
     if reuse:
         ex = json.loads((outdir / "exposures.json").read_text())
+    elif getattr(opts, "exposures", None):       # a fixed list: exactly these images, whatever the archive lists today
+        ex = json.loads(Path(opts.exposures).read_text())
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "exposures.json").write_text(json.dumps(ex, indent=1))
     else:
         if getattr(opts, "offline", False) and not D.query_cached(night, proposal):
             raise SystemExit(f"--offline: the image list of {night} is not cached; not asking the archive")
@@ -1477,6 +1481,7 @@ def main(argv=None):
     dr.add_argument("--ccd", type=int, default=28, help="CCDNUM (28 = S4, near the centre)")
     dr.add_argument("--proposal")
     dr.add_argument("--name")
+    dr.add_argument("--exposures", help="image list to use (a run's exposures.json) instead of asking the archive")
     dr.add_argument("--vmin-arcsec-h", type=float, default=1.0,
                     help="slower objects are (partly) absorbed by the nightly median; 1\"/h ~ beyond 150 AU at opposition")
     dr.add_argument("--vmax-arcsec-h", type=float, default=6.0, help="6\"/h covers TNOs and slow Centaurs")

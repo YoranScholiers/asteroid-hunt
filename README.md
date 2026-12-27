@@ -12,6 +12,8 @@ This is a one-person hobby project.
 
 - **Results:** [asteroids.yoran-scholiers.be](https://asteroids.yoran-scholiers.be) (read-only; positions of unconfirmed
   objects are left out)
+- **Want to check our work?** One command [repeats one of our searches](docs/reproduce.md) from the public images, on
+  known asteroids, and compares the answer with ours and with JPL. No graphics card needed.
 - **Do you run an archive we download from?** See [how we download](#being-polite-to-the-archives). To ask us to slow
   down, change something or stop, please [open an issue](https://github.com/YoranScholiers/asteroid-hunt/issues).
 
@@ -150,6 +152,7 @@ archive before running anything large.
 
 ## Documentation
 
+- [docs/reproduce.md](docs/reproduce.md): repeat one of our results on your own computer
 - [docs/setup.md](docs/setup.md): GPU access, dashboard, folders, self-test
 - [docs/pipeline.md](docs/pipeline.md): the `hunt` package, commands and pipeline stages
 - [docs/decam.md](docs/decam.md): DECam processing, calibration, identity checks, recovery, sanity flags
@@ -160,7 +163,7 @@ archive before running anything large.
 ## Roadmap
 
 - **Now:** fewer false alarms, by handling cloudy images and noise near bright stars better.
-- **Next:** a public track record of every submission and the MPC's verdict, and more objects seen on three nights.
+- **Next:** more examples that others can repeat, a public track record of every submission and the MPC's verdict, and more objects seen on three nights.
 - **Later:** new search methods (difference imaging, multi-night stacking for TNOs, faster-moving objects), each tested
   against known objects, planted fakes and shuffled image times before it is trusted.
 - **Someday:** letting other people's computers join in.

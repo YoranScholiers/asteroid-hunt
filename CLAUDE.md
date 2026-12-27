@@ -131,6 +131,11 @@ to operate the project and the rules that are not in the README. Private/infra n
 - **Updating a machine**: `scripts/update.sh` (pull, rebuild only what changed, wait for an idle queue, restart the
   dashboard, then recreate the worker: the worker shares the dashboard's network, so it must come after).
   `--check` = dry run, `--now` = don't wait. RTX 50 cards get torch cu128 (sm_120) at build time.
+- **Example others can repeat** (user, 2026-12-27, for the MPC and other astronomers): `scripts/reproduce.sh` -> `hunt/reproduce.py`,
+  docs/reproduce.md, examples/known-asteroids-2015-02-10 (known asteroids ONLY: never an example with an unconfirmed object).
+  When a change to the search alters its result on purpose (new default cut, new library versions): run it, and if it says
+  DIFFERENT, make a new expected.json with `--write-expected` and update the table in docs/reproduce.md. `HUNT_DEVICE=cpu`
+  = search on the processor, only when asked for: a broken driver must fail, not turn into hours of work.
 - **Pinned versions + monthly update check** (user, 2026-12-16): the worker image installs exactly
   `requirements-worker.lock` (pip constraints; taken from the image that ran the validated searches) and KBMOD's build
   tools from `requirements-build.lock`; KBMOD by `KBMOD_REF`, base images (CUDA, ubuntu, python-alpine) by digest in

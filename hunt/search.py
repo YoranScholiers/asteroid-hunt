@@ -5,6 +5,7 @@ import numpy as np
 import torch
 from scipy.spatial import cKDTree
 
+from .gpulock import DEVICE
 from .stack import bin_stack, parallax_shifts, shift_stack
 
 EARTH_RATE = 3548.2  # arcsec/day: mean motion at 1 AU; circular rate at d AU = EARTH_RATE * d**-1.5
@@ -74,7 +75,8 @@ def coarse_search(sci, var, sigma_psf_b, zt, vel, min_obs, lh_min, max_results):
     search.set_results_per_pixel(2)
     search.enable_gpu_sigmag_filter([0.25, 0.75], 0.7413, float(lh_min))
     cands = [Trajectory(vx=float(a), vy=float(b)) for a, b in vel]
-    search.search_all(cands, True)
+    # on the processor KBMOD skips its outlier (sigma-G) filter here; refine() applies the same test to every track
+    search.search_all(cands, DEVICE == "cuda")
     # results are sorted by likelihood; fetch in pages so a busy field does not silently cut the weak end
     res, page = [], int(max_results)
     while len(res) < MAX_RAW_HARD:
@@ -105,7 +107,7 @@ def suppress(cands, baseline, radius):
     return cands[keep]
 
 
-def nms_tracks(tracks, score, radius, frac, device="cuda", chunk=1024, max_keep=None):
+def nms_tracks(tracks, score, radius, frac, device=DEVICE, chunk=1024, max_keep=None):
     """Greedy suppression: a track is a duplicate of a stronger kept track if they are within `radius`
     px in at least `frac` of the epochs where both are defined. tracks: (N,T,2) numpy. Returns kept indices."""
     if len(tracks) == 0:
@@ -149,7 +151,7 @@ def nms_tracks(tracks, score, radius, frac, device="cuda", chunk=1024, max_keep=
 class PsiPhi:
     """psi = (sci/var) * PSF, phi = (1/var) * PSF^2 on the native geocentric grid, kept on the GPU."""
 
-    def __init__(self, stack, device="cuda"):
+    def __init__(self, stack, device=DEVICE):
         self.device = device
         T, H, W = stack.sci.shape
         self.psi = torch.empty((T, H, W), dtype=torch.float32, device=device)

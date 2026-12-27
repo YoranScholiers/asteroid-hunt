@@ -18,6 +18,7 @@ from .status import WHAT
 
 # options of decam-run / cfht-run / decam-night and what they mean
 OPTION_WORDS = {
+    "--exposures": "uses a fixed list of images (to repeat an earlier search)",
     "--offline": "uses images already saved on this PC (no downloads)",
     "--no-mpc-check": "skips the comparison with known asteroids (not needed for a test)",
     "--prototype": "test version: kept apart and never mixed into the real results",
