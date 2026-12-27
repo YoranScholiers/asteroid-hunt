@@ -10,7 +10,7 @@ from hunt import leadcheck as L     # noqa: E402
 
 
 def _real(night, ccd, vmax=60.0):
-    return dict(night=night, ra=1.0, dec=2.0, ccdnum=ccd, maglim_median=24.0, proposal="P", _dir=Path(f"/x/{night}_c{ccd}"),
+    return dict(night=night, ra=1.0, dec=2.0, ccdnum=ccd, maglim_median=24.0, proposal="P", _proposal="P", _dir=Path(f"/x/{night}_c{ccd}"),
                 settings=dict(cmd="decam-batch", vmin_arcsec_h=6.0 if vmax > 10 else 1.0, vmax_arcsec_h=vmax))
 
 
@@ -20,11 +20,18 @@ class TestFaint(unittest.TestCase):
         self.assertEqual(len(q), 6)                             # 2 detectors + 1, fakes and shuffled each
         self.assertEqual({t["night"] for t in q[:4]}, {"2019-07-08", "2019-08-31"})
         for t in q:
-            self.assertTrue({"--offline", "--prototype", "--no-mpc-check"} <= set(t["args"]))
+            self.assertTrue({"--offline", "--prototype", "--no-mpc-check", "--no-dot-check"} <= set(t["args"]))
             self.assertIn(L.EXTRA, t["final"])
             self.assertFalse(t["final"].endswith("_inj300"))    # else the depth table would read them
             self.assertEqual("--inject" in t["args"], t["kind"] == "fakes")
         self.assertIn("--inject-trailed", next(t for t in q if t["kind"] == "fakes" and "07-08" in t["night"])["args"])
+
+    def test_night_searches_find_their_image_list(self):
+        i = _real("2021-05-01", 28)
+        i["settings"]["cmd"] = "decam-night"
+        self.assertEqual(F.proposal(i, lambda t: t["proposal"] == "P"), "P")
+        self.assertIsNone(F.proposal(i, lambda t: t["proposal"] is None))
+        self.assertIs(F.proposal(i, lambda t: False), False)
 
     def test_waits_for_real_work(self):
         from unittest import mock
