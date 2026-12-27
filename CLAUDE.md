@@ -5,8 +5,8 @@ to operate the project and the rules that are not in the README. Private/infra n
 
 ## Rules from the user (always apply)
 - **Be polite to data archives** (IRSA, NOIRLab, JPL, MPC): minimal requests, cache everything, never flood.
-  Limits live in `hunt/ztf.py` / `hunt/decam.py` (`_request`: ≤2 connections, ≥1 s apart for NOIRLab, backoff,
-  stop after 5 failures). Don't raise them. The user should email IRSA/NOIRLab before big campaigns.
+  Limits live in `hunt/ztf.py` / `hunt/decam.py` (`_request`: ≥1 s apart for NOIRLab, backoff,
+  stop after 5 failures) and `hunt/budget.py` (NOIRLab connections). Don't raise them. The user should email IRSA/NOIRLab before big campaigns.
 - **Never submit anything to the MPC.** ADES files are drafts; the user submits by hand. `mpc-check` only queries.
 - **No personal data in external requests** (User-Agent is `asteroid-hunt/0.1 (python-requests)`).
 - No passwordless sudo: explain anything that needs sudo and let the user run it.
@@ -17,13 +17,28 @@ to operate the project and the rules that are not in the README. Private/infra n
   unvalidated work stays local (commit or branch) until it is; cleanups (removing private/machine-specific info): push those automatically, and squash/force-push
   history so no private info stays in it (user's OK, 2026-12-13). Never commit secrets, hostnames, IPs or home-network details in tracked files. Those go in `CLAUDE.local.md` / `deploy/local/` (gitignored).
 - The user wants work carried through to the end without stopping to ask.
+- **Tests: extend before you add** (user, 2026-12-23). First look for a test in `tests/` that already covers the
+  same behaviour and add your case there; write a new test only for a new kind of bug or behaviour, and a new file
+  only when no file fits. Set-up comes from `tests/helpers.py` (temp folder, patches, pretend run, follow-up queue,
+  local server). Never inherit from a class that holds tests: they all run again. Don't drop a test that guards a
+  bug that really happened.
 
 ## How to run things
+- **NOIRLab budget** (`hunt/budget.py`, 2026-12-23; NOIRLab's Sean allowed 8 connections in total, over all computers):
+  config.json `noirlab_connections` (default 2, capped at 5 = `FAIL_STOP`, so one hiccup gives at most 5 errors) counts
+  only while the job is covered by the work server's single download permit; without it at most 2. So <= 7 in total. Jobs
+  queued on the PC itself take a permit with the `workserver` token (order: 'noirlab' lock first, then permit; the permit
+  is a file next to the locks, so the next job takes over what a killed job left). While a [worker] download job is
+  queued/running here, other local jobs download on its permit with 2 connections. Outage: any `ArchiveDown` writes
+  /data/.locks/noirlab.outage.json and tells the work server: 24 h no downloads on any computer; a unit that ended with
+  rc 3 goes back on the list without losing an attempt. Dashboard Resume ends it everywhere. Tests that call
+  `decam._request` must patch `budget` (else they would pause the real thing).
+  Files that leave out a dead CCD: `decam._shifts` learns the extension from the mask (0.2 MB, fetched before the image).
 - Code in `hunt/` is mounted into the containers (no rebuild needed). Data: `$DATA_DIR` (.env) on the host
   = `/data` in the containers (runs/, decam/cache/, plans/, jobs/, links/, coverage/).
 - **Run jobs through the dashboard queue**, which runs up to 2 jobs side by side (since 2026-12-14): heavy parts
   take the GPU lock (one stack in memory), downloads take a per-archive lock (`hunt/locks.py`: 'noirlab', 'irsa';
-  also 'links'), so one job downloads while the other computes and each archive still sees <= 2 connections.
+  also 'links'), so one job downloads while the other computes and each archive sees one downloading job.
   Lock order: never wait for the GPU lock while holding an archive lock in the same thread. Queue:
   `T=$(grep JUPYTER_TOKEN .env|cut -d= -f2); curl -s -H "X-Token: $T" -H 'Content-Type: application/json'
   -d '{"cmd":"decam-run","args":[...],"label":"..."}' http://127.0.0.1:8890/api/jobs`.
@@ -38,18 +53,35 @@ to operate the project and the rules that are not in the README. Private/infra n
 - **Memory: 31 GB RAM, shared with the desktop.** A TNO-mode DECam stack of ~130 exposures takes ~14 GB, an asteroid
   run ~6 GB. Never load two stacks at once: scripts that call `decam.load_sequence` (validation scripts, ades) must
   wait until the job queue is idle, not run beside a job. Check `free -g` before starting heavy work.
+- **Dashboard speed** (2026-12-23): the Overview re-read ~400 tables every 10 s (5 s, ~50 s with three requests at once). Now
+  `hunt/tablecache.py` parses a table once and keeps it in memory until the file changes (shared: never modify what
+  `table()` returns; `dashboard.read_table` gives copies). Use it for every table the dashboard reads repeatedly; a
+  database could replace it there later (user's wish: SQLite one day; the files stay the record). `dashboard.Shared`:
+  one Overview answer for all tabs, dropped at every POST. The page never asks again while an answer is under way.
+  Folder sizes (`du`) hourly in the background. First load after a restart ~6 s, then ~0.4 s.
 - GPU lock: fcntl flock on `/data/.gpu.lock` (JSON holder info). Searches, revets and recover take it
   (recover downloads first, then locks). ZTF `run_unit` still downloads inside the GPU lock (todo if ZTF is used more).
 - Orbit fit: Find_Orb is built into the image (offline, DE440). Automatic: `link` (also at the end of every
   `decam-batch`) gives each object seen on >= 2 nights a PRELIMINARY orbit from its track fits (hunt/orbit.py;
   links.ecsv orbit_* columns, /data/links/orbits/). Class ends in "?" when Find_Orb's U >= 9 (barely constrained).
   Measured astrometry: `python -m hunt orbit <ades.psv> [...]`. Orbits of unconfirmed objects are never published.
-- **Escalation v1** (2026-12-14): failed jobs (not archive outages/cancels) write a request to
-  /data/autopilot/escalations/queue/; host timer `asteroid-escalate.timer` (10 min) runs `scripts/escalate.sh`:
-  `claude -p` with READ-ONLY tools (no Edit/Write/web), 15 min cap, max 2 reports/day, one per job; the report
-  (escalations/reports/<job>.md) is pushed to ntfy by `autopilot notify`. Report-only: fixes are done in a normal session.
-  Expected outcomes never escalate (`autopilot.expected_outcome`, 2026-12-19): ades-link rc 4 and `--offline` stops with
-  images not cached go to the daily summary. Stale requests are moved (never deleted) to escalations/skipped_<date>/.
+- **Failed jobs, without Claude** (user, 2026-12-27: saves usage, and nothing may depend on Claude). NOTHING starts Claude
+  by itself; don't add anything that does. `hunt/failures.py` names the cause from the end of the log (`CAUSES`, from the
+  failures that really happened); `autopilot.handle_failure` plans new tries (state.json `retry_queue`, run by
+  `run_retries` in the notify tick once `_ready`; jobs that a list already repeats, `failures.retried_by`, are left to
+  that list) and pushes only what the user can act on: disk full, graphics driver, memory still short after the retry,
+  and unknown failures (with `public_key_line`), each at most once a day (`trouble_pushed`). The rest: daily summary.
+  Expected answers (`expected_outcome`: ades-link rc 4-6, `--offline` with images not cached): daily summary.
+  New cause = an entry in CAUSES with words from a real log + a case in tests/test_failures.py.
+  Job page: what went wrong, **Try again**, **Ask Claude** (`autopilot.ask_claude` writes escalations/asked/<job>.json;
+  host timer `asteroid-ask-claude`, 1 min, `scripts/ask_claude.sh`: read-only `claude -p`, 15 min, report on the job page
+  + push). The old automatic queue (escalations/queue/) is no longer read or written.
+- **New nights for the junk checker's exam** (`hunt/newnights.py`, 2026-12-27): counted once a day at 08:00 by the notify
+  tick (Automation page), one push when there are enough (>= 6 nights > 4 days from every used night, >= 150 known
+  asteroids, and at least one test with planted fakes and one with shuffled times, as run_exam.py wants; rules in leadcheck/exam/frozen/RULES.txt). Counts only: the user decides whether the exam runs. Open:
+  `idle.tasks` makes such tests only for decam-run/decam-batch searches, not for `decam-night`, so new nights get none.
+- A night without any brightness calibration (`decam.NoCalibration`, 2021-09-07) ends `decam-night` with rc 0 and the line
+  "night not searched: ...", so the work server doesn't hand it (and its download) to another computer.
 - Dashboard **Reports** page (`#/reports`): ADES drafts (multi-night from `ades-link` in /data/ades_drafts, single-night
   in runs/*/ades) with copy buttons and orbit; registered submissions (`hunt/submissions.py`, /data/submissions.json)
   with MPC WAMO status, looked up read-only at most once per 20 h (cache /data/mpc_cache/wamo.json; the button forces
@@ -112,7 +144,8 @@ to operate the project and the rules that are not in the README. Private/infra n
   passed everything and waits for the user's yes; else one line in the quiet daily summary. Adopting (only after the
   user's yes): `scripts/update_check.sh --adopt $DATA_DIR/updates/<date>`, run tests, commit, push, `scripts/update.sh`.
   Candidate images are never deleted automatically (~23 GB each, mostly shared layers): mention old ones to the user.
-- Dashboard job lists show plain words (`hunt/jobwords.py`: title, where, one sentence per option; follow-up pieces
+- Dashboard job lists show plain words (`hunt/jobwords.py`: title = why it runs + what it does, where, what/why/result
+  sentences per kind in `KINDS` (also the list "What do these jobs mean?" on the Jobs page), one sentence per option; follow-up pieces
   read from their first log lines); the exact command is on hover / under "exact command". New options: add words there.
 - **Image cleaning default** (user, 2026-12-16): DECam searches leave out the noisiest 20% of a night's exposures
   (`decam.DROP_NOISY` = `--drop-noisy 0.2`; `--drop-noisy 0` = the old 'standard'). It won both A/B sets (asteroid and
@@ -121,6 +154,24 @@ to operate the project and the rules that are not in the README. Private/infra n
   ("image cleaning: ..."), so runs can be found and redone with another method. Checked: a default run of 2019-07-08
   c27_mba is identical to the A/B drop run. Rule (user): an A/B option becomes the default only after MANY tests with
   consistently fewer false alarms and the same or more finds, not after one win.
+- **Cloud check** (`--cloud-check`, `hunt/clouds.py`, 2026-12-22): OFF by default, recorded in run.json `cleaning`
+  (`cloud-check v3`). Leaves out cloudy exposures on nights where >= 1/3 look cloudy, at most 5% of the signal. A/B v3 on 4
+  cloudy nights (21 searches, `scripts/cloud_ab.py`, runs `*_ab-now*` / `*_ab-cloud3*`; `*_ab-cloud_*`/`*_ab-cloud` = v2):
+  false alarms 37 -> 16, fakes lost/gained 172/381, but 2019-07-07 loses depth (52/15), so not consistent enough for the
+  default (user's rule). Known weak spots: real objects near the limit of 10 usable images (2015 KY108, 2019-07-06 c29 #40),
+  and the signal left out on 2019-07-07 is ~7%, not 5%. The limits were tuned on these nights: judge it on NEW cloudy
+  nights, don't tune further on the same ones. Not tested at distant-object speeds.
+- **Dot check** (`--dot-check`, `vet.dot_check`, 2026-12-27, user reported lead 2019-07-05 c27_mba #47): DEFAULT for new
+  single-night DECam searches (user's yes, 2026-12-27; `--no-dot-check` = off; not CFHT / multi-night: untested; older runs keep
+  their cuts in a revet, see `cli.dot_check_on`; run.json settings.dot_check = what was used). Rejects leads with light beside them (stripes at detector edges under cloud, uneven sky);
+  column `beside` is always written, also when it is off. Numbers in docs/decam.md, `scripts/dot_ab.py
+  run/table` compares finished searches; `revet <run> --dot-check` applies it to one (rewrites the run and renumbers
+  leads: never on runs with the user's marks). The limit 0.5 was not tuned: 0.3 loses 2% of fakes at lh < 15.
+- 2019-07-05 (cloudy, stripes; ~1430 junk marks by the user) is a new cloudy night for the cloud check: c28_mba A/B leads
+  149 -> 9, false alarms 79 -> 2, fakes lost/gained 13/6. Known-asteroid names can sit on leads up to 10' away
+  (`match_known` radius = 3x the position uncertainty): seen again here (2020 WW12), still open. Worse when
+  SkyBoT is down (2026-12-27): the JPL fallback's uncertainties named 4 leads the user kept (c47_mba #7, #20, #26, #45) after
+  asteroids 216-363" away.
 - **Junk marks + quieter site** (user, 2026-12-16): the public site shows only leads seen on two or more nights or
   identified (`export.SHOWN`), plus leads named in finds.json; the rest is one "Not shown: N ..." line (site.json
   `hidden`), without object pages or pictures. The dashboard "junk" button (label 'artefact' in runs/<run>/notes.json,
@@ -221,7 +272,11 @@ to operate the project and the rules that are not in the README. Private/infra n
   (enabled, nights_per_day=3, ntfy_url, ntfy_token, ...; mode 600, never print or log the token), state
   `/data/autopilot/state.json`. Ranks fields for TNOs (multi-night within 10 d, |beta| <= 15, |b| >= 15, depth, filter VR > r > i > g) into `/data/plans/autopilot_tno.ecsv`, queues
   whole fields within the daily night budget, retries a failed identity check once, pauses 24 h on archive outage,
-  skips units that failed twice; only nights that still need archive files count against nights_per_day (2026-12-15, `_needs_download`). `autopilot status` shows the ranking; `autopilot dry` = tick without queueing.
+  skips units that failed twice; choice of nights (2026-12-25, tests/test_night_choice.py): nights with < 10 usable images
+  in one filter are never picked but kept in plans/short_nights.json for tests when there is nothing else to do (user);
+  nights given to the work server are remembered in state.json `fed` and not picked again; those still to download from
+  an earlier day take a place of today, so a day never downloads more than nights_per_day new nights. Images that arrive
+  but can't be read (`decam.is_broken`, cache/broken.json) are left alone for 30 days after 2 tries; only nights that still need archive files count against nights_per_day (2026-12-15, `_needs_download`). `autopilot status` shows the ranking; `autopilot dry` = tick without queueing.
   ENABLED 2026-12-13. Notifications: host timer `asteroid-notify.timer` runs `autopilot notify` every 5 min
   (finished manual jobs with a short summary, new multi-night objects): no need for Claude to watch jobs. Fields = nights within 4 days in total (one CCD is 9'x18': a TNO at ~3"/h stays on it,
   main-belt asteroids leave within a day, so they link only on consecutive nights).
@@ -290,7 +345,7 @@ to operate the project and the rules that are not in the README. Private/infra n
   (10) apart, <= followup_items_per_day (48), not while paused. Failed item: retried once, then 'failed'. Since 2026-12-15 one followup-next job does pieces back to back while they
   download nothing (`fuqueue.run_chain`, config `followup_chain_min`=20); a piece that downloaded or finished a stage
   ends the job, and the gap applies again.
-  `decam-autofollow` stays for manual use. Since 2026-12-15 (user: too many notifications) finished jobs, tests and follow-up results are NOT pushed: they go to /data/autopilot/digest.jsonl and ONE quiet 'daily summary' after 08:00 (config `timezone`); pushed at once are only failures, multi-night objects, MPC status changes, disk full and Claude's reports. Notifications have ntfy priorities: URGENT only for a two-night object with
+  `decam-autofollow` stays for manual use. Since 2026-12-15 (user: too many notifications) finished jobs, tests and follow-up results are NOT pushed: they go to /data/autopilot/digest.jsonl and ONE quiet 'daily summary' after 08:00 (config `timezone`); pushed at once are only failures the user can act on ("Failed jobs, without Claude"), multi-night objects, MPC status changes, disk full and reports the user asked Claude for. Notifications have ntfy priorities: URGENT only for a two-night object with
   every check answered (not our own submission), HIGH for incomplete checks / links / MPC status, QUIET for routine
   results (controls, leads identified on the other night = validation). Discovery-night rows in other filters never
   count as a second night (new_two_night night0).

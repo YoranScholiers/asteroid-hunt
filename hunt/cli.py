@@ -157,6 +157,13 @@ def _run_unit(mode, field, ccd, qid, jd0, jd1, filt, opts, name=None):
                          usage=ztf.usage)
 
 
+def dot_check_on(opts, instrument, mode):
+    """Is the dot check a cut in this search? --dot-check / --no-dot-check decide; not given (None) = on for a single
+    DECam night (user, 2026-12-27). Runs made before the option existed have no such setting: they stay as they were."""
+    v = getattr(opts, "dot_check", False)
+    return bool(v) if v is not None else instrument == "DECam" and mode == "night"
+
+
 def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, jd0, jd1, usage=lambda: {}):
     """Everything after loading: [scramble] [inject] -> search -> vet -> known objects -> outputs.
     Instrument-independent; `ident` describes the unit (survey, field/ccd/... ) for run.json and the ledger."""
@@ -240,12 +247,19 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
     # track may instead show it is also detected away from the masks
     far_snr_min = 5.0 if st.instrument == "DECam" else None
     cands = [c for c in cands if c["lh"] >= opts.lh_report]
+    dot_cut, n_dot = dot_check_on(opts, st.instrument, mode), 0
+    opts.dot_check = dot_cut              # run.json `settings` says what was really used
     for k, c in enumerate(cands):
         m, stp, mean, med = V.metrics(st, c)
         c.update(m)
         V.classify(c, opts.lh_min, min_obs, near_mask_max=near_mask_max, far_snr_min=far_snr_min)
+        if c["pass"]:               # always measured (column `beside`), a cut only with --dot-check
+            n_dot += not V.dot_check(st, c, cut=dot_cut)["dot_ok"]
         if c["pass"] or k < opts.max_report:      # only keep stamps for what can end up in the report
             c["_st"], c["_mean"], c["_med"] = stp, mean, med
+    if n_dot:
+        log(f"dot check: {n_dot} otherwise-passing tracks have light beside them too (no dot): "
+            + ("rejected" if dot_cut else "kept (the dot check is off)"))
     known, tmid, known_ok = V.known_objects(st, log=log)
     V.match_known(st, cands, known, tmid, ok=known_ok)
     V.mark_aliases(cands, log=log)
@@ -350,16 +364,13 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
         if getattr(opts, "offline", False) and not D.query_cached(night, proposal):
             raise SystemExit(f"--offline: the image list of {night} is not cached; not asking the archive")
         ex = D.usable(D.find_exposures(night, proposal, ra, dec), opts.vmax_arcsec_h, log=log)
-        filters = sorted({e["filter"] for e in ex})
-        if len(filters) > 1:            # one filter per sequence: keep the most common (before subsampling,
-            f = max(filters, key=lambda f: sum(e["filter"] == f for e in ex))   # which would thin it out)
-            ex = [e for e in ex if e["filter"] == f]
+        ex = D.one_filter(ex)           # before subsampling, which would thin it out
         if opts.max_exposures and len(ex) > opts.max_exposures:
             ex = [ex[i] for i in np.linspace(0, len(ex) - 1, opts.max_exposures).astype(int)]
         outdir.mkdir(parents=True, exist_ok=True)
         (outdir / "exposures.json").write_text(json.dumps(ex, indent=1))
     log(f"{len(ex)} exposures ({ex[0]['date'][11:16]}-{ex[-1]['date'][11:16]} UT, filter {ex[0]['filter']})" if ex else "no exposures")
-    if len(ex) < 10:
+    if len(ex) < D.MIN_EXPOSURES:
         log("too few exposures; skipping")
         return None
     if getattr(opts, "offline", False) and D.missing_files(ex, ccdnum):
@@ -827,6 +838,8 @@ def cmd_revet(a):
             setattr(o, k, v)
     o.reuse_search = True
     o.offline = True
+    if getattr(a, "dot_check", None) is not None:
+        o.dot_check = a.dot_check
     o.views = bool(getattr(a, "views", False))      # pictures only when asked for this time
     if info.get("survey") == "decam":
         return run_decam(info["night"], info["ra"], info["dec"], info["ccdnum"], o, info.get("proposal"), run.name)
@@ -957,12 +970,10 @@ def _decam_unit_opts(a, mode):
 
 def _decam_prefetch(row, ccd):
     from . import decam as D
-    ex = D.usable(D.find_exposures(row["night"], row["proposal"], float(row["ra"]), float(row["dec"])))
-    if len(ex) < 10:
+    ex = D.one_filter(D.usable(D.find_exposures(row["night"], row["proposal"], float(row["ra"]), float(row["dec"]))))
+    if len(ex) < D.MIN_EXPOSURES:
         return
-    filters = sorted({e["filter"] for e in ex})
-    f = max(filters, key=lambda f: sum(e["filter"] == f for e in ex))
-    D.fetch([e for e in ex if e["filter"] == f], ccd, log=lambda m: print(f"   [prefetch c{ccd:02d}] {m}", flush=True))
+    D.fetch(ex, ccd, log=lambda m: print(f"   [prefetch c{ccd:02d}] {m}", flush=True))
 
 
 def cmd_decam_batch(a):
@@ -1082,10 +1093,9 @@ def cmd_decam_night(a):
     ccds = todo
     if not a.offline:              # all CCDs exposure by exposure, before the searches
         try:
-            ex = D.usable(D.find_exposures(a.night, a.proposal, a.ra, a.dec))
-            if len(ex) >= 10:
-                f = max({e["filter"] for e in ex}, key=lambda f: sum(e["filter"] == f for e in ex))
-                D.fetch_ccds([e for e in ex if e["filter"] == f], ccds, log=lambda m: print(m, flush=True))
+            ex = D.one_filter(D.usable(D.find_exposures(a.night, a.proposal, a.ra, a.dec)))
+            if len(ex) >= D.MIN_EXPOSURES:
+                D.fetch_ccds(ex, ccds, log=lambda m: print(m, flush=True))
         except D.ArchiveDown as e:
             print(f"!! NOIRLab archive unavailable ({e}); stopping.", flush=True)
             sys.exit(3)
@@ -1105,6 +1115,9 @@ def cmd_decam_night(a):
             except D.ArchiveDown as e:
                 print(f"!! NOIRLab archive unavailable ({e}); stopping.", flush=True)
                 sys.exit(3)
+            except D.NoCalibration as e:         # the same for every detector, and next time: a finished answer, so
+                print(f"night not searched: {e}", flush=True)       # no other computer downloads the night again
+                return
             except (Exception, SystemExit) as e:      # e.g. too few exposures on this CCD: the others go on
                 failed.append(name)
                 print(f"!! {name} failed: {e!r}", flush=True)
@@ -1165,7 +1178,7 @@ def cmd_colour_image(a):
 
 def cmd_decam_autofollow(a):
     """Automatic two-stage follow-up (hunt/followup.py auto) of one or more runs; a run that fails is recorded
-    (run.json followup_auto.error) so the autopilot does not retry it forever; the job then fails (escalation)."""
+    (run.json followup_auto.error) so the autopilot does not retry it forever; the job then fails."""
     from . import followup as F
     from .decam import ArchiveDown
     failed = []
@@ -1199,10 +1212,11 @@ def cmd_followup_next(a):
     def stop():
         """Pause GPU on this machine, or the autopilot paused/off: stop after the current piece."""
         from datetime import datetime, timezone
+        from . import budget
         if paused() or not A.config().get("enabled", True):
             return True
         try:
-            until = json.loads(A.STATE.read_text()).get("pause_until")
+            until = budget.pause_until(json.loads(A.STATE.read_text()))
             return bool(until) and datetime.now(timezone.utc) < datetime.fromisoformat(until)
         except (OSError, ValueError):
             return False
@@ -1292,6 +1306,8 @@ def _loader_opts(o):
         out["mask_grow"] = int(o.mask_grow)
     if getattr(o, "drop_noisy", 0):     # missing in older runs' settings: those were made without it
         out["drop_noisy"] = float(o.drop_noisy)
+    if getattr(o, "cloud_check", False):
+        out["cloud_check"] = True
     return out
 
 
@@ -1324,6 +1340,12 @@ def _search_opts(p):
     g.add_argument("--drop-noisy", type=float, default=DROP_NOISY_DEFAULT,
                    help="DECam: leave out this fraction of the noisiest exposures (default %(default)s since 2026-12-16, "
                         "the A/B winner; 0 = keep all, the 'standard' cleaning of older runs)")
+    g.add_argument("--cloud-check", action="store_true",
+                   help="DECam: also leave out exposures that look cloudy (light or stars lost, bright or patchy sky; "
+                        "being A/B tested, off by default)")
+    g.add_argument("--dot-check", action=argparse.BooleanOptionalAction, default=None,
+                   help="reject leads without dark sky around them: stripes, edges, uneven sky (default: on for "
+                        "single-night DECam searches since 2026-12-27, off for the others, where it is not tested)")
     g.add_argument("--max-epochs", type=int, default=0)
     g.add_argument("--inject", type=int, default=0, help="inject N synthetic objects (recovery test)")
     g.add_argument("--inject-mag", type=float, nargs=2, default=[18.5, 22.5])
@@ -1437,6 +1459,8 @@ def main(argv=None):
     rv.add_argument("--lh-min", type=float)
     rv.add_argument("--lh-report", type=float)
     rv.add_argument("--max-report", type=int)
+    rv.add_argument("--dot-check", action=argparse.BooleanOptionalAction, default=None,
+                    help="also reject leads that are no dot (default: as the run was made)")
     rv.add_argument("--views", action="store_true", help="also save pictures of what the search saw")
     rv.set_defaults(func=cmd_revet)
 

@@ -11,6 +11,8 @@ server over HTTP, outward connections only. Pure standard library, so the server
              and at least `gap_s` between the start of two. A worker asks before downloading and returns the permit
              when done (or it expires). So adding PCs never adds load on an archive.
              A worker that slept past its hold learns from its next heartbeat that the unit or permit is gone.
+  outages    an archive that stopped answering is left alone for a day by ALL workers: no permits, no download units
+             (a unit that ended with exit code 3 = archive down goes back on the list and loses no attempt).
   history    one line per thing that happened to a unit (claimed, resumed, expired, lost, done, ...): who and when.
   workers    last heartbeat + a small status dict per worker (shown on the status page).
 """
@@ -29,6 +31,11 @@ PERMIT_S = 1800                    # a download permit expires after this (a cra
 KINDS = {"decam-run", "decam-night", "decam-multinight", "followup-next", "mpc-check", "revet", "link", "photcal",
          "colour-image", "cfht-run"}
 # archive -> (max downloads at a time over all workers, seconds between two starts)
+# kind -> archive it downloads images from. '--offline' turns a DECam run into a local one.
+DOWNLOAD_ARCHIVE = {"decam-run": "noirlab", "decam-night": "noirlab", "followup-next": "noirlab",
+                    "colour-image": "noirlab", "cfht-run": "cadc"}
+OUTAGE_RC = 3                      # exit code of a job that stopped because its archive is down
+OUTAGE_S = 24 * 3600
 ARCHIVES = {"noirlab": (1, 60), "cadc": (1, 60), "irsa": (1, 60)}
 
 SCHEMA = """
@@ -42,6 +49,7 @@ create table if not exists permits (
 create table if not exists workers (name text primary key, seen real, status text);
 create table if not exists results (
   id text primary key, key text not null, worker text not null, run text not null, size integer, added real);
+create table if not exists outages (archive text primary key, until real not null, worker text);
 create table if not exists history (
   n integer primary key, key text not null, worker text, event text not null, at real not null);
 create index if not exists history_key on history(key, n);
@@ -120,6 +128,10 @@ class Ledger:
                 return dict(key=own["key"], kind=own["kind"], args=json.loads(own["args"]), label=own["label"])
             q = "select * from units where status='queued' and not (failed_by is not null and failed_by=? and ended>?)"
             p = [worker, self.now() - OTHER_WORKER_S]
+            for r in db.execute("select archive from outages where until>?", (self.now(),)).fetchall():
+                down = [k for k, a in DOWNLOAD_ARCHIVE.items() if a == r["archive"]]
+                q += f""" and (kind not in ({','.join('?' * len(down))}) or args like '%"--offline"%')"""
+                p += down
             if kinds:
                 q += f" and kind in ({','.join('?' * len(kinds))})"
                 p += list(kinds)
@@ -135,9 +147,16 @@ class Ledger:
     def finish(self, worker, key, ok, result=None, error=None):
         """A worker reports a unit. Only the worker holding the claim may finish it."""
         with self._db() as db:
-            r = db.execute("select status, worker, attempts from units where key=?", (key,)).fetchone()
+            r = db.execute("select kind, args, status, worker, attempts from units where key=?", (key,)).fetchone()
             if r is None or r["status"] != "claimed" or r["worker"] != worker:
                 raise PermissionError(f"{key} is not claimed by {worker}")
+            archive = DOWNLOAD_ARCHIVE.get(r["kind"]) if "--offline" not in json.loads(r["args"]) else None
+            if not ok and archive and isinstance(result, dict) and result.get("rc") == OUTAGE_RC:
+                self._outage(db, worker, archive)           # not the unit's fault: try it again after the pause
+                db.execute("update units set status='queued', worker=null, ended=?, attempts=max(0, attempts-1), "
+                           "error='archive down' where key=?", (self.now(), key))
+                self._note(db, key, worker, "archive down")
+                return "queued"
             st = "done" if ok else ("queued" if r["attempts"] < MAX_ATTEMPTS else "failed")
             db.execute("update units set status=?, ended=?, result=?, error=?, worker=case when ?='queued' "
                        "then null else worker end, failed_by=case when ? then failed_by else ? end where key=?",
@@ -163,6 +182,9 @@ class Ledger:
         with self._db() as db:
             self._expire(db)
             now = self.now()
+            down = self._outage_until(db, archive)
+            if down:
+                return None, int(down - now) + 1
             active = db.execute("select count(*) from permits where archive=? and returned is null",
                                 (archive,)).fetchone()[0]
             last = db.execute("select max(granted) from permits where archive=?", (archive,)).fetchone()[0] or 0
@@ -180,6 +202,31 @@ class Ledger:
             db.execute("update permits set returned=? where id=? and worker=? and returned is null",
                        (self.now(), pid, worker))
 
+    # ---------------------------------------------------------------- archive outages
+    def _outage_until(self, db, archive):
+        r = db.execute("select until from outages where archive=? and until>?", (archive, self.now())).fetchone()
+        return r["until"] if r else None
+
+    def _outage(self, db, worker, archive):
+        if not self._outage_until(db, archive):        # reported twice: the first report counts
+            db.execute("insert or replace into outages(archive, until, worker) values (?,?,?)",
+                       (archive, self.now() + OUTAGE_S, worker))
+
+    def outage(self, worker, archive):
+        """An archive stopped answering: nobody downloads from it for OUTAGE_S."""
+        if archive not in self.archives:
+            raise ValueError(f"unknown archive {archive!r}")
+        with self._db() as db:
+            self._outage(db, worker, archive)
+
+    def clear_outage(self, archive):
+        with self._db() as db:
+            db.execute("delete from outages where archive=?", (archive,))
+
+    def outage_until(self, archive):
+        with self._db() as db:
+            return self._outage_until(db, archive)
+
     # ---------------------------------------------------------------- workers
     def heartbeat(self, worker, status=None, renew=(), permits=()):
         """A worker is alive; renews the claims and download permits it still holds, and returns those as
@@ -188,8 +235,9 @@ class Ledger:
         held = dict(units=[], permits=[])
         with self._db() as db:
             now = self.now()
-            db.execute("insert into workers(name, seen, status) values (?,?,?) on conflict(name) do update set "
-                       "seen=excluded.seen, status=excluded.status", (worker, now, json.dumps(status or {})))
+            if status is not None:         # without: a single job renewing its permit (hunt/budget.py), not a worker
+                db.execute("insert into workers(name, seen, status) values (?,?,?) on conflict(name) do update set "
+                           "seen=excluded.seen, status=excluded.status", (worker, now, json.dumps(status)))
             for k in renew:
                 cur = db.execute("update units set claim_expires=? where key=? and worker=? and status='claimed'",
                                  (now + CLAIM_S, k, worker))
@@ -245,4 +293,5 @@ class Ledger:
             workers = [dict(name=r["name"], seen=r["seen"]) for r in db.execute("select name, seen from workers")]
             active = {r[0]: r[1] for r in db.execute(
                 "select archive, count(*) from permits where returned is null group by archive")}
-        return dict(units=counts, workers=workers, downloads_active=active)
+            outages = {r[0]: r[1] for r in db.execute("select archive, until from outages where until>?", (self.now(),))}
+        return dict(units=counts, workers=workers, downloads_active=active, outages=outages)

@@ -54,12 +54,16 @@ def units_for(rows, ccds):
     return out
 
 
-def feed(cfg, rows, ccds, log=print):
-    w = _cfg(cfg)
-    units = units_for(rows, ccds)
-    n = _post(w, "add", {"units": units})["added"]
-    log(f"work server: {n} new unit(s) of {len(units)}")
-    return n
+def feed_one(cfg, row, ccds, priority=0):
+    """Put one night on the server's list. (its key, True if it was not on the list yet)"""
+    u = dict(units_for([row], ccds)[0], priority=priority)
+    return u["key"], _post(_cfg(cfg), "add", {"units": [u]})["added"] == 1
+
+
+def last_event(cfg, key):
+    """What last happened to a unit on the server ('claimed', 'done', 'failed', ...), None = nothing yet."""
+    h = _post(_cfg(cfg), "history", {"key": key})["history"]
+    return h[-1]["event"] if h else None
 
 
 def collect(cfg, log=print, plan_failed=None):

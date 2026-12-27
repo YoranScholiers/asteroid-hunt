@@ -8,7 +8,8 @@ objects are partly subtracted; that sets the minimum rate (~0.7"/h for a 4 h nig
 Being polite to the archive (its server is slow; we don't know what it runs on):
   * only the CCD we need is requested, still Rice-compressed (~5 MB instead of the 318 MB exposure), and only
     that CCD of the mask file (earlier versions fetched the whole ~7 MB mask; those cached files are still used);
-  * at most MAX_CONNECTIONS requests at a time, >= MIN_INTERVAL_S between request starts,
+  * a few connections at a time (budget.limit(): 2, or up to 5 while holding the download permit that all our computers
+    share; NOIRLab allows us 8 in total, 2026-12-23), >= MIN_INTERVAL_S between request starts,
     backoff on errors, and a circuit breaker that stops after repeated failures;
   * a slow answer (> SLOW_S: busy or throttled server) or an error switches to one connection and a gap that
     doubles up to MAX_GAP_S; fast answers relax it again. Slowness alone never stops a job; SLOW_STOP answers
@@ -38,19 +39,38 @@ from scipy.spatial import cKDTree
 warnings.filterwarnings("ignore", category=fits.verify.VerifyWarning)
 warnings.filterwarnings("ignore", message="The following header keyword is invalid")   # card.py, AstropyUserWarning
 
+from . import budget, clouds
+from .budget import ArchiveDown
 from .stack import EDGE_PX, ZP_COMMON, finalize_stack, gaussian_kernel, reproject_bilinear
 
 API = "https://astroarchive.noirlab.edu/api"
 CACHE = Path("/data/decam/cache")
 UA = {"User-Agent": "asteroid-hunt/0.1 (python-requests)"}
-MAX_CONNECTIONS = 2
 MIN_INTERVAL_S = 1.0
 FAIL_STOP = 5                 # consecutive failed requests -> stop (ArchiveDown)
 PIXSCALE = 0.263              # arcsec/px
 CTIO = EarthLocation(lon=-70.81489 * u.deg, lat=-30.16606 * u.deg, height=2207 * u.m)
 MPC_CODE = "W84"              # Cerro Tololo-DECam
 
-_slots = threading.Semaphore(MAX_CONNECTIONS)
+
+class _Slots:
+    """At most budget.limit() requests at a time; the limit may change while a job runs."""
+    def __init__(self):
+        self.n, self.cond = 0, threading.Condition()
+
+    def __enter__(self):
+        with self.cond:
+            while self.n >= budget.limit():
+                self.cond.wait(5)
+            self.n += 1
+
+    def __exit__(self, *a):
+        with self.cond:
+            self.n -= 1
+            self.cond.notify_all()
+
+
+_slots = _Slots()
 _lock = threading.Lock()
 _nolock = contextlib.nullcontext()
 _state = dict(last=0.0, fails=0, slow=0, gap=MIN_INTERVAL_S, requests=0, bytes=0)
@@ -74,8 +94,10 @@ def _relax():
             print("   archive responsive again: back to normal pacing", flush=True)
 
 
-class ArchiveDown(RuntimeError):
-    pass
+def _down(why):
+    """Give up on the archive: every job on every computer leaves it alone for a day (hunt/budget.py)."""
+    budget.report_outage(why)
+    return ArchiveDown(why)
 
 
 def usage():
@@ -83,19 +105,20 @@ def usage():
 
 
 def _request(method, url, tries=4, timeout=300, **kw):
-    """The only function that talks to the archive. The 'noirlab' lock keeps the limits across processes."""
-    from .locks import named
-    with named("noirlab", "NOIRLab request"):
+    """The only function that talks to the archive. The 'noirlab' lock keeps the limits across processes, the download
+    permit across computers (hunt/budget.py)."""
+    with budget.session("NOIRLab request"):
         return _request1(method, url, tries, timeout, **kw)
 
 
 def _request1(method, url, tries=4, timeout=300, **kw):
     for attempt in range(tries):
         if _state["fails"] >= FAIL_STOP:
-            raise ArchiveDown(f"{_state['fails']} consecutive failures; stopping to spare the archive")
+            raise _down(f"{_state['fails']} consecutive failures; stopping to spare the archive")
         if _state["slow"] >= SLOW_STOP:
-            raise ArchiveDown(f"{_state['slow']} requests in a row took over {VERY_SLOW_S:.0f} s; stopping to spare "
-                              "the archive")
+            raise _down(f"{_state['slow']} requests in a row took over {VERY_SLOW_S:.0f} s; stopping to spare "
+                        "the archive")
+        budget.ensure()
         strained = _state["gap"] > MIN_INTERVAL_S
         with _slots, (_single if strained else _nolock):
             with _lock:
@@ -126,7 +149,7 @@ def _request1(method, url, tries=4, timeout=300, **kw):
         _state["fails"] += 1
         _strain(f"HTTP {r.status_code}" if r is not None else type(err).__name__)
         time.sleep(min(300, 20 * 2 ** attempt))          # 20, 40, 80, 160 s
-    raise ArchiveDown(f"giving up on {url} ({r.status_code if r is not None else err})")
+    raise _down(f"giving up on {url} ({r.status_code if r is not None else err})")
 
 
 # ------------------------------------------------------------------ finding a sequence
@@ -249,6 +272,18 @@ def usable(ex, vmax_arcsec_h=None, log=None):
     return out
 
 
+MIN_EXPOSURES = 10              # fewer images in one filter: no search (too shallow, too many false alarms)
+
+
+def one_filter(ex):
+    """The exposures of the most used filter: a search never mixes filters."""
+    if not ex:
+        return []
+    fs = [e["filter"] for e in ex]
+    f = max(sorted(set(fs)), key=fs.count)
+    return [e for e in ex if e["filter"] == f]
+
+
 def pointings(night, proposal=None, min_n=10):
     """Summary of the night: pointings (0.1 deg) with their exposure counts."""
     ex = find_exposures(night, proposal)
@@ -298,24 +333,46 @@ def _file_ccdnum(path):
         return -1
 
 
+class CcdMissing(ValueError):
+    """The file does not hold this CCD (it was dead that night)."""
+
+
+_shifts = {}         # (date, processing version) -> {ccd: how many CCDs the files leave out before it}, learned here
+
+
+def _shift(e, ccdnum):
+    """How far this CCD's extension is moved down in the files of this night: as seen for this CCD, else for the
+    nearest CCD seen, else 0."""
+    seen = dict(_shifts.get((e["date"][:10], _version(e["name"])), {}))
+    return seen[min(seen, key=lambda c: abs(c - ccdnum))] if seen else 0
+
+
 def _fetch_ccd(e, ccdnum, img, key="image"):
     """One CCD of an exposure's image (key='image') or mask (key='mask'), checked against CCDNUM. Some instcal
-    files leave out a dead CCD, so later extensions shift down by one: then fetch once more at the corrected
-    index (one extra request)."""
+    files leave out a dead CCD, so later extensions shift down by one: a wrong guess is fetched once more at the
+    corrected index, and remembered for the other files of that night."""
     if img.exists():
         return True
-    idx = ccd_hdu_index(ccdnum)
-    _download(f"{API}/retrieve/{e[key]}/?hdus=0,{idx}", img)
-    got = _file_ccdnum(img)
-    if got == ccdnum:
-        return True
-    img.unlink(missing_ok=True)
-    if got > 0 and 0 < idx - (got - ccdnum) != idx:
-        _download(f"{API}/retrieve/{e[key]}/?hdus=0,{idx - (got - ccdnum)}", img)
-        if _file_ccdnum(img) == ccdnum:
+    first = idx = max(1, ccd_hdu_index(ccdnum) - _shift(e, ccdnum))
+    held = {}
+    while idx > 0 and idx not in held and len(held) < 3:
+        _download(f"{API}/retrieve/{e[key]}/?hdus=0,{idx}", img)
+        got = held[idx] = _file_ccdnum(img)
+        if got > 0:
+            _shifts.setdefault((e["date"][:10], _version(e["name"])), {})[got] = got - idx
+        if got == ccdnum:
+            if key == "image":
+                _note_broken(img, False)
             return True
         img.unlink(missing_ok=True)
-    raise ValueError(f"CCD {ccdnum} not found in the {key} of {e['name']} (extension {idx} holds CCDNUM {got})")
+        if got <= 0:
+            if key == "image":
+                _note_broken(img, True)
+            break
+        idx -= got - ccdnum
+    # its place lies between two neighbours that both are in the file: this CCD is not
+    kind = CcdMissing if any(held.get(i, 99) < ccdnum < held.get(i + 1, -1) for i in held) else ValueError
+    raise kind(f"CCD {ccdnum} not found in the {key} of {e['name']} (extension {first} holds CCDNUM {held.get(first)})")
 
 
 def _ccd_paths(e, ccdnum):
@@ -329,8 +386,43 @@ def _ccd_paths(e, ccdnum):
 
 
 def missing_files(exposures, ccdnum):
-    """How many image/mask files fetch() would still have to download (0 = everything is cached)."""
-    return sum((not i.exists()) + (not m.exists()) for i, m in (_ccd_paths(e, ccdnum) for e in exposures))
+    """How many image/mask files fetch() would still have to download (0 = everything is cached). Images known to be
+    broken are not asked for, so they (and their masks) don't count."""
+    return sum((not i.exists()) + (not m.exists()) for i, m in (_ccd_paths(e, ccdnum) for e in exposures)
+               if i.exists() or not is_broken(i))
+
+
+# Images that arrive complete but cannot be read (2021-05-07, exposure c4d_210508_032750, CCD 29: 4 x 5 MB for nothing).
+# Only an answer that is a FITS file whose CCD can't be read counts, never a server error, a timeout or an outage.
+BROKEN_AFTER = 2                # this many unreadable downloads (one could be a hiccup) ...
+BROKEN_DAYS = 30                # ... then leave it alone this long; after that one new try, in case it was repaired
+_broken_mu = threading.Lock()
+
+
+def _broken_list():
+    try:
+        return json.loads((CACHE / "broken.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def is_broken(img):
+    b = _broken_list().get(img.name)
+    return bool(b) and b["n"] >= BROKEN_AFTER and time.time() - b["last"] < BROKEN_DAYS * 86400
+
+
+def _note_broken(img, broken):
+    """Count one more unreadable download of this image, or forget it because it is fine now. Called while downloading,
+    so under the 'noirlab' lock: no other process writes the list."""
+    with _broken_mu:
+        d = _broken_list()
+        if broken:
+            d[img.name] = dict(n=d.get(img.name, {}).get("n", 0) + 1, last=time.time())
+        elif d.pop(img.name, None) is None:
+            return
+        tmp = CACHE / "broken.json.part"
+        tmp.write_text(json.dumps(d, indent=1))
+        tmp.replace(CACHE / "broken.json")
 
 
 def query_cached(night, proposal=None):
@@ -341,17 +433,20 @@ def query_cached(night, proposal=None):
 def _fetch_one(e, ccdnum, log):
     """One exposure's CCD image + mask (cached). (img, mask) or None; ArchiveDown propagates."""
     img, msk = _ccd_paths(e, ccdnum)
+    if not img.exists() and is_broken(img):
+        log(f"  left out {e['name']} CCD {ccdnum}: the archive's file is unreadable (next try after {BROKEN_DAYS} days)")
+        return None
     try:
-        _fetch_ccd(e, ccdnum, img)
         if not msk.name.endswith(".fits.fz"):
             try:
                 _fetch_ccd(e, ccdnum, msk, key="mask")
-            except ArchiveDown:
+            except (ArchiveDown, CcdMissing):
                 raise
             except (ValueError, RuntimeError) as ex:    # fall back to the whole mask file
                 log(f"  one-CCD mask of {e['name']} failed ({ex}); fetching the whole mask file")
                 msk = CACHE / e["date"][:10] / f"{e['image']}.mask_{e['mask']}.fits.fz"
                 _download(f"{API}/retrieve/{e['mask']}/", msk)
+        _fetch_ccd(e, ccdnum, img)       # after its 30x smaller mask: a wrong guess of the extension costs little
         return img, msk
     except ArchiveDown:
         raise
@@ -368,13 +463,13 @@ def fetch(exposures, ccdnum, log=print):
 def fetch_ccds(exposures, ccds, log=print):
     """Several CCDs of each exposure, EXPOSURE BY EXPOSURE (NOIRLab is tape-backed: once an exposure is staged its
     other CCDs come quickly, so all wanted CCDs of one exposure are fetched before the next one). At most
-    MAX_CONNECTIONS requests at a time, the usual >= MIN_INTERVAL_S spacing (_request). Returns
+    budget.limit() requests at a time, the usual >= MIN_INTERVAL_S spacing (_request). Returns
     {ccd: [(img, mask) or None per exposure]}."""
     ccds = [int(c) for c in ccds]
     jobs = [(e, c) for e in exposures for c in ccds]
     todo = sum(missing_files(exposures, c) for c in ccds)
     log(f"DECam fetch: {len(exposures)} exposures x {len(ccds)} CCD(s), {todo} files to download "
-        f"(cached: {2 * len(jobs) - todo}); {MAX_CONNECTIONS} connections, >= {MIN_INTERVAL_S:.0f} s apart")
+        f"(cached: {2 * len(jobs) - todo}); {budget.wanted()} connections, >= {MIN_INTERVAL_S:.0f} s apart")
     t0 = time.time()
     done = [0]
 
@@ -386,10 +481,12 @@ def fetch_ccds(exposures, ccds, log=print):
             if done[0] % (10 * len(ccds)) == 0:
                 log(f"  {done[0] // len(ccds)}/{len(exposures)} exposures ready ({time.time() - t0:.0f} s, {usage()})")
 
-    from .locks import named          # one downloading job at a time (jobs may run side by side)
     label = f"DECam download CCD {ccds[0]}" if len(ccds) == 1 else f"DECam download CCDs {','.join(map(str, ccds))}"
-    with (named("noirlab", label, log) if todo else contextlib.nullcontext()):
-        with ThreadPoolExecutor(MAX_CONNECTIONS) as pool:
+    # one downloading job at a time (jobs may run side by side)
+    with (budget.session(label, log) if todo else contextlib.nullcontext()):
+        if todo:
+            budget.ensure(log)
+        with ThreadPoolExecutor(budget.wanted()) as pool:
             res = list(pool.map(one, jobs))          # pool.map keeps the exposure-major order of the requests
     log(f"DECam fetch done in {time.time() - t0:.0f} s; archive usage {usage()}")
     out = {c: [] for c in ccds}
@@ -423,14 +520,19 @@ def _read(img_path, msk_path, ccdnum):
     return data, hdr, zp, mjd, fwhm, exptime
 
 
-def _load_one(img_path, msk_path, ccdnum, ref_hdr, shape):
+def _load_one(img_path, msk_path, ccdnum, ref_hdr, shape, quality=False):
+    """(img, mjd, fwhm, exptime, zp); with quality=True also the cloud-check measurements (hunt/clouds.py)."""
     data, hdr, zp, mjd, fwhm, exptime = _read(img_path, msk_path, ccdnum)
-    data -= np.nanmedian(data)
+    sky = np.nanmedian(data)
+    data -= sky
     if np.isfinite(zp):          # without a zero point the image stays in counts; callers must handle zp = NaN
         data *= 10 ** (-0.4 * (zp - ZP_COMMON))
+        sky = sky * 10 ** (-0.4 * (zp - ZP_COMMON))
     img = reproject_bilinear(data, WCS(hdr), WCS(ref_hdr), shape)
     good = binary_erosion(np.isfinite(img), iterations=EDGE_PX, border_value=0)
     img[~good] = np.nan
+    if quality:
+        return (img, mjd, fwhm, exptime, zp), clouds.measure(img, sky, len(_stars(img, 10.0, fwhm)), fwhm)
     return img, mjd, fwhm, exptime, zp
 
 
@@ -571,6 +673,10 @@ def _max_displacement(A, shape):
     return float(np.max(np.hypot(*(c @ A.T - c[:, :2]).T)))
 
 
+class NoCalibration(ValueError):
+    """No image of the night has a brightness calibration (2021-09-07): nothing to search, and the same next time."""
+
+
 def scale_missing_zp(res, names, log=print, min_ref=5, max_ref=40, max_dzp=1.5, max_rms=0.3, n_check=5):
     """Exposures whose CP calibration failed (no MAGZERO) are rescued with the stars, against a template of
     the calibrated exposures:
@@ -667,27 +773,33 @@ def subtract_background(d, mesh=BKG_MESH):
     d -= sep.Background(a, mask=bad, bw=mesh, bh=mesh, fw=3, fh=3).back()
 
 
-def cleaning_record(drop_noisy=0.0, mask_grow=0, bkg_mesh=BKG_MESH, dropped=0):
+def cleaning_record(drop_noisy=0.0, mask_grow=0, bkg_mesh=BKG_MESH, dropped=0, cloudy=None):
     """run.json `cleaning`: the image-cleaning options that made a run, with a short method name ('standard',
     'drop-noisy 0.2', 'drop-noisy 0.2 + mask-grow 3', ...). Runs without this key were made before 2026-12-16 with
     'standard' (unless their settings say otherwise)."""
     parts = []
     if drop_noisy:
         parts.append(f"drop-noisy {float(drop_noisy):g}")
+    if cloudy is not None:
+        parts.append(f"cloud-check v{clouds.VERSION}")
     if mask_grow:
         parts.append(f"mask-grow {int(mask_grow)}")
     if bkg_mesh != BKG_MESH:
         parts.append(f"bkg-mesh {int(bkg_mesh or 0)}")
-    return dict(method=" + ".join(parts) or "standard", drop_noisy=float(drop_noisy or 0), dropped=int(dropped),
-                mask_grow=int(mask_grow or 0), bkg_mesh=int(bkg_mesh or 0))
+    out = dict(method=" + ".join(parts) or "standard", drop_noisy=float(drop_noisy or 0), dropped=int(dropped),
+               mask_grow=int(mask_grow or 0), bkg_mesh=int(bkg_mesh or 0))
+    if cloudy is not None:            # exposures the cloud check called cloudy (some may be among the noisy ones)
+        out.update(cloud_check=clouds.VERSION, cloudy=int(cloudy))
+    return out
 
 
 def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_frac=0.5, bkg_mesh=BKG_MESH,
                    mask_grow=0, drop_noisy=0.0, label="DECam", unit="", pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam",
-                   t0=None, info=None):
+                   t0=None, info=None, quality=None):
     """Instrument-independent part of a single-night sequence: res = [(img on the reference grid, mjd, fwhm px,
     exptime, zp)], images already scaled to ZP_COMMON. Difference against the night's median, mask static sources,
-    group consecutive exposures into epochs, remove a smooth background -> Stack."""
+    group consecutive exposures into epochs, remove a smooth background -> Stack.
+    quality: the cloud-check measurements of each exposure (hunt/clouds.py) = cloudy exposures are left out too."""
     t0 = t0 or time.time()
     ok_names = list(ok_names)
     mjd = np.sort([float(r[1]) for r in res])
@@ -695,15 +807,26 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
         # the same exposure twice (e.g. two reductions of it, 2026-12-15): noise would count as two sightings
         raise RuntimeError(f"{label}: two images with the same exposure time ({ok_names}); refusing to stack them")
     dropped, applied = 0, bool(drop_noisy) and len(res) >= 10      # too few exposures: nothing is left out
+    keep, cloudy = np.ones(len(res), bool), None
     if applied:       # default since 2026-12-16 (DROP_NOISY): leave out the noisiest exposures
         noise = np.array([1.4826 * np.nanmedian(np.abs(r[0][::8, ::8] - np.nanmedian(r[0][::8, ::8]))) for r in res])
         keep = noise <= np.quantile(noise, 1.0 - float(drop_noisy))
         log(f"{label}: --drop-noisy {drop_noisy}: leaving out {int((~keep).sum())} of {len(res)} exposures "
             f"(noise > {np.quantile(noise, 1.0 - float(drop_noisy)):.3g})")
+    if quality is not None:
+        a = clouds.assess(quality, [r[4] for r in res], [r[3] for r in res])
+        out = clouds.leave_out(a, already=~keep)
+        cloudy, extra = int(a["cloudy"].sum()), out & keep
+        log(f"{label}: --cloud-check: {cloudy} of {len(res)} exposures look cloudy; leaving out {int(extra.sum())} more")
+        for k in np.flatnonzero(a["cloudy"]):
+            log(f"{label}:   {'left out' if out[k] else 'kept (few cloudy ones, or too much signal to lose)'}: {ok_names[k]}: {a['why'][k]} ({a['dim'][k]:.2f} mag dimmer, "
+                f"stars {a['stars'][k]:.0%}, sky {a['sky'][k]:.1f}x, patchiness {a['patchy'][k]:.1f})")
+        keep &= ~out
+    if not keep.all():
         res = [r for r, k in zip(res, keep) if k]
         ok_names = [n for n, k in zip(ok_names, keep) if k]
         dropped = int((~keep).sum())
-    clean = cleaning_record(drop_noisy if applied else 0.0, mask_grow, bkg_mesh, dropped)
+    clean = cleaning_record(drop_noisy if applied else 0.0, mask_grow, bkg_mesh, dropped, cloudy)
     log(f"{label}: image cleaning: {clean['method']}")
     cube = np.stack([r[0] for r in res])
     mjd = np.array([r[1] for r in res])
@@ -783,7 +906,7 @@ def reference_grid(img_path):
 
 
 def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, static_frac=0.5, bkg_mesh=BKG_MESH,
-                  ref=None, mask_grow=0, drop_noisy=0.0):
+                  ref=None, mask_grow=0, drop_noisy=0.0, cloud_check=False):
     """Align, difference against the night's median, group consecutive exposures, mask -> Stack.
     ref: (wcs header, shape) of the grid to align to (multi-night searches: one grid for every night); default
     the night's middle exposure."""
@@ -796,16 +919,27 @@ def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, 
     if ref is None:
         ref = reference_grid(ok[len(ok) // 2][1][0])
     ref_hdr, shape = ref
-    res = Parallel(n_jobs=n_jobs)(delayed(_load_one)(p[0], p[1], ccdnum, ref_hdr, shape) for _, p in ok)
+    res = Parallel(n_jobs=n_jobs)(delayed(_load_one)(p[0], p[1], ccdnum, ref_hdr, shape, quality=cloud_check)
+                                  for _, p in ok)
+    quality = None
+    if cloud_check:
+        res, quality = [r for r, _ in res], [q for _, q in res]
+    no_zp = [not np.isfinite(r[4]) for r in res]
     # CP photometric calibration failed for some exposures (no MAGZERO): scale them on the stars
     n_listed = len(exposures)
-    n_nozp = sum(1 for r in res if not np.isfinite(r[4]))
+    n_nozp = sum(no_zp)
     res, bad_zp = scale_missing_zp(res, [e["name"] for e, _ in ok], log=log)
+    if res and len(bad_zp) == len(res):
+        raise NoCalibration(f"none of the {len(res)} images has a brightness calibration (MAGZERO)")
+    if quality:       # rescued exposures were measured in counts: same flux scale as the others
+        quality = [clouds.scaled(q, 10 ** (-0.4 * (r[4] - ZP_COMMON))) if m and np.isfinite(r[4]) else q
+                   for q, r, m in zip(quality, res, no_zp)]
+        quality = [q for k, q in enumerate(quality) if k not in set(bad_zp)]
     if bad_zp:
         ok = [x for k, x in enumerate(ok) if k not in set(bad_zp)]
         res = [r for k, r in enumerate(res) if k not in set(bad_zp)]
     return stack_from_res([e["name"] for e, _ in ok], res, ref_hdr, shape, log, max_epochs=max_epochs,
-                          static_frac=static_frac, bkg_mesh=bkg_mesh, mask_grow=mask_grow, drop_noisy=drop_noisy,
+                          static_frac=static_frac, bkg_mesh=bkg_mesh, mask_grow=mask_grow, drop_noisy=drop_noisy, quality=quality,
                           label="DECam", unit=f"CCD {ccdnum}",
                           pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam", t0=t0,
                           info=dict(exposures_listed=n_listed, exposures_rescued=n_nozp - len(bad_zp)))

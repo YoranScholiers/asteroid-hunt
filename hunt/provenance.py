@@ -63,8 +63,8 @@ def manifest_id(directory):
 
 def link_conflict(root, rows):
     """Withhold actions on stale link members or a positive other-night report."""
-    from astropy.table import Table
     from .followup import OUT, dup_of, NOT_CHECKED, NO_DUP
+    from .tablecache import table
     for row in rows:
         directory = root / str(row["run"])
         try:
@@ -75,7 +75,7 @@ def link_conflict(root, rows):
             return True
         path = directory / OUT
         if path.exists():
-            t = current_rows(directory, Table.read(path))
+            t = current_rows(directory, table(path))
             if any(int(r["id"]) == int(row["id"]) and dup_of(r) not in (NOT_CHECKED, NO_DUP) for r in t):
                 return True
     return False
@@ -88,14 +88,14 @@ def current_rows(directory, table):
     the current prediction, allowing the existing positional matching tolerance.
     Never silently remap an old number to a different candidate.
     """
-    from astropy.table import Table
+    from . import tablecache
     from .followup import MATCH_ARCSEC
     if not len(table):
         return table
     cf = directory / "candidates.ecsv"
     if not cf.exists():
         return table[:0] if "track_id" in table.colnames else table
-    candidates = {int(c["id"]): c for c in Table.read(cf)}
+    candidates = {int(c["id"]): c for c in tablecache.table(cf)}
     manifest = manifest_id(directory) if "track_id" in table.colnames else None
 
     def matches(r):

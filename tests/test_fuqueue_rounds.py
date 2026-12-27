@@ -1,38 +1,29 @@
 """Follow-up queue: candidate fingerprint, stale runs, failed pieces, rounds (2026-12-21 review of branch phase3a).
 Everything here is synthetic and offline."""
 import json
-from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import patch
 
 from astropy.table import Table
 
+from helpers import TempCase, write_run
 from hunt import autopilot as A, followup as F, fuqueue as Q, provenance
 
 SAVE = F.save_followup          # the real one (Alerts patches it out)
 
 
-class QueueBase(unittest.TestCase):
+class QueueBase(TempCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name) / "runs"
-        self.root.mkdir()
-        self.d = self.root / "sample"
-        self.d.mkdir()
-        (self.d / "run.json").write_text(json.dumps(dict(night="2000-01-02", ra=0., dec=0., ccdnum=5, filter="g")))
-        (self.d / "exposures.json").write_text('[{"filter":"g"}]')
-        Table(rows=[dict(id=1, status="PASS", known="", ra_mid=0., dec_mid=0., mjd_mid=51545.123456789,
-                         ra_rate=2.1, dec_rate=-0.3),
-                    dict(id=2, status="PASS", known="", ra_mid=0.01, dec_mid=0., mjd_mid=51545.2,
-                         ra_rate=20., dec_rate=1.)]).write(self.d / "candidates.ecsv")
+        super().setUp()
+        self.root = self.tmp / "runs"
+        self.d = write_run(self.root, "sample", dict(night="2000-01-02", ra=0., dec=0., ccdnum=5, filter="g"),
+                           [dict(id=1, status="PASS", known="", ra_mid=0., dec_mid=0., mjd_mid=51545.123456789,
+                                 ra_rate=2.1, dec_rate=-0.3),
+                            dict(id=2, status="PASS", known="", ra_mid=0.01, dec_mid=0., mjd_mid=51545.2,
+                                 ra_rate=20., dec_rate=1.)], [dict(filter="g")])
         self.digests = []
-        for mod, key, val in [(F, "RUNS", self.root), (Q, "DIR", self.root), (Q, "QUEUE", self.root / "queue.json"),
-                              (A, "digest", lambda line, kind="job", log=print: self.digests.append(line))]:
-            p = patch.object(mod, key, val)
-            p.start()
-            self.addCleanup(p.stop)
+        self.patch_all((F, "RUNS", self.root), (Q, "DIR", self.root), (Q, "QUEUE", self.root / "queue.json"),
+                       (A, "digest", lambda line, kind="job", log=print: self.digests.append(line)))
 
     def queue(self):
         return json.loads(Q.QUEUE.read_text())

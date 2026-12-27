@@ -715,6 +715,10 @@ def _hide_noise(leads, objs, night_data, junk, keep):
         for r in o.get("rows", []):
             if r.get("href", "") and r["href"].startswith("object.html?") and _href_key(r["href"]) in hide:
                 r["href"] = None
+                r["cap"] = [c.replace("; click for its page", "") for c in r.get("cap", [])]
+            ln = r.get("link")
+            if ln and _href_key(ln["href"]) in hide:
+                r["link"], r["cap"] = None, r.get("cap", []) + [ln["text"]]      # still said, no dead link
         if o.get("same") and _href_key(o["same"]["href"]) in hide:
             o.pop("same")
         if o.get("also"):
@@ -732,9 +736,12 @@ def _hide_noise(leads, objs, night_data, junk, keep):
 
 
 def _href_key(href):
-    """'object.html?k=abc&id=12' -> 'abc-12'."""
+    """'object.html?k=abc&id=12' or 'night.html?d=2019-08-31#abc-12' -> 'abc-12'."""
     from urllib.parse import parse_qs, urlparse
-    q = parse_qs(urlparse(str(href)).query)
+    u = urlparse(str(href))
+    if u.fragment:
+        return u.fragment
+    q = parse_qs(u.query)
     return f"{q.get('k', [''])[0]}-{q.get('id', [''])[0]}"
 
 
@@ -814,14 +821,45 @@ def _object_data(i, r, cid, fol, out, mag, imgs, lead):
                             href=f"object.html?k={bk}&id={bid}", link=None, _n=bnight, _o=(0,),
                             cap=[f"Discovered on its own by the search of {_day(bnight)}, as lead #{bid}",
                                  "that lead's follow-up then found this one; click for its page"]))
-    ident = _identity(d).get(cid, "")
-    later = [f"{fu['same_as']}" for fu in fol if fu.get("same_as") and "unknown there too" not in fu["same_as"]]
-    if ident and later:
-        ident = f"{ident} on {_day(night)}; " + "; ".join(later)
+    ident = _identity_line(_identity(d).get(cid, ""), night, [fu.get("same_as") for fu in fol],
+                           _reported_on(d.name, cid))
     dl = [("Brightness", f"magnitude {_f(mag(g('mag')), 1)}"), ("Speed", f"{_f(g('rate_arcsec_h'), 1)}″ per hour"),
           ("Score", _f(g("lh"), 0)), ("Status", lead["st"]), ("Identity check", ident or "not checked"),
           ("Evidence", f"{lead['ev']}: " + "; ".join(lead["why"]))]
     return dict(k=k, id=cid, night=night, date=_date(night), kind=_kind(i), dl=[list(x) for x in dl], rows=rows)
+
+
+OWN_REPORT = "reported by us to the MPC"
+
+
+def _identity_line(ident, night, same_as, reported=None):
+    """The 'Identity check' text of an object page: this night's result, then what the other nights' own searches
+    say, each once (there is one look per filter). ident: _identity text; same_as: '= #N of <day>, <identity>' texts;
+    reported: date of our own report. A day next to an identity is always called the night of the images: 'reported
+    on 31 Aug' read as the date of the report."""
+    later = []
+    for t in dict.fromkeys(x for x in same_as if x and "unknown there too" not in x):
+        head, _, who = t.partition(", ")
+        later.append(head if head.startswith("= #") and who == ident else t)      # same answer: not said twice
+    if not ident:
+        return ""
+    text = f"{ident} on {_date(reported)}" if ident == OWN_REPORT and reported else ident
+    return f"{text} (images of {_date(night)}); " + "; ".join(later) if later else text
+
+
+def _reported_on(run, cid):
+    """'YYYY-MM-DD' (UTC) on which we sent this lead to the MPC, from the MPC's submission ID (it starts with the
+    time of receipt), or None. Not 'added': that is when the submission was registered here."""
+    from .names import parse_member
+    from .submissions import SUBID_RE, load
+    for sub in load():
+        try:
+            if (run, cid) in [parse_member(m) for m in sub.get("members") or []]:
+                sid = str(sub.get("submission_id") or "")
+                return sid[:10] if SUBID_RE.fullmatch(sid) else None
+        except (AttributeError, ValueError):
+            continue
+    return None
 
 
 def _obj_name(run, cid):
@@ -830,7 +868,7 @@ def _obj_name(run, cid):
 
 def _short_id(t):
     """Identity text for a three-line caption."""
-    return {"reported by us to the MPC": "reported by us", "already reported by others": "reported by others",
+    return {OWN_REPORT: "reported by us", "already reported by others": "reported by others",
             "seen before by others": "reported by others"}.get(t, t)
 
 
@@ -875,7 +913,7 @@ def _identity(d):
             for m in sub.get("members", []):
                 run, cid = parse_member(m)
                 if run == d.name:
-                    out[cid] = "reported by us to the MPC"
+                    out[cid] = OWN_REPORT
     except (OSError, ValueError):
         pass
     return out

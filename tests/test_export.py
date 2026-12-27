@@ -1,24 +1,24 @@
 """Public site export: data files carry no positions of unconfirmed leads and no run names, known objects keep
 theirs, a second export changes nothing, and the leak check stops an export that would publish a position."""
 import json
-import re
-import tempfile
 import unittest
 from pathlib import Path
 
-import numpy as np
 from astropy.table import Table
+
+from helpers import TempCase
 
 RUN = "decam_2019-08-31_348.7_-6.0_c28_mba"
 LEAD_RA, LEAD_DEC = 348.712345, -5.987654          # unconfirmed: must never appear
 KNOWN_RA, KNOWN_DEC = 348.601234, -6.102345        # catalogued: shown in full
 
 
-class TestExport(unittest.TestCase):
+class ExportCase(TempCase):
+    """One pretend run with a lead and a known object, and the export pointed at it (no tests here)."""
     def setUp(self):
         from hunt import export as X
         self.X = X
-        self.tmp = Path(tempfile.mkdtemp())
+        super().setUp()
         runs = self.tmp / "runs"
         d = runs / RUN
         (d / "cands").mkdir(parents=True)
@@ -47,6 +47,8 @@ class TestExport(unittest.TestCase):
         return {p.relative_to(self.out).as_posix(): p.read_text() for p in self.out.rglob("*")
                 if p.is_file() and p.suffix in (".json", ".html", ".js")}
 
+
+class TestExport(ExportCase):
     def test_no_positions_or_run_names(self):
         self.X.export(self.out, log=lambda *a: None)
         files = self.texts()
@@ -142,6 +144,28 @@ class TestExport(unittest.TestCase):
         self.assertEqual(X._own_search_words("= #9 of 1 Sep, already reported by others"),
                          "that night's own search found it too: lead #9 (already reported by others)")
 
+    def test_identity_line(self):
+        """Our own report shows the date it was sent, not the night of the images; what another night's search says
+        is given once, not once per filter."""
+        from hunt import submissions
+        line, own = self.X._identity_line, self.X.OWN_REPORT
+        self.assertEqual(line(own, "2019-08-31", ["= #19 of 1 Sep, " + own] * 3 + [None, ""], "2026-12-12"),
+                         "reported by us to the MPC on 12 Dec 2026 (images of 31 Aug 2019); = #19 of 1 Sep")
+        self.assertEqual(line(own, "2019-08-31", [], "2026-12-12"), "reported by us to the MPC on 12 Dec 2026")
+        self.assertEqual(line(own, "2019-08-31", []), own)
+        self.assertEqual(line(self.X.ID_NEW, "2019-08-31", ["= #9 of 1 Sep, already reported by others"] * 2
+                              + ["= #9 of 1 Sep, unknown there too"]),
+                         f"{self.X.ID_NEW} (images of 31 Aug 2019); = #9 of 1 Sep, already reported by others")
+        self.assertEqual(line("", "2019-08-31", ["= #9 of 1 Sep, catalogue match"]), "")
+        subs = self.tmp / "submissions.json"
+        self.patch(submissions, "SUBS", subs)
+        self.assertIsNone(self.X._reported_on(RUN, 1))                   # no submissions file
+        subs.write_text(json.dumps([
+            dict(trksub="a", submission_id="2026-12-12T22:26:15.545_0000COvw", members=[f"{RUN}#1"], added="2026-12-14"),
+            dict(trksub="b", submission_id="", members=[f"{RUN}#3"], added="2026-12-14")]))
+        self.assertEqual(self.X._reported_on(RUN, 1), "2026-12-12")
+        self.assertIsNone(self.X._reported_on(RUN, 3))                   # 'added' is not the date of the report
+
     def test_stale_files_removed_status_kept(self):
         self.X.export(self.out, log=lambda *a: None)
         (self.out / "nights" / "old.html").write_text("x")
@@ -174,14 +198,16 @@ class TestExport(unittest.TestCase):
             self.assertRegex(js, rf'\["{g}", "')
 
 
-class TestEmptySearch(TestExport):
+class TestEmptySearch(ExportCase):
     """A search that found nothing saved candidates.ecsv as a table WITHOUT columns (2015-02 RA 150 field,
     2026-12-20); every export then stopped with KeyError('status') and the site stayed old for two days.
-    It inherits every TestExport test: with such a run beside it, the normal run exports exactly as before."""
+    With such a run beside it, the normal run exports exactly as before."""
     EMPTY = "decam_2015-02-09_150.1_+2.2_c34"
 
     def setUp(self):
         super().setUp()
+        self.X.export(self.out, log=lambda *a: None)
+        self.alone = self.texts()                             # the export without the empty search
         d = self.X.RUNS / self.EMPTY
         d.mkdir()
         (d / "run.json").write_text(json.dumps(dict(          # no 'flags' yet: export computes them first
@@ -196,7 +222,10 @@ class TestEmptySearch(TestExport):
         self.assertEqual(sorted(l["id"] for l in json.loads(files["data/leads.json"])), [1])   # normal run as before
         night = json.loads(files["data/nights/2015-02-09.json"])                               # searched, 0 leads
         self.assertEqual(len(night["searches"]), 1)
-        self.assertIn("data/nights/2019-08-31.json", files)
+        for path in ("data/leads.json", "data/nights/2019-08-31.json"):
+            self.assertEqual(files[path], self.alone[path])
+        self.assertEqual({p for p in self.alone if p.startswith("data/objects/")},
+                         {p for p in files if p.startswith("data/objects/")})
         real, calib, alias = self.X._load_runs()
         self.assertEqual(self.X.leaks(files, real), [])                    # (export itself refuses on a leak)
         self.assertEqual(sorted(i["_dir"].name for i in real), sorted([RUN, self.EMPTY]))
@@ -207,6 +236,9 @@ class TestEmptySearch(TestExport):
         info = json.loads((d / "run.json").read_text())
         self.assertEqual((info["night"], info["survey"], info["finished"]), ("2015-02-09", "decam", 1.))  # kept
         self.assertIn("flags", info)
+        logs = []
+        self.X.export(self.out, log=logs.append)
+        self.assertIn("(0 files changed, 0 removed)", logs[-1])
 
     def test_read_candidates(self):
         from hunt.sanity import read_candidates

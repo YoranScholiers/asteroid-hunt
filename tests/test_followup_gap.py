@@ -2,13 +2,13 @@
 the discovery night; a straight-line prediction misses by more than the search box after 3 days (2022-08-24/27:
 0 of 25 known asteroids found again). Wider gaps count only through both nights' own searches (link)."""
 import json
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import numpy as np
 from astropy.table import Table
+
+from helpers import QueueCase, TempCase
 
 
 def _row(**kw):
@@ -19,22 +19,16 @@ def _row(**kw):
     return Table({k: [v] for k, v in d.items()})
 
 
-class TestGap(unittest.TestCase):
+class TestGap(TempCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        self.runs = root / "runs"
+        super().setUp()
+        self.runs = self.tmp / "runs"
         self.runs.mkdir()
         from hunt import followup as F
         self.F = F
         F._GAPCFG.clear()
-        self.p = mock.patch.object(F, "RUNS", self.runs)
-        self.p.start()
-
-    def tearDown(self):
-        self.p.stop()
-        self.F._GAPCFG.clear()
-        self.tmp.cleanup()
+        self.addCleanup(F._GAPCFG.clear)
+        self.patch(F, "RUNS", self.runs)
 
     def test_limit_separates_adjacent_nights_from_wider_gaps(self):
         F = self.F
@@ -99,25 +93,12 @@ class TestGap(unittest.TestCase):
         self.assertEqual(skipped, ["2022-08-24", "2022-08-25", "2022-08-29", "2022-08-30"])
 
 
-class TestQueueSkip(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        self.runs, self.dir = root / "runs", root / "followup"
-        (self.runs / "r").mkdir(parents=True)
-        (self.runs / "r" / "run.json").write_text(json.dumps({"night": "2022-08-24"}))
-        from hunt import fuqueue as Q
-        self.Q = Q
-        Q.F._GAPCFG.clear()
-        self.p = [mock.patch.object(Q, "DIR", self.dir), mock.patch.object(Q, "QUEUE", self.dir / "queue.json"),
-                  mock.patch.object(Q.F, "RUNS", self.runs)]
-        for p in self.p:
-            p.start()
+class TestQueueSkip(QueueCase):
+    NIGHT = "2022-08-24"
 
-    def tearDown(self):
-        for p in self.p:
-            p.stop()
-        self.tmp.cleanup()
+    def setUp(self):
+        super().setUp()
+        self.Q.F._GAPCFG.clear()
 
     def test_queued_wide_gap_piece_is_skipped_not_deleted(self):
         Q, F = self.Q, self.Q.F

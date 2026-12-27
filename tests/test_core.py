@@ -187,8 +187,9 @@ class TestArchiveBackoff(unittest.TestCase):
             ok = mock.Mock(status_code=200, content=b"x" * 10)
             clock = iter([0, 0, 0, 100, 100, 100, 100, 101, 101, 101, 101, 102] + list(range(200, 400)))
             import contextlib
-            from hunt import locks
-            with mock.patch.object(locks, "named", lambda *a, **k: contextlib.nullcontext()), \
+            from hunt import budget
+            with mock.patch.multiple(budget, session=lambda *a, **k: contextlib.nullcontext(), ensure=lambda *a: None,
+                                     report_outage=lambda why: None), \
                  mock.patch.object(D.requests, "request", return_value=ok), \
                  mock.patch.object(D.time, "time", side_effect=lambda: next(clock)), \
                  mock.patch.object(D.time, "sleep"):

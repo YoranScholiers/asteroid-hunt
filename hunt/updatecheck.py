@@ -225,9 +225,9 @@ def write_report(d, facts):
     date = facts.get("date", d.name)
     L = [f"# Library update check {date}", "", f"**Result: {line}.**", ""]
     if state == "ready":
-        L += ["Nothing has been changed yet. To adopt these versions, tell Claude \"adopt the update of "
-              f"{date}\" (or run `scripts/update_check.sh --adopt {d}`, commit, then `scripts/update.sh`, "
-              "which waits until no job is running before it restarts anything).", ""]
+        L += [f"Nothing has been changed yet. To adopt these versions, run `scripts/update_check.sh --adopt {d}` in the "
+              "project folder, commit, then run `scripts/update.sh` (it waits until no job is running before it "
+              "restarts anything).", ""]
     elif state == "failed":
         L += ["The current versions stay in use; nothing was changed.", ""]
     ch = facts.get("changes") or {}

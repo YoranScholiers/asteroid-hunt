@@ -2,15 +2,14 @@
 import io
 import json
 import tempfile
-import threading
 import unittest
 import urllib.error
 import urllib.request
 import zipfile
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+from helpers import TempCase, serve
 from hunt import bundle
 
 TOK1, TOK2, ADMIN = "a" * 40, "b" * 40, "c" * 40
@@ -67,21 +66,15 @@ class TestBundle(unittest.TestCase):
             bundle.check(b"not a zip")
 
 
-class TestHub(unittest.TestCase):
+class TestHub(TempCase):
     def setUp(self):
         from hunt.ledger import Ledger
         from hunt.server import make_handler
-        self.tmp = tempfile.TemporaryDirectory()
-        self.L = Ledger(Path(self.tmp.name) / "l.sqlite")
+        super().setUp()
+        self.L = Ledger(self.tmp / "l.sqlite")
         tokens = {TOK1: "pc1", TOK2: "pc2", ADMIN: {"name": "home", "admin": True}}
-        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.L, tokens))
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
-
-    def tearDown(self):
-        self.srv.shutdown()
-        self.srv.server_close()
-        self.tmp.cleanup()
+        self.url, stop = serve(make_handler(self.L, tokens))
+        self.addCleanup(stop)
 
     def call(self, path, body=None, token=TOK1, raw=None, ctype="application/json"):
         data = raw if raw is not None else json.dumps(body or {}).encode()
@@ -122,7 +115,7 @@ class TestHub(unittest.TestCase):
         self.assertEqual(self.call(f"/api/upload?key={key}", raw=b"junk", ctype="application/zip")[0], 400)
         code, out = self.call(f"/api/upload?key={key}", raw=data, ctype="application/zip")
         self.assertEqual((code, out["run"]), (200, d.name))
-        self.assertEqual(len(list((Path(self.tmp.name) / "results").glob("*.zip"))), 1)
+        self.assertEqual(len(list((self.tmp / "results").glob("*.zip"))), 1)
         # the home PC collects it
         cfg = {"workserver": {"url": self.url, "admin_token": ADMIN}}
         with tempfile.TemporaryDirectory() as t:
@@ -166,10 +159,7 @@ class TestEnroll(unittest.TestCase):
             tp = Path(t) / "tokens.json"
             tokens = {ADMIN: {"name": "home", "admin": True}, TOK1: "pc1"}
             tp.write_text(json.dumps(tokens))
-            srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Ledger(Path(t) / "l.sqlite"), tokens,
-                                                                     tokens_path=tp))
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
-            url = f"http://127.0.0.1:{srv.server_address[1]}"
+            url, stop = serve(make_handler(Ledger(Path(t) / "l.sqlite"), tokens, tokens_path=tp))
 
             def call(path, body, token=""):
                 r = urllib.request.Request(url + path, data=json.dumps(body).encode(),
@@ -192,8 +182,7 @@ class TestEnroll(unittest.TestCase):
                 self.assertEqual(json.loads(tp.read_text())[out["token"]], "laptop")              # and is kept
                 self.assertEqual(tp.stat().st_mode & 0o777, 0o600)
             finally:
-                srv.shutdown()
-                srv.server_close()
+                stop()
 
 
 if __name__ == "__main__":

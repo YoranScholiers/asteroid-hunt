@@ -1,23 +1,21 @@
 """mpc-check --ids (2026-12-22): the identity check of CHOSEN candidates, also beyond the strongest 200, leaving
 every other row and the run's own check record as they are. Synthetic and offline: JPL and the MPC are mocked."""
 import json
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from astropy.table import Table
 
+from helpers import TempCase
 from hunt import mpc as M, provenance as P
 
 N = 210
 
 
-class ChosenIds(unittest.TestCase):
+class ChosenIds(TempCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.run = Path(tmp.name) / "decam_2000-01-02_10.0_+0.0_c05"
+        super().setUp()
+        self.run = self.tmp / "decam_2000-01-02_10.0_+0.0_c05"
         (self.run / "cands").mkdir(parents=True)
         (self.run / "run.json").write_text(json.dumps(dict(survey="decam", night="2000-01-02")))
         (self.run / "exposures.json").write_text("[]")
@@ -27,10 +25,8 @@ class ChosenIds(unittest.TestCase):
         for r in rows:
             Table(dict(mjd=[51545.05, 51545.1, 51545.15], ra=[r["ra_mid"]] * 3, dec=[0.] * 3)).write(
                 self.run / "cands" / f"{r['id']:04d}_astrometry.csv", format="ascii.csv")
-        p = patch.object(M, "CACHE", Path(tmp.name) / "cache")
-        p.start()
-        self.addCleanup(p.stop)
-        (Path(tmp.name) / "cache").mkdir()
+        self.patch(M, "CACHE", self.tmp / "cache")
+        M.CACHE.mkdir()
         self.jpl = []                                   # catalogued objects JPL 'finds'
         self.dups = set()                               # candidate ids the MPC has published observations for
         self.fail = None

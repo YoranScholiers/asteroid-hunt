@@ -1,15 +1,13 @@
 """Offline regression tests. All coordinates, names and measurements here are synthetic."""
 import json
-from pathlib import Path
-import tempfile
 from types import SimpleNamespace
-import unittest
 from unittest.mock import patch
 
 import numpy as np
 from astropy.table import Table
 from astropy.time import Time
 
+from helpers import TempCase, write_run
 from hunt import autopilot as A, cli, export, followup as F, fuqueue as Q, mpc, provenance, recover
 
 
@@ -20,23 +18,16 @@ def look(**kw):
     return dict(r, **kw)
 
 
-class Integrity(unittest.TestCase):
+class Integrity(TempCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name) / "runs"
-        self.root.mkdir()
-        self.d = self.root / "sample"
-        self.d.mkdir()
-        (self.d / "run.json").write_text(json.dumps(dict(night="2000-01-02", ra=0., dec=0., ccdnum=5, filter="g")))
-        (self.d / "exposures.json").write_text('[{"filter":"g"}]')
-        self.c = Table(rows=[dict(id=1, ra_mid=0., dec_mid=0., mjd_mid=51545., ra_rate=2., dec_rate=0.)])
-        self.c.write(self.d / "candidates.ecsv")
-        for mod, key, val in [(F, "RUNS", self.root), (cli, "RUNS", self.root),
-                              (Q, "DIR", self.root), (Q, "QUEUE", self.root / "queue.json")]:
-            p = patch.object(mod, key, val)
-            p.start()
-            self.addCleanup(p.stop)
+        super().setUp()
+        self.root = self.tmp / "runs"
+        row = dict(id=1, ra_mid=0., dec_mid=0., mjd_mid=51545., ra_rate=2., dec_rate=0.)
+        self.c = Table(rows=[row])
+        self.d = write_run(self.root, "sample", dict(night="2000-01-02", ra=0., dec=0., ccdnum=5, filter="g"),
+                           [row], [dict(filter="g")])
+        self.patch_all((F, "RUNS", self.root), (cli, "RUNS", self.root), (Q, "DIR", self.root),
+                       (Q, "QUEUE", self.root / "queue.json"))
 
     def test_partial_detector(self):
         xy = np.array([[0, 0], [1, 1], [0, 0], [2, 2]])

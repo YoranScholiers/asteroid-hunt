@@ -57,7 +57,7 @@ def task_key(j):
     return label.rsplit(" key=", 1)[1] if is_idle_job(j) and " key=" in label else None
 
 
-def _runs(runs_dir=RUNS):
+def _runs(runs_dir=RUNS, cmds=("decam-run", "decam-batch")):
     out = []
     for d in runs_dir.iterdir():
         rj = d / "run.json"
@@ -68,7 +68,7 @@ def _runs(runs_dir=RUNS):
         except ValueError:
             continue
         s = i.get("settings")
-        if not isinstance(s, dict) or s.get("cmd") not in ("decam-run", "decam-batch") \
+        if not isinstance(s, dict) or s.get("cmd") not in cmds \
                 or i.get("status") == "incomplete":
             continue
         i["_dir"], i["_mtime"] = d, rj.stat().st_mtime
@@ -128,7 +128,11 @@ def tasks(runs_dir=RUNS):
 
 
 def _done(runs_dir, name):
-    return (runs_dir / name / "run.json").exists()
+    """Finished: a search that was cut off (reboot) leaves a run.json with status 'incomplete'."""
+    try:
+        return json.loads((runs_dir / name / "run.json").read_text()).get("status") != "incomplete"
+    except (OSError, ValueError):
+        return False
 
 
 def _real(runs_dir, vmin, vmax):
@@ -238,30 +242,35 @@ def ab_tasks(runs_dir=RUNS):
             pick.append(i)
             speeds.add(sp)
     pick += [i for i in cands if i not in pick]
+    return [t for i in pick[:AB_MAX_RUNS] for t in ab_variants(i, AB_VARIANTS, runs_dir)]
+
+
+def ab_variants(i, variants, runs_dir=RUNS):
+    """The A/B tasks still to do for one real search (run info from _runs): search + false-alarm test + depth test
+    for each {name: extra decam-run options}, all on the same images and the same fakes."""
     out = []
-    for i in pick[:AB_MAX_RUNS]:
-        s = i["settings"]
-        base = i["_dir"].name
-        args = ["--night", str(i["night"]), "--ra", str(i["ra"]), "--dec", str(i["dec"]), "--ccd", str(i["ccdnum"])]
-        if _proposal(i):
-            args += ["--proposal", str(_proposal(i))]
-        for c in COPIED:
-            if s.get(c) is not None:
-                args += ["--" + c.replace("_", "-"), str(s[c])]
-        args += ["--offline", "--no-mpc-check", "--prototype", "--seed", "1"]
-        lo = round(float(i["maglim_median"]) - 0.5, 1)
-        kinds = (("ab", [], "", ""), ("ab-scramble", ["--scramble"], "_scramble", "_scramble_scrambled"),
-                 ("ab-inject", ["--inject", str(INJECT_N), "--inject-mag", f"{lo:.1f}", f"{lo + 3.0:.1f}"],
-                  "_inj", "_inj_inj300"))
-        for kind, extra, suf, fsuf in kinds:          # every variant's search first: early feedback per option
-            for v, vargs in AB_VARIANTS.items():
-                stem = f"{base}_ab-{v}"
-                name, final = stem + suf, stem + fsuf
-                if _done(runs_dir, final):
-                    continue
-                out.append(dict(kind=kind, cmd="decam-run", base=base, bases=[base], name=name, variant=v,
-                                args=args + vargs + ["--name", name] + extra, key=f"{kind}:{v}:{base}",
-                                night=str(i["night"]), ccd=int(i["ccdnum"]), proposal=_proposal(i)))
+    s = i["settings"]
+    base = i["_dir"].name
+    args = ["--night", str(i["night"]), "--ra", str(i["ra"]), "--dec", str(i["dec"]), "--ccd", str(i["ccdnum"])]
+    if _proposal(i):
+        args += ["--proposal", str(_proposal(i))]
+    for c in COPIED:
+        if s.get(c) is not None:
+            args += ["--" + c.replace("_", "-"), str(s[c])]
+    args += ["--offline", "--no-mpc-check", "--prototype", "--seed", "1"]
+    lo = round(float(i["maglim_median"]) - 0.5, 1)
+    kinds = (("ab", [], "", ""), ("ab-scramble", ["--scramble"], "_scramble", "_scramble_scrambled"),
+             ("ab-inject", ["--inject", str(INJECT_N), "--inject-mag", f"{lo:.1f}", f"{lo + 3.0:.1f}"],
+              "_inj", "_inj_inj300"))
+    for kind, extra, suf, fsuf in kinds:          # every variant's search first: early feedback per option
+        for v, vargs in variants.items():
+            stem = f"{base}_ab-{v}"
+            name, final = stem + suf, stem + fsuf
+            if _done(runs_dir, final):
+                continue
+            out.append(dict(kind=kind, cmd="decam-run", base=base, bases=[base], name=name, variant=v,
+                            args=args + vargs + ["--name", name] + extra, key=f"{kind}:{v}:{base}",
+                            night=str(i["night"]), ccd=int(i["ccdnum"]), proposal=_proposal(i)))
     return out
 
 

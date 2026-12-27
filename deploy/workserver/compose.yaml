@@ -11,8 +11,11 @@ services:
     user: "1000:1000"
     volumes:
       - ./data:/data
-    ports:
-      - "LAN_IP:8891:8891"          # replace LAN_IP with the server's LAN/VPN address
+    # Host network, listening on one address only. With `ports: LAN_IP:8891:8891` Docker gives up for good when it
+    # starts at boot before the machine has that address. This way the server itself fails and `restart` tries again.
+    network_mode: host
+    command: ["python", "-m", "hunt.server", "--db", "/data/ledger.sqlite", "--tokens", "/data/tokens.json",
+              "--host", "LAN_IP", "--port", "8891"]     # replace LAN_IP with the server's LAN/VPN address
     mem_limit: 128m
     cpus: 0.5
     read_only: true

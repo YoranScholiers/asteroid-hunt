@@ -10,7 +10,7 @@ Each tick:
      item at a time, paced by notify_tick: followup_gap_min, followup_items_per_day);
   4. queues the next field(s) of the ranked plan as a decam-batch job, up to `nights_per_day` nights per day.
 Never submits anything to the MPC. Archive politeness: only queues work; the download limits in decam.py apply,
-and an archive outage (batch exit code 3) pauses the autopilot for a day.
+and an archive outage in any job, on any computer, pauses all of it for a day (hunt/budget.py).
 
 Ranking ("good for TNOs"): fields near the ecliptic, outside the Milky Way, with several nights within
 `max_gap` days (a second night is what confirms a slow candidate), many exposures per night (depth), and a
@@ -35,6 +35,7 @@ PLAN = DATA / "plans" / "autopilot_tno.ecsv"
 BUSY_CMDS = {"decam-batch", "decam-run", "decam-recover", "decam-followup", "decam-autofollow"}   # running one of these: don't queue more
 # (mpc-check left out 2026-12-14: a "network" job that only asks JPL/MPC; it held up the whole hourly tick)
 SEQUENCES = DATA / "decam" / "sequences.json"
+SHORT = DATA / "plans" / "short_nights.json"
 API = "http://127.0.0.1:8890/api"
 
 DEFAULTS = dict(enabled=False, nights_per_day=3, max_nights_per_field=3, ccds="28", ntfy_url="", ntfy_token="",
@@ -142,13 +143,14 @@ def rank(cfg=None, exclude=()):
     return out
 
 
-def write_plan(camps, path=PLAN):
+def write_plan(camps, path=None):
     """Flattened plan in decam-batch format; campaigns stay contiguous, best first."""
     from astropy.table import Table
     rows = [(r["night"], float(r["ra"]), float(r["dec"]), r["proposal"], int(r["n"]), float(r.get("beta", np.nan)),
              ",".join(_filters(r)), i) for i, c in enumerate(camps) for r in c["rows"]]
     t = Table(rows=rows, names=("night", "ra", "dec", "proposal", "n", "beta", "filters", "campaign"))
     t.meta.update(survey="decam", note="autopilot TNO ranking: multi-night fields first")
+    path = path or PLAN
     path.parent.mkdir(parents=True, exist_ok=True)
     t.write(path, overwrite=True)
     return t
@@ -167,13 +169,76 @@ def _all_done():
     for d in (DATA / "runs").glob("decam_*_c[0-9][0-9]"):
         p = d.name.split("_")          # decam_<night>_<ra>_<dec>_cNN
         if len(p) == 5 and (d / "candidates.ecsv").exists():
-            done.add(f"{p[1]}_{p[2]}_{p[3] if p[3].startswith('-') else '+' + p[3]}_{p[4]}")
+            # the sign is in the name since 2026-12: '+' + '+2.2' made finished northern nights look unfinished
+            done.add(f"{p[1]}_{p[2]}_{p[3] if p[3][0] in '+-' else '+' + p[3]}_{p[4]}")
     return done
 
 
-def _failing(plan=PLAN, times=2):
+def _searchable(row):
+    """The images a search of this night would use (broad band, one filter), or None when the image list is not cached:
+    never a request just to find out."""
+    from . import decam
+    if not decam.query_cached(row["night"], row.get("proposal")):
+        return None
+    ex = decam.find_exposures(row["night"], row.get("proposal"), row["ra"], row["dec"])
+    return decam.one_filter(decam.usable(ex, 6.0, log=lambda *a: None))     # as run_decam (TNO speeds: the widest set)
+
+
+def _short_nights(ccds):
+    """Nights with too few images to search, as unit keys: never picked. They are kept in SHORT for tests on short
+    nights when there is nothing else to do (user, 2026-12-25)."""
+    from . import decam
+    first = int(str(ccds).split(",")[0].split("-")[0])
+    keys, nights = set(), {}
+    for r in _load(SEQUENCES, []):
+        try:
+            ex = _searchable(r)
+        except Exception:              # unreadable list: the search itself will tell
+            continue
+        if ex is None or len(ex) >= decam.MIN_EXPOSURES:
+            continue
+        k = unit_key(r["night"], r["ra"], r["dec"], first)
+        if k in keys:
+            continue
+        keys.add(k)
+        nights[k.rsplit("_", 1)[0]] = dict(
+            night=r["night"], ra=r["ra"], dec=r["dec"], proposal=r.get("proposal"), images=len(ex),
+            filter=ex[0]["filter"] if ex else None, reason=f"fewer than {decam.MIN_EXPOSURES} images in one filter")
+    if nights != _load(SHORT, {}):
+        _save(SHORT, nights)
+    return keys
+
+
+def _skip(cfg, state):
+    """Unit keys the plan leaves out: finished, failing, too short, or already given to the work server."""
+    first = int(str(cfg["ccds"]).split(",")[0].split("-")[0])
+    fed = {f"{k.split(':')[1]}_c{first:02d}" for k in state.get("fed", {})}
+    return _all_done() | _failing() | _short_nights(cfg["ccds"]) | fed
+
+
+def _unit_row(key, fed):
+    night, ra, dec = key.split(":")[1].split("_")
+    return dict(night=night, ra=float(ra), dec=float(dec), proposal=fed.get("proposal"))
+
+
+def _still_to_download(cfg, state, over):
+    """How many nights given to the work server earlier still have to be downloaded. They take a place on the day
+    they are downloaded, so a slow day is never followed by more than nights_per_day. over: finished or failing keys."""
+    from . import collect as W
+    first, n = int(str(cfg["ccds"]).split(",")[0].split("-")[0]), 0
+    for key, f in state.get("fed", {}).items():
+        if f.get("over"):
+            continue
+        if f"{key.split(':')[1]}_c{first:02d}" in over or W.last_event(cfg, key) == "done":
+            f["over"] = True
+        elif _needs_download(_unit_row(key, f), cfg["ccds"]):
+            n += 1
+    return n
+
+
+def _failing(plan=None, times=2):
     """Units that failed at least `times` times (e.g. proprietary data, broken files): skip them."""
-    p = plan.with_suffix(".failed")
+    p = (plan or PLAN).with_suffix(".failed")
     if not p.exists():
         return set()
     from collections import Counter
@@ -242,7 +307,8 @@ def _public(title, msg):
 
 # Daily digest (user, 2026-12-15: "too many useless notifs"): routine results (finished jobs, tests, follow-up
 # pieces) are NOT pushed one by one; they are collected here and sent as ONE quiet message a day. Pushed at once
-# are only things to act on: failures, objects on several nights, MPC status changes, disk full, Claude's reports.
+# are only things to act on: failures the user can do something about (handle_failure), objects on several nights,
+# MPC status changes, disk full, reports the user asked Claude for.
 DIGEST = DATA / "autopilot" / "digest.jsonl"
 DIGEST_HOUR = 8                 # local time of the daily summary
 DIGEST_LINES = 15
@@ -368,7 +434,7 @@ def _job_summary(j, limit=350):
         ln = ln.strip()
         if ln.startswith("report:"):
             lines.append(re.sub(r"\s*->\s*\S+$", "", ln).replace("report: ", "") + "")
-        elif ln.startswith(("MPC/JPL check:", "FLAG [warn]")) or "linked objects" in ln:
+        elif ln.startswith(("MPC/JPL check:", "night not searched:", "FLAG [warn]")) or "linked objects" in ln:
             lines.append(ln.split(":")[0] if ln.startswith("FLAG") and len(ln) > 120 else ln)
     if j.get("cmd") == "decam-recover" and j.get("args"):
         from astropy.table import Table
@@ -387,45 +453,11 @@ def _job_summary(j, limit=350):
                 lines.append("verdicts: " + ", ".join(f"{k} {v}" for k, v in Counter(t["verdict"]).most_common()))
         except Exception:
             pass
-    if j.get("status") == "failed":       # never a raw log line in a push: one of a few plain reasons
-        lines = [failure_reason(j, tail)]
     msg = "\n".join(dict.fromkeys(lines))
     return msg[:limit] + ("..." if len(msg) > limit else "")
 
 
-REASONS = (     # (words in the log, plain reason): the first that matches; the full text stays in the job log
-    (("ArchiveDown", "archive unavailable", "unavailable (", "HTTPError", "ConnectionError", "Max retries"),
-     "an archive was unavailable"),
-    (("MemoryError", "out of memory", "OutOfMemory", "CUDA error: out of memory", "Killed"), "out of memory"),
-    (("can't read the current candidate",), "a linked candidate could not be read"),
-    (("images not cached", "are not cached", "not on disk", "FileNotFoundError", "No such file"), "files not on disk"),
-    (("Timeout", "timed out", "KeyboardInterrupt", "interrupted", "cancel"), "timed out or was interrupted"),
-)
-
-
-def failure_reason(j, tail=None):
-    """Plain reason for a failed job, from a fixed list (2026-12-22 review: a raw error line carried a run name)."""
-    if tail is None:
-        tail = _log_tail(j, 40)
-    text = "\n".join(tail[-40:])
-    if j.get("rc") in (-9, 137) and "Killed" not in text:
-        return "stopped (killed, probably out of memory)"
-    for words, reason in REASONS:
-        if any(w in text for w in words):
-            return reason
-    return "stopped with an error"
-
-
-def _failed_text(j):
-    from .jobwords import describe
-    try:
-        what = describe(j)["title"]
-    except Exception:
-        what = "a job"
-    return what, f"{failure_reason(j)}. Details on the dashboard, job {j.get('id', '?')}."
-
-
-ESC = DATA / "autopilot" / "escalations"     # queue/ (requests, written here), reports/ (written by the host)
+ESC = DATA / "autopilot" / "escalations"     # asked/ (the user's Ask Claude requests), reports/ (written by the host)
 
 
 OFFLINE_MISSING = "files are not cached; not downloading"     # cli.py / multinight.py, --offline stop
@@ -440,7 +472,7 @@ def _log_tail(j, n=60):
 
 def expected_outcome(j):
     """A short daily-summary line when a 'failed' job is an expected answer, not a breakdown; else None.
-    These never escalate (user, 2026-12-19: the escalation queue filled with them)."""
+    These never go to handle_failure (user, 2026-12-19)."""
     if j.get("cmd") == "ades-link" and j.get("rc") == NOT_MEASURABLE:
         return "one night too faint to measure (S/N < 5), no draft; the link is probably not real"
     if j.get("cmd") == "ades-link" and j.get("rc") == IDENTIFIED_NOW:
@@ -454,27 +486,131 @@ def expected_outcome(j):
     return None
 
 
-def request_escalation(j, why, log=print):
-    """Ask the host-side escalation script (scripts/escalate.sh, run by the notify timer) to let Claude Code look into
-    a failed job and write a plain-language report. Report-only; capped per day on the host side. One per job.
-    Expected outcomes (expected_outcome) are never escalated."""
-    if expected_outcome(j):
+def _failed_text(j, tail):
+    """(what the job did, the line of the log that says most) in words that may leave this computer."""
+    from . import failures
+    from .jobwords import describe
+    try:
+        what = describe(j)["title"]
+    except Exception:
+        what = "a job"
+    return what, failures.public_key_line(tail)
+
+
+def push_once(cfg, state, sig, title, msg, log=print, priority=NORMAL):
+    """A push about trouble, at most once a day for the same trouble (sig). False: the user was told already."""
+    told, now = state.setdefault("trouble_pushed", {}), time.time()
+    for k in [k for k, t in told.items() if now - t > 86400]:
+        del told[k]
+    if sig in told:
+        return False
+    if notify(cfg, title, msg, log, priority):       # ntfy down: not told, so the next one tries again
+        told[sig] = now
+    return True
+
+
+TRIES_KEPT_S = 7 * 86400          # failures of the same command longer ago than this don't count as earlier tries
+
+
+def handle_failure(cfg, state, j, log=print):
+    """A job failed: name the cause (hunt/failures.py), plan another try where that helps, and tell the user. A push
+    only when they can do something; the rest is one line in the daily summary. Never starts Claude."""
+    from . import failures as F
+    if j["id"] in state.setdefault("failures_seen", []):
         return
-    q = ESC / "queue"
+    state["failures_seen"] = (state["failures_seen"] + [j["id"]])[-500:]
+    tail = _log_tail(j)
+    c = F.diagnose(j.get("rc"), tail)
+    what, line = _failed_text(j, tail)
+    now, tries = time.time(), state.setdefault("tries", {})
+    for k in [k for k, v in tries.items() if now - v[-1] > TRIES_KEPT_S]:
+        del tries[k]
+    key = json.dumps([j.get("cmd"), j.get("args")])
+    tries[key] = tries.get(key, []) + [now]
+    n, other = len(tries[key]), F.retried_by(j)
+    follow = j.get("cmd") == "followup-next"         # every piece has the same command: its own list counts the tries
+    if other:
+        again, last = f"It is tried again by itself ({other}).", n > 1 and not follow
+        if last:
+            again = ""
+    elif n <= len(c.retry):
+        at = now + 3600 * c.retry[n - 1]
+        state.setdefault("retry_queue", []).append(dict(job=j["id"], cmd=j["cmd"], args=j.get("args") or [],
+                                                        label=j.get("label") or "", at=at, code=c.code))
+        again, last = f"I'll try it again by myself (try {n + 1} of {len(c.retry) + 1}).", False
+    else:
+        again, last = ("It failed again, so I stopped trying." if c.retry else ""), True
+    push = c.push == "now" or (c.push == "after" and last and "[idle]" not in (j.get("label") or ""))
+    if push:
+        msg = f"{what}: {c.say}" + (f" The log says: {line}." if c is F.UNKNOWN and line else "") + \
+              f" {c.todo} {again}".rstrip() + f" On the dashboard: Jobs, job {j['id']}."
+        if push_once(cfg, state, F.signature(c, j.get("cmd"), tail), f"asteroid-hunt: {c.title}", msg, log,
+                     HIGH if c.push == "now" and c is not F.UNKNOWN else NORMAL):
+            return
+    digest(f"failed: {what}: {c.title}. {again}".rstrip() + f" (job {j['id']})", "job", log)
+
+
+def _ready(code, cfg, state, now):
+    """May a job that failed for this reason be tried again now?"""
+    from . import budget, gpulock
+    pause = budget.pause_until(state)
+    if pause and datetime.fromtimestamp(now, timezone.utc) < datetime.fromisoformat(pause):
+        return False
+    if code == "disk":
+        st = os.statvfs(str(DATA))
+        return st.f_bavail * st.f_frsize / 1e9 >= cfg.get("min_free_gb", DEFAULTS["min_free_gb"])
+    if code in ("gpu_memory", "gpu_driver"):
+        return gpulock.paused() is None and not gpulock.holder()
+    return True
+
+
+def run_retries(cfg, state, jobs, log=print):
+    """Put at most one failed job back in the queue, when its time has come and the reason is gone."""
+    now, left, started = time.time(), [], False
+    for r in state.get("retry_queue", []):
+        if any(j["id"] != r["job"] and j.get("cmd") == r["cmd"] and (j.get("args") or []) == r["args"]
+               and j["status"] in ("queued", "running", "done") and j["id"] > r["job"] for j in jobs):
+            log(f"retry of {r['job']}: already done again, dropped")
+        elif not started and now >= r["at"] and _ready(r["code"], cfg, state, now):
+            _api("/jobs", dict(cmd=r["cmd"], args=r["args"], label=r["label"]))
+            started = True
+            log(f"retry of {r['job']} ({r['code']}) queued")
+        else:
+            left.append(r)
+    state["retry_queue"] = left
+
+
+def ask_claude(j):
+    """The Ask Claude button (dashboard): leave a request for the host timer (scripts/ask_claude.sh). This is the ONLY
+    thing that makes Claude look at a job, and it only runs when the user presses the button."""
+    if j.get("status") != "failed":
+        raise ValueError(f"job {j['id']} is {j.get('status')}, not failed")
+    if (ESC / "reports" / f"{j['id']}.md").exists():
+        raise ValueError("there is a report about this job already")
+    q = ESC / "asked"
     q.mkdir(parents=True, exist_ok=True)
     f = q / f"{j['id']}.json"
-    if f.exists() or (ESC / "reports" / f"{j['id']}.md").exists():
-        return
-    logp = DATA / (j.get("log") or f"jobs/{j['id']}.log")
-    tail = ""
-    try:
-        tail = "\n".join(logp.read_text(errors="replace").splitlines()[-60:])
-    except OSError:
-        pass
-    f.write_text(json.dumps(dict(id=j["id"], cmd=j.get("cmd"), args=j.get("args"), label=j.get("label"), rc=j.get("rc"),
-                                 why=why, log=str(logp).replace(str(DATA), "$DATA_DIR"), tail=tail[-6000:],
-                                 requested=time.time()), indent=1))
-    log(f"escalation requested for job {j['id']} ({why})")
+    if not f.exists():
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(id=j["id"], cmd=j.get("cmd"), args=j.get("args"), label=j.get("label"),
+                                       rc=j.get("rc"), tail="\n".join(_log_tail(j))[-6000:],
+                                       log=f"$DATA_DIR/jobs/{j['id']}.log", requested=time.time()), indent=1))
+        tmp.replace(f)
+
+
+def failure_info(j, state=None):
+    """For the job page: the cause in plain words, the next try, and what Claude said if the user asked."""
+    from . import failures as F
+    tail = _log_tail(j)
+    c = F.diagnose(j.get("rc"), tail)
+    exp = expected_outcome(j)
+    state = _load(STATE, {}) if state is None else state
+    rep, req = ESC / "reports" / f"{j['id']}.md", ESC / "asked" / f"{j['id']}.json"
+    return dict(known=c is not F.UNKNOWN or bool(exp), title=c.title, say=exp or c.say, todo="" if exp else c.todo,
+                line=F.key_line(tail), retried_by=F.retried_by(j),
+                retry_at=next((r["at"] for r in state.get("retry_queue", []) if r["job"] == j["id"]), None),
+                report=rep.read_text(errors="replace") if rep.exists() else "",
+                asked=req.stat().st_mtime if req.exists() else None)
 
 
 def push_escalation_reports(cfg, state, log=print):
@@ -507,7 +643,6 @@ def notify_jobs(cfg, state, jobs, log=print):
         if (j.get("ended") or 0) < since:
             continue
         seen.add(j["id"])
-        dur = ((j.get("ended") or now) - (j.get("started") or now)) / 60
         what = j.get("label") or j["cmd"]
         exp = expected_outcome(j) if j["status"] == "failed" else None
         if exp:                      # an answer, not a breakdown (user, 2026-12-15 / 12-19: floods of FAILED pushes)
@@ -515,14 +650,12 @@ def notify_jobs(cfg, state, jobs, log=print):
             digest(f"{what}: {exp}", "job", log)
             continue
         if j["status"] == "done":                 # routine: daily summary only
-            kind = "test" if any(w in what.lower() for w in ("test", "[worker]", "validation")) else "job"
             first = (_job_summary(j) or "").split("\n")[0]
+            routine = any(w in what.lower() for w in ("test", "[worker]", "validation"))
+            kind = "test" if routine and not first.startswith("night not searched") else "job"
             digest(f"{what}: {first}" if first else what, kind, log)
         else:
-            plain, why = _failed_text(j)          # no raw label or log line: run names hold the field's position
-            notify(cfg, f"asteroid-hunt: FAILED: {plain}", f"{dur:.0f} min. {why}", log, NORMAL)
-        if j["status"] == "failed" and j.get("rc") != 3 and not j.get("cancel_requested"):
-            request_escalation(j, "job failed", log)
+            handle_failure(cfg, state, j, log)
     state["manual_jobs_notified"] = sorted(seen)[-500:]
 
 
@@ -684,6 +817,12 @@ def _notify_tick(log):
     try:
         jobs = _api("/jobs")
         notify_jobs(cfg, state, jobs, log)
+        run_retries(cfg, state, jobs, log)
+        try:
+            from . import newnights
+            newnights.check(cfg, state, log)
+        except Exception as e:
+            log(f"count of new nights: {e!r}")
         send_digest(cfg, state, log)
         refresh_site(jobs, log)
         from . import idle
@@ -702,7 +841,8 @@ def _notify_tick(log):
             log(f"idle work: {e!r}")
         try:                                  # public status page (allow-listed fields only, see hunt/status.py)
             from . import status
-            status.write(jobs, cfg, state)
+            from . import budget
+            status.write(jobs, cfg, dict(state, pause_until=budget.pause_until(state)))
         except Exception as e:
             log(f"status page: {e!r}")
     except Exception as e:
@@ -736,16 +876,11 @@ def _tick(log, dry):
         if j["status"] in ("failed", "done") and j["id"] not in seen_jobs and "[autopilot]" in (j.get("label") or ""):
             seen_jobs.add(j["id"])
             if j["status"] == "failed" or (j.get("rc") not in (0, None)):
-                if j.get("rc") == 3:
-                    state["pause_until"] = (now + timedelta(days=1)).isoformat()
-                    notify(cfg, "asteroid-hunt: archive unavailable",
-                           "NOIRLab archive reported a problem; autopilot pauses for 24 h.", log, QUIET)
-                elif expected_outcome(j):                 # an answer, not a breakdown: daily summary only
-                    digest(f"{j.get('label')}: {expected_outcome(j)}", "job", log)
+                if expected_outcome(j):                 # an answer, not a breakdown: daily summary only
+                    if j["id"] not in state.get("manual_jobs_notified", []):       # notify_jobs did it already
+                        digest(f"{j.get('label')}: {expected_outcome(j)}", "job", log)
                 else:
-                    plain, why = _failed_text(j)
-                    notify(cfg, "asteroid-hunt: job failed", f"{plain} (started by the autopilot): {why}", log)
-                    request_escalation(j, "autopilot job failed", log)
+                    handle_failure(cfg, state, j, log)
     state["jobs_seen"] = sorted(seen_jobs)[-500:]
 
     if not cfg["enabled"]:
@@ -758,13 +893,17 @@ def _tick(log, dry):
         log("queue busy: nothing to do")
         _save(STATE, state)
         return
-    if state.get("pause_until") and now < datetime.fromisoformat(state["pause_until"]):
-        log(f"paused until {state['pause_until']}")
+    from . import budget
+    pause = budget.pause_until(state)      # by hand, or after an archive outage in any job on any computer
+    if pause and now < datetime.fromisoformat(pause):
+        log(f"paused until {pause}")
         _save(STATE, state)
         return
     st = os.statvfs(str(DATA))
     if st.f_bavail * st.f_frsize / 1e9 < cfg["min_free_gb"]:
-        notify(cfg, "asteroid-hunt: disk almost full", "Autopilot stopped queueing new fields.", log, HIGH)
+        push_once(cfg, state, "disk almost full", "asteroid-hunt: disk almost full",
+                  f"Less than {cfg['min_free_gb']} GB is free on the data drive, so no new nights are searched. Please free "
+                  "some space; it goes on by itself after that.", log, HIGH)
         _save(STATE, state)
         return
 
@@ -798,13 +937,20 @@ def _tick(log, dry):
         log(f"follow-up queue: added {todo}")
 
     # 4. next field(s) within today's budget
-    used = state.setdefault("nights_queued", {}).get(today, 0)
+    from . import collect as W
+    feeding = W.feeding(cfg)       # the work server hands the searches to any worker (this PC's too)
+    queued = state.setdefault("nights_queued", {})
+    if feeding and not dry and today not in queued:
+        queued[today] = _still_to_download(cfg, state, _all_done() | _failing())
+        if queued[today]:
+            log(f"{queued[today]} night(s) of an earlier day still to download: they count for today")
+    used = queued.get(today, 0)
     budget = cfg["nights_per_day"] - used
     if budget <= 0:
         log(f"daily budget used ({used} nights today)")
         _save(STATE, state)
         return
-    camps = rank(cfg, exclude=_all_done() | _failing())
+    camps = rank(cfg, exclude=_skip(cfg, state))
     if not camps:
         log("nothing left in the plan")
         _save(STATE, state)
@@ -812,31 +958,45 @@ def _tick(log, dry):
     t = write_plan(camps)
     # decam-batch runs the first --top rows that are not done: take whole campaigns that fit the budget
     # only nights that still need files from the archive count (user, 2026-12-15): a cached night costs nothing
-    top, n = 0, 0
+    top, n, picked = 0, 0, []
     for c in camps:
         cost = sum(_needs_download(r, cfg["ccds"]) for r in c["rows"])
-        if n and n + cost > budget:
+        if n + cost > budget and (n or used):     # never over the day's limit; the field waits for tomorrow
             break
         if top and top + c["nights"] > 2 * cfg["nights_per_day"]:
             break                      # cached nights are free, but one batch stays a normal size
         top += c["nights"]
         n += cost
+        picked += c["rows"]
         if n >= budget:
             break
+    if not top:
+        log(f"{budget} place(s) left today, too few for the next field: it waits for tomorrow")
+        _save(STATE, state)
+        return
     first = camps[0]
     label = (f"{top} night(s) ({n} to download): field RA {first['ra']:.1f} Dec {first['dec']:+.1f}, {first['nights']} night(s) "
              f"{first['filter']}, score {first['score']}")
     if not dry:
-        from . import collect as W
-        if W.feeding(cfg):       # the work server hands the searches to any worker (this PC's too)
-            from astropy.table import Table
-            rows = [r for r in Table.read(PLAN)[:top]]
-            ccds = [int(c) for c in str(cfg["ccds"]).split(",")]
-            W.feed(cfg, [dict(zip(r.colnames, r)) for r in rows], ccds, log)
+        if feeding:
+            ccds, n, new = [int(c) for c in str(cfg["ccds"]).split(",")], 0, 0
+            fed = state.setdefault("fed", {})
+            for i, r in enumerate(picked):
+                need = _needs_download(r, cfg["ccds"])
+                key, added = W.feed_one(cfg, r, ccds, priority=-i)          # first field first
+                new += added
+                n += added and need        # on the list already (or twice in the plan): not one more night
+                if key not in fed:
+                    fed[key] = dict(day=today, proposal=r.get("proposal"),
+                                    **({} if added or W.last_event(cfg, key) not in (None, "done") else dict(over=True)))
+                queued[today] = used + n   # saved per night: a server that goes away halfway loses no count
+                _save(STATE, state)
+            log(f"work server: {new} new night(s) of {len(picked)}, {n} to download")
             label = "work server: " + label
         else:
             submit("decam-batch", [str(PLAN), "--top", str(top), "--ccds", str(cfg["ccds"])], label)
-    state["nights_queued"][today] = used + n
+    if not dry:
+        queued[today] = used + n
     state["nights_queued"] = dict(sorted(state["nights_queued"].items())[-30:])
     log(f"queued decam-batch --top {top}: {label}")
     _save(STATE, state)
@@ -847,15 +1007,9 @@ def _needs_download(row, ccds):
     CCDs is not cached. When unsure (errors, 'all' CCDs), True: it counts against the daily budget."""
     try:
         from . import decam
-        if str(ccds).strip() == "all" or not decam.query_cached(row["night"], row.get("proposal")):
+        if str(ccds).strip() == "all" or (ex := _searchable(row)) is None:
             return True
-        ex = decam.find_exposures(row["night"], row.get("proposal"), row["ra"], row["dec"])
-        ex = decam.usable(ex, 6.0, log=lambda *a: None)       # as run_decam picks them (TNO speeds: the widest set)
-        if not ex:
-            return True
-        f = max({e["filter"] for e in ex}, key=lambda f: sum(e["filter"] == f for e in ex))
-        ex = [e for e in ex if e["filter"] == f]
-        return any(decam.missing_files(ex, int(k)) for k in str(ccds).split(","))
+        return len(ex) >= decam.MIN_EXPOSURES and any(decam.missing_files(ex, int(k)) for k in str(ccds).split(","))
     except Exception:
         return True
 
@@ -863,7 +1017,7 @@ def _needs_download(row, ccds):
 def status(log=print):
     cfg = config()
     state = _load(STATE, {})
-    camps = rank(cfg, exclude=_all_done() | _failing())
+    camps = rank(cfg, exclude=_skip(cfg, state))
     log(f"enabled: {cfg['enabled']}; {cfg['nights_per_day']} nights/day; ntfy: {'on' if cfg['ntfy_url'] else 'off'}")
     log(f"nights queued recently: {state.get('nights_queued', {})}")
     log(f"fields left: {len(camps)} ({sum(c['nights'] > 1 for c in camps)} with several nights)")

@@ -6,7 +6,6 @@ import contextlib
 import io
 import json
 import re
-import tempfile
 import time
 import unittest
 from datetime import datetime
@@ -17,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from astropy.table import Table
 
+from helpers import TempCase
 from hunt import autopilot as A, cli, export, followup as F, fuqueue as Q, names
 
 R1 = "decam_2031-02-03_0.4_+1.5_c05_mba"             # RA near 0, positive Dec
@@ -32,11 +32,10 @@ CFG = dict(ntfy_url="https://ntfy.invalid/topic", ntfy_token="tok", timezone="UT
 LEAK = re.compile(r"(?:decam|cfht|ztf|multi)_|\d{4}-\d\d-\d\d_\d|/data/|/home/|/mnt/|\$DATA")
 
 
-class PushPrivacy(unittest.TestCase):
+class PushPrivacy(TempCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.data = Path(tmp.name)
+        super().setUp()
+        self.data = self.tmp
         for r, night in zip(RUNS, ("2031-02-03", "2031-02-04", "2031-02-03", "2031-02-05")):
             d = self.data / "runs" / r
             d.mkdir(parents=True)
@@ -45,25 +44,17 @@ class PushPrivacy(unittest.TestCase):
                              dec_mid=1.5, ra_rate=-30., dec_rate=5.) for i in (7, 8, 9)]).write(d / "candidates.ecsv")
         (self.data / "jobs").mkdir()
         (self.data / "autopilot").mkdir()
-        for mod, key, val in [(A, "DATA", self.data), (A, "DIGEST", self.data / "autopilot/digest.jsonl"),
-                              (A, "ESC", self.data / "autopilot/escalations"), (A, "STATE", self.data / "state.json"),
-                              (F, "RUNS", self.data / "runs"), (cli, "RUNS", self.data / "runs"),
-                              (export, "SALT", self.data / "autopilot/site_salt")]:
-            p = mock.patch.object(mod, key, val)
-            p.start()
-            self.addCleanup(p.stop)
+        self.patch_all((A, "DATA", self.data), (A, "DIGEST", self.data / "autopilot/digest.jsonl"),
+                       (A, "ESC", self.data / "autopilot/escalations"), (A, "STATE", self.data / "state.json"),
+                       (F, "RUNS", self.data / "runs"), (cli, "RUNS", self.data / "runs"),
+                       (export, "SALT", self.data / "autopilot/site_salt"))
         self.posts = []
 
         def urlopen(req, timeout=None):
             self.posts.append((dict(req.header_items()), req.data.decode()))
             return SimpleNamespace(read=lambda: b"")
-        p = mock.patch.object(A.urllib.request, "urlopen", urlopen)
-        p.start()
-        self.addCleanup(p.stop)
-        for name, val in [("config", CFG), ("request_escalation", None)]:
-            p = mock.patch.object(A, name, return_value=val)
-            p.start()
-            self.addCleanup(p.stop)
+        self.patch(A.urllib.request, "urlopen", urlopen)
+        self.patch(A, "config", return_value=CFG)
 
     def assert_clean(self, *useful):
         self.assertTrue(self.posts, "nothing was pushed")
@@ -112,13 +103,13 @@ class PushPrivacy(unittest.TestCase):
         job = dict(id="j1", status="failed", cmd="decam-run", args=["--name", R2], label=f"search {R2}", rc=1,
                    log=log, started=time.time() - 120, ended=time.time())
         A.notify_jobs(CFG, dict(notify_jobs_since=0), [job], lambda *a: None)
-        self.assert_clean("FAILED", "stopped with an error", "job j1")
+        self.assert_clean("reason unknown", "ValueError('bad at", "job j1")
 
     def test_failed_job_reasons(self):
-        for tail, reason in [("!! NOIRLab archive unavailable (HTTPError 503)", "an archive was unavailable"),
-                             ("torch.OutOfMemoryError: CUDA out of memory", "out of memory"),
-                             ("FileNotFoundError: [Errno 2] No such file", "files not on disk"),
-                             ("KeyboardInterrupt", "timed out or was interrupted")]:
+        for tail, reason in [("OSError: [Errno 28] No space left on device: '/data/runs/x'", "the disk is full"),
+                             ("RuntimeError: No CUDA GPUs are available", "the graphics card can't be used"),
+                             ("FileNotFoundError: [Errno 2] No such file: '/data/runs/x'", "FileNotFoundError"),
+                             ("ValueError: https://archive.invalid/get?ra=0.012345 at 0.012345", "(a web address) at …")]:
             self.posts.clear()
             jid = f"r{abs(hash(reason)) % 999}"
             job = dict(id=jid, status="failed", cmd="revet", args=[R1], label=f"revet {R1}", rc=1,
@@ -131,7 +122,7 @@ class PushPrivacy(unittest.TestCase):
                    log=self.job_log("a1", f"!! {R1}#7 failed at 0.012345 +1.5\n"), started=time.time(), ended=time.time())
         with mock.patch.object(A, "_api", return_value=[job]), mock.patch.object(A, "notify_jobs"):
             A._tick(lambda *a: None, False)
-        self.assert_clean("job failed", "job a1")
+        self.assert_clean("a job failed", "job a1")
         self.posts.clear()
         cfg = dict(CFG, enabled=True, min_free_gb=10 ** 9)
         with mock.patch.object(A, "config", return_value=cfg), mock.patch.object(A, "_api", return_value=[]), \
@@ -150,7 +141,7 @@ class PushPrivacy(unittest.TestCase):
                    label="[autopilot] ADES draft + orbit, object over 2 nights",
                    log=self.job_log("d1", out.getvalue()), started=time.time(), ended=time.time())
         A.notify_jobs(CFG, dict(notify_jobs_since=0), [job], lambda *a: None)
-        self.assert_clean("a linked candidate could not be read")
+        self.assert_clean("can't read the current candidate")
 
     def test_digest_with_every_kind_of_line(self):
         for line, kind in [(f"follow-up done: {R1}: known controls found 1/2", "followup"),
@@ -172,7 +163,7 @@ class PushPrivacy(unittest.TestCase):
             A._notify_tick(lambda *a: None)
         self.assert_clean("ah1abcd2", "2031 AB1")
 
-    def test_escalation_report(self):
+    def test_report_the_user_asked_claude_for(self):
         rep = self.data / "autopilot/escalations/reports"
         rep.mkdir(parents=True)
         (rep / "j9.md").write_text(f"# {R2} search stopped at 359.951234, -12.345678\n\nThe run {R3} ... see "

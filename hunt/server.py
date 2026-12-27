@@ -10,6 +10,9 @@ Endpoints (POST, JSON body <= 64 KB, header `X-Token`):
   /api/claim     {kinds?}                     -> {unit} or {unit: null}
   /api/finish    {key, ok, result?, error?}   -> {status}
   /api/permit    {archive}                    -> {permit} or {wait: seconds}
+                                                 (during an outage also outage_until: unix time)
+  /api/outage    {archive, clear?}            -> {}: the archive stopped answering, no permits or download units for a day;
+                 clear=true ends that early (admin tokens only)
   /api/release   {permit}                     -> {}
   /api/heartbeat {status?, renew?, permits?}  -> {units, permits}: renews the claims / permits listed and answers which of
                  them the worker still holds; it must stop work on any that are missing
@@ -190,11 +193,20 @@ def make_handler(ledger, tokens, results_dir=None, tokens_path=None):
                 elif path == "/api/permit":
                     pid, wait = ledger.permit(w, str(body["archive"]))
                     out = {"permit": pid} if pid else {"wait": wait}
+                    down = None if pid else ledger.outage_until(str(body["archive"]))
+                    if down:
+                        out["outage_until"] = down
+                elif path == "/api/outage":
+                    if body.get("clear") and not admin:
+                        return self._send(403, {"error": "admin token needed"})
+                    ledger.clear_outage(str(body["archive"])) if body.get("clear") else \
+                        ledger.outage(w, str(body["archive"]))
+                    out = {}
                 elif path == "/api/release":
                     ledger.release(w, str(body["permit"]))
                     out = {}
                 elif path == "/api/heartbeat":
-                    st = body.get("status") if isinstance(body.get("status"), dict) else {}
+                    st = body.get("status") if isinstance(body.get("status"), dict) else None
                     renew = [str(k) for k in body.get("renew") or []][:50]
                     permits = [str(k) for k in body.get("permits") or []][:10]
                     out = ledger.heartbeat(w, st, renew, permits)

@@ -4,12 +4,11 @@ are those of lead 2022-08-24 c28_mba #20 and draft ah6pthem (c35_mba #12 of 08-2
 every RA shifted by the same amount (unconfirmed objects: no real positions in the public repo; only differences
 matter)."""
 import json
-import tempfile
 import unittest
-from pathlib import Path
-from unittest import mock
 
 import numpy as np
+
+from helpers import TempCase
 
 N24, N27 = "2022-08-24", "2022-08-27"
 RUN20 = "decam_2022-08-24_294.8_-20.8_c28_mba"
@@ -40,23 +39,16 @@ def _row(**kw):
     return Table({k: [v] for k, v in d.items()})
 
 
-class TestTaken(unittest.TestCase):
+class TestTaken(TempCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.runs = Path(self.tmp.name)
+        super().setUp()
+        self.runs = self.tmp
         from hunt import followup as F
         F._DETS.clear()
-        self.p = mock.patch.object(F, "RUNS", self.runs)
-        self.p.start()
+        self.patch(F, "RUNS", self.runs)
         # these numbers span 3 days, beyond the follow-up's ~1-day limit (test_followup_gap): lifted here so the
         # 'taken' logic itself is still tested on them (it also guards link_conflicts and older tables)
-        self.g = mock.patch.object(F, "max_gap_mba", return_value=99.0)
-        self.g.start()
-
-    def tearDown(self):
-        self.g.stop()
-        self.p.stop()
-        self.tmp.cleanup()
+        self.patch(F, "max_gap_mba", return_value=99.0)
 
     def _run(self, name, rows, night, ccd, ra=294.8, dec=-20.8):
         d = self.runs / name

@@ -11,6 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from helpers import TempCase  # noqa: E402
 from hunt import mnreport as M  # noqa: E402
 from hunt import multinight as MN  # noqa: E402
 
@@ -34,14 +35,13 @@ class TestThresholdAndDepth(unittest.TestCase):
         self.assertIsNone(M.m50([24, 25], [True, False]))
 
 
-class TestReportOnFiles(unittest.TestCase):
+class TestReportOnFiles(TempCase):
     """A tiny fake runs folder: multi run + scrambled + injection copies, one single night with a scramble."""
 
     def setUp(self):
         from astropy.table import Table
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        self.addCleanup(self.tmp.cleanup)
+        super().setUp()
+        root = self.tmp
 
         def run(name, info, cands=None, inj=None):
             d = root / name
@@ -67,9 +67,7 @@ class TestReportOnFiles(unittest.TestCase):
             cands=[(30.0, "PASS"), (13.0, "PASS"), (40.0, "FAIL")])
         run("multi_n1+1n_c28_scr_scrambled", dict(), cands=[(14.0, "PASS"), (50.0, "FAIL")])
         run("multi_n1+1n_c28_inj_inj300", dict(), inj=fakes(25.4))
-        self.patch = mock.patch.object(M, "RUNS", root)
-        self.patch.start()
-        self.addCleanup(self.patch.stop)
+        self.patch(M, "RUNS", root)
 
     def test_field_report(self):
         rows = M.report()

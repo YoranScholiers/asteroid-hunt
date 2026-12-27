@@ -1,19 +1,16 @@
 import json
-import tempfile
 import unittest
-from pathlib import Path
 from unittest import mock
 
 import numpy as np
 
+from helpers import TempCase
 
-class TestFollowup(unittest.TestCase):
+
+class TestFollowup(TempCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.runs = Path(self.tmp.name)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        super().setUp()
+        self.runs = self.tmp
 
     def test_merge_replaces_same_rows_keeps_others(self):
         from astropy.table import Table
@@ -88,7 +85,7 @@ class TestFollowup(unittest.TestCase):
         from astropy.table import Table, vstack
         from hunt import followup as F
         t = Table(dict(id=[1, 2], mpc_dup_other=np.array([F.NO_DUP, "K19R00A"], dtype="U60")))
-        p = Path(self.tmp.name) / "t.ecsv"
+        p = self.tmp / "t.ecsv"
         t.write(p, overwrite=True)
         t = Table.read(p)
         self.assertEqual([F.dup_of(r) for r in t], [F.NO_DUP, "K19R00A"])

@@ -42,15 +42,13 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from .ledger import KINDS, PERMIT_S
+from .ledger import DOWNLOAD_ARCHIVE, KINDS, PERMIT_S
 
 SAFE_ARG = re.compile(r"^[A-Za-z0-9_.+:=,-]{1,120}$")
 REFUSED_FLAGS = {"--out", "--save", "--header", "--table", "--sequences"}     # flags that name files
 # kinds whose job writes a run folder (named by --name): its results go back to the server as a bundle
 RESULT_KINDS = {"decam-run", "cfht-run", "decam-night"}
 MAX_ARGS = 60
-# kind -> archive it downloads from (None: no images fetched). '--offline' turns a DECam run into a local one.
-DOWNLOAD_ARCHIVE = {"decam-run": "noirlab", "decam-night": "noirlab", "followup-next": "noirlab", "colour-image": "noirlab", "cfht-run": "cadc"}
 HEARTBEAT_S = 300
 JOB_POLL_S = 30
 STOP_POLL_S = 5                    # while waiting for a job we stopped

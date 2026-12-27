@@ -395,6 +395,9 @@ def make(st, run_dir, log=print, device="cuda", max_cands=MAX_CANDS):
 
 def make_for_run(run, log=print):
     """`python -m hunt views <run>`: reload a finished DECam run's stack from the cache (never downloads)."""
+    import argparse
+
+    from .cli import _loader_opts
     from . import decam as D
     from .gpulock import gpu_lock
     run_dir = Path(run if str(run).startswith("/") else Path("/data/runs") / run)
@@ -410,5 +413,7 @@ def make_for_run(run, log=print):
         raise SystemExit(f"{D.missing_files(ex, ccd)} image files of this run are no longer cached; not downloading")
     paths = D.fetch(ex, ccd, log=log)          # everything cached: no archive request
     with gpu_lock(f"views {run_dir.name}", log=log):
-        st = D.load_sequence(ex, paths, ccd, log=log, max_epochs=s.get("max_epochs_decam", 40))
+        # the run's own image cleaning, so the pictures show the same exposures as the search
+        st = D.load_sequence(ex, paths, ccd, log=log, max_epochs=s.get("max_epochs_decam", 40),
+                             **_loader_opts(argparse.Namespace(**s)))
         return make(st, run_dir, log=log)

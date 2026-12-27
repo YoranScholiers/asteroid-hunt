@@ -465,7 +465,8 @@ def kick(cfg, state, jobs, submit, log=print, force=False):
     if not todo:
         return "nothing waiting"
     now = time.time()
-    pause = state.get("pause_until")
+    from . import budget
+    pause = budget.pause_until(state)
     if pause:
         from datetime import datetime, timezone
         if datetime.now(timezone.utc) < datetime.fromisoformat(pause):
