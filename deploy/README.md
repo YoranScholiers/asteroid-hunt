@@ -26,7 +26,7 @@ container: a passing update is proposed (one ntfy message); `scripts/update_chec
 versions into the repo, and `scripts/update.sh` rebuilds once no job is running.
 Install: `systemctl --user enable --now asteroid-update-check.timer`.
 
-## Work server + worker (first version, not in use yet)
+## Work server + worker (in use since 15 December 2026)
 `workserver/compose.yaml`: the work server (`hunt/server.py` + `hunt/ledger.py`, standard library, ~20 MB RAM,
 capped at 128 MB) for a home server. `workserver/worker.service`: the PC side (`hunt/worker.py`), which only connects
 outward. The server hands out work descriptions and download permits (one download per archive over all PCs); the

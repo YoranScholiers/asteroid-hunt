@@ -30,9 +30,9 @@ docker compose down               # stop
 JupyterLab runs at http://127.0.0.1:8888 (localhost only). The token is in `.env`,
 or open `http://127.0.0.1:8888/lab?token=$(grep TOKEN .env | cut -d= -f2)`.
 
-## Other GPUs (untested)
+## Other GPUs
 
-Only tested on an RTX 3080 (10 GB). For another NVIDIA card:
+Used on an RTX 3080 (10 GB) and on an RTX 50 card. For another NVIDIA card:
 
 - Set the CUDA architecture KBMOD is compiled for: `docker compose build --build-arg CUDA_ARCH=89` (the default 86
   is RTX 30xx; 75 = RTX 20xx, 89 = RTX 40xx, 80 = A100). Check yours with

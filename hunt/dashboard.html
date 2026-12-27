@@ -223,7 +223,7 @@ pages.overview = async (app) => {
       try { await api("/api/irsa_probe", {}); } catch(err) { alert(err.message); } draw(); };
     const hold = async (keys, on) => {
       let reason = "";
-      if (on) { reason = prompt("Why on hold? (it comes back by itself when the object gets a new sighting)", "waiting for SARC");
+      if (on) { reason = prompt("Why on hold? (it comes back by itself when the object gets a new sighting)", "waiting for the MPC");
                 if (reason === null) return; }
       try { await api("/api/needs/hold", {keys, on, reason}); } catch(err) { alert(err.message); } draw(); };
     app.querySelectorAll("button.hold").forEach(b => b.onclick = () => hold([b.dataset.k], true));
@@ -740,7 +740,7 @@ pages.reports = async (app) => {
     </div>`).join("") || `<p class="mute">No drafts yet. They appear automatically for objects seen on two or more nights.</p>`;
   app.innerHTML = `<h2>MPC reports</h2>
     <p class="mute">Drafts are never sent anywhere by this program: copy one, check it, and submit it yourself
-    (archival DECam data: SARC approval first). The MPC status of registered submissions is looked up once a day
+    (archival DECam data: the MPC verifies the submitter first). The MPC status of registered submissions is looked up once a day
     (WAMO, read-only); last lookup ${R.checked ? ago(R.checked) : "never"}. <button id="chk">look up now</button></p>
     <h3>Submitted</h3>${subs}<h3>Drafts</h3>${drafts}`;
   app.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copyText(R.drafts[+b.dataset.copy].psv, b));
