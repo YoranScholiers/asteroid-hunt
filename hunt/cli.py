@@ -240,12 +240,18 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
     # track may instead show it is also detected away from the masks
     far_snr_min = 5.0 if st.instrument == "DECam" else None
     cands = [c for c in cands if c["lh"] >= opts.lh_report]
+    dot_cut, n_dot = bool(getattr(opts, "dot_check", False)), 0
     for k, c in enumerate(cands):
         m, stp, mean, med = V.metrics(st, c)
         c.update(m)
         V.classify(c, opts.lh_min, min_obs, near_mask_max=near_mask_max, far_snr_min=far_snr_min)
+        if c["pass"]:               # always measured (column `beside`), a cut only with --dot-check
+            n_dot += not V.dot_check(st, c, cut=dot_cut)["dot_ok"]
         if c["pass"] or k < opts.max_report:      # only keep stamps for what can end up in the report
             c["_st"], c["_mean"], c["_med"] = stp, mean, med
+    if n_dot:
+        log(f"dot check: {n_dot} otherwise-passing tracks have light beside them too (no dot): "
+            + ("rejected" if dot_cut else "kept (--dot-check is off)"))
     known, tmid, known_ok = V.known_objects(st, log=log)
     V.match_known(st, cands, known, tmid, ok=known_ok)
     V.mark_aliases(cands, log=log)
@@ -824,6 +830,8 @@ def cmd_revet(a):
             setattr(o, k, v)
     o.reuse_search = True
     o.offline = True
+    if getattr(a, "dot_check", None) is not None:
+        o.dot_check = a.dot_check
     o.views = bool(getattr(a, "views", False))      # pictures only when asked for this time
     if info.get("survey") == "decam":
         return run_decam(info["night"], info["ra"], info["dec"], info["ccdnum"], o, info.get("proposal"), run.name)
@@ -1324,6 +1332,9 @@ def _search_opts(p):
     g.add_argument("--cloud-check", action="store_true",
                    help="DECam: also leave out exposures that look cloudy (light or stars lost, bright or patchy sky; "
                         "being A/B tested, off by default)")
+    g.add_argument("--dot-check", action="store_true",
+                   help="also reject leads without dark sky around them: stripes, edges, uneven sky (being A/B tested, "
+                        "off by default)")
     g.add_argument("--max-epochs", type=int, default=0)
     g.add_argument("--inject", type=int, default=0, help="inject N synthetic objects (recovery test)")
     g.add_argument("--inject-mag", type=float, nargs=2, default=[18.5, 22.5])
@@ -1437,6 +1448,8 @@ def main(argv=None):
     rv.add_argument("--lh-min", type=float)
     rv.add_argument("--lh-report", type=float)
     rv.add_argument("--max-report", type=int)
+    rv.add_argument("--dot-check", action=argparse.BooleanOptionalAction, default=None,
+                    help="also reject leads that are no dot (default: as the run was made)")
     rv.add_argument("--views", action="store_true", help="also save pictures of what the search saw")
     rv.set_defaults(func=cmd_revet)
 

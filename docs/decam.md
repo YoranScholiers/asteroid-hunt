@@ -34,10 +34,20 @@ Everything is one CCD of one night (one *unit*):
      on every night: 2019-07-08 gains ~0.3 mag and 2013-08-06 a little, 2019-07-06 is even, 2019-07-07 loses (52 / 15).
      An object that needs many images can also fall below the minimum number of images. So it stays off by default.
      `scripts/cloud_ab.py` shows which cached exposures look cloudy and compares searches with and without it.
-4. Search in single-night mode (velocity annulus in ″/h), vetting as for ZTF plus two DECam-specific rules:
+4. Search in single-night mode (velocity annulus in ″/h), vetting as for ZTF plus DECam-specific rules:
    - **mask rule**: tracks that pass near masks in > 25% of epochs must also show the source at S/N ≥ 5 in ≥ 5
      epochs away from masks (DECam masks so much that a fixed limit rejected real objects);
    - **aliases**: a weaker track that runs within 6 px of a much stronger one in ≥ 25% of epochs is marked `DUP`.
+   - **dot check** (`--dot-check`, 2026-12-27, off by default; `vet.beside_light`): a dot has dark sky around it. The
+     light in 12 spots around the lead (3.5 PSF sigmas out, beyond the ends of a streak) is measured like the lead
+     itself; the second brightest may have at most half of the lead's light. Column `beside` in `candidates.ecsv` is
+     always written (~0 = dot, ~1 = stripe, edge, uneven sky; nan = can't tell), the option makes it a cut. Reason:
+     on 2019-07-05 thick clouds left stripes of sky light along the detector edges, and tracks along them passed every
+     other cut (CCD 27: 713 leads, with the check 20). Tests (`scripts/dot_ab.py`, no network, writes only
+     /data/validation/dot_check.ecsv): 12 depth tests on other nights keep 1642 of 1643 fakes; on the cloudy night itself
+     172 of 178 (the six lie on a stripe). Leads of 20 ordinary searches 1621 -> 230, nearly all from that night.
+     2019-07-05 CCD 28: leads 149 -> 23, scrambled false alarms 79 -> 11, expected known asteroids 5/5. The cloud check
+     (version 3) on the same images: 149 -> 9, 79 -> 2, 5/5, fakes 178 -> 171.
 
 ## Commands
 

@@ -1,6 +1,7 @@
 """Merge candidates across hypotheses, compute quality metrics, match known objects, write a report."""
 import html
 import json
+import warnings
 from pathlib import Path
 
 import matplotlib
@@ -138,6 +139,70 @@ def metrics(stack, c):
         far_snr, far_ratio = 0.0, 0.0
     return dict(psf_corr=psf_corr, trail_px=float(trail_px), frac_pos=frac_pos, mean_med_ratio=mm, mag=float(mag), near_mask=near_mask,
                 far_epochs=nf, far_snr=float(far_snr), far_ratio=float(far_ratio)), st, mean, med
+
+
+# ---- dot check (option --dot-check, 2026-12-27, off by default): a dot has dark sky around it ----
+# psf_corr only asks whether the middle of the stacked picture LOOKS like a dot; a track that runs along a stripe of sky
+# light (detector edge under cloud, 2019-07-05) passes it, and every other cut too, because the light is really there in
+# every image. So also measure the light right beside the lead, in the same way as the lead itself.
+BESIDE_MAX = 0.5            # a spot beside the lead may have at most this share of the lead's own light
+BESIDE_DIST = 3.5           # distance of those spots, in PSF sigmas (beyond the ends of the streak)
+BESIDE_N = 12               # directions looked at
+BESIDE_R_MAX = 40           # px: largest picture cut out for it
+
+
+def _spot(yy, xx, cx, cy, d, sig):
+    """A PSF at (cx, cy), smeared along d (px moved during one exposure)."""
+    k = max(1, int(np.ceil(np.hypot(*d) / 0.5)))
+    ends = np.linspace(-0.5, 0.5, k) if k > 1 else [0.0]
+    return sum(np.exp(-0.5 * ((xx - cx - a * d[0]) ** 2 + (yy - cy - a * d[1]) ** 2) / sig ** 2) for a in ends) / k
+
+
+def _light(im, tpl):
+    """Best-fit brightness of `tpl` in `im`, NaN when half of it or more is masked."""
+    ok, w = np.isfinite(im), tpl * tpl
+    if w[ok].sum() <= 0.5 * w.sum():
+        return np.nan
+    return float((im[ok] * tpl[ok]).sum() / w[ok].sum())
+
+
+def beside_light(med, sig, d=(0.0, 0.0)):
+    """Light beside the lead / light of the lead, in the stack that moves along with it. A dot: ~0; a stripe, an edge
+    or a patch of uneven sky: ~1. It is the SECOND brightest of BESIDE_N directions, so one star or cosmic ray next to
+    a real object does not count against it, while a stripe always has two bright sides. NaN = can't tell (masked)."""
+    r = med.shape[0] // 2
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+    L = float(np.hypot(*d))
+    d = np.asarray(d, float) if L >= TRAIL_MIN_PX else np.zeros(2)
+    u = d / L if L >= TRAIL_MIN_PX else d
+    own = _light(med, _spot(yy, xx, 0, 0, d, sig))
+    if not np.isfinite(own):
+        return np.nan
+    if own <= 0:
+        return 99.0
+    side = []
+    for a in np.arange(BESIDE_N) * 2 * np.pi / BESIDE_N:
+        e = np.array([np.cos(a), np.sin(a)])
+        q = BESIDE_DIST * sig + abs(float(e @ u)) * L / 2
+        side.append(_light(med, _spot(yy, xx, q * e[0], q * e[1], (0.0, 0.0), sig)) if q <= r - sig else np.nan)
+    side = np.sort([s for s in side if np.isfinite(s)])
+    return float(side[-2] / own) if len(side) >= 2 else np.nan
+
+
+def dot_check(stack, c, cut=False):
+    """c["beside"] for a track that passes the other cuts; with cut=True it must be a dot to keep passing."""
+    sig = float(np.median(stack.sigma_psf))
+    d = _motion_px_day(stack, c["track"]) * float(getattr(stack, "exptime", 0.0) or 0.0) / 86400.0
+    r = int(np.ceil((BESIDE_DIST + 1.5) * sig + np.hypot(*d) / 2))
+    r = min(max(r, STAMP_R), BESIDE_R_MAX)
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        med = np.nanmedian(stamps(stack, c["track"], r), 0)
+    c["beside"] = beside_light(med, sig, d)
+    c["dot_ok"] = not c["beside"] > BESIDE_MAX          # can't tell (NaN) = no objection
+    if cut and not c["dot_ok"]:
+        c["pass"] = False
+    return c
 
 
 SPLIT_NSIG = 3.0
@@ -598,7 +663,7 @@ def write_outputs(outdir, stack, cands, meta_info, log=print, max_plots=60):
                          psf_corr=round(c["psf_corr"], 3), trail_px=round(c.get("trail_px", 0.0), 1), frac_pos=round(c["frac_pos"], 3),
                          near_mask=round(c["near_mask"], 3), far_epochs=c.get("far_epochs", 0),
                          far_snr=round(c.get("far_snr", 0.0), 2), far_ratio=round(c.get("far_ratio", 0.0), 2),
-                         mean_med=round(c["mean_med_ratio"], 3)))
+                         mean_med=round(c["mean_med_ratio"], 3), beside=round(float(c.get("beside", np.nan)), 2)))
         # per-epoch astrometry (pixel-level; good to ~1")
         Table(dict(mjd=stack.times, ra=sky.ra.deg, dec=sky.dec.deg,
                    x=c["track"][:, 0], y=c["track"][:, 1])).write(outdir / "cands" / f"{c['id']:04d}_astrometry.csv",

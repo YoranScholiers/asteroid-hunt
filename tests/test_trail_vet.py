@@ -32,5 +32,51 @@ class TestTrail(unittest.TestCase):
         self.assertLess(across, 0.5)
 
 
+class TestDotCheck(unittest.TestCase):
+    """vet.beside_light: the 2019-07-05 stripes along the detector edge passed every other cut."""
+    SIG = 1.9
+
+    def setUp(self):
+        r = vet.STAMP_R
+        self.yy, self.xx = np.mgrid[-r:r + 1, -r:r + 1]
+        self.noise = np.random.default_rng(3).normal(0, 0.05, self.xx.shape)
+        self.dot = np.exp(-0.5 * (self.xx ** 2 + self.yy ** 2) / self.SIG ** 2) + self.noise
+        self.stripe = np.exp(-0.5 * (self.xx / 3.0) ** 2) + self.noise
+
+    def ratio(self, im, d=(0.0, 0.0)):
+        return vet.beside_light(im, self.SIG, d)
+
+    def test_dot_and_streak_pass(self):
+        self.assertLess(self.ratio(self.dot), 0.25)
+        r = vet.STAMP_R
+        img = np.zeros(self.xx.shape, np.float32)
+        _add_trail(img, r, r, 100.0, self.SIG, 0.0, 5.4)
+        self.assertLess(self.ratio(img, (0.0, 5.4)), 0.25)
+
+    def test_no_dot_fails(self):
+        half = self.stripe.copy()
+        half[:, :8] = np.nan                                    # stripe at the detector edge, like lead #47
+        for im in (self.stripe, half, 1 + self.noise, 1 + self.xx / 24 + self.noise):
+            self.assertGreater(self.ratio(im), vet.BESIDE_MAX)
+        self.assertGreater(self.ratio(self.stripe, (0.0, 5.4)), vet.BESIDE_MAX)
+
+    def test_neighbour_star_and_masks_do_not_reject(self):
+        star = self.dot + 5 * np.exp(-0.5 * ((self.xx - 9) ** 2 + self.yy ** 2) / 1.0 ** 2)
+        self.assertLess(self.ratio(star), vet.BESIDE_MAX)
+        gone = np.where(np.hypot(self.xx, self.yy) > 4, np.nan, self.dot)
+        self.assertTrue(np.isnan(self.ratio(gone)))             # can't tell
+
+    def test_cut_only_when_asked(self):
+        t = np.arange(6) / 50
+        stack = SimpleNamespace(zt=t, times=t, exptime=0.0, sigma_psf=np.full(6, self.SIG), shape=(80, 80),
+                                sci=np.ones((6, 80, 80), np.float32))
+        for cut in (False, True):
+            c = vet.dot_check(stack, {"track": np.full((6, 2), 40.0), "pass": True}, cut=cut)
+            self.assertAlmostEqual(c["beside"], 1.0, places=2)
+            self.assertEqual((c["dot_ok"], c["pass"]), (False, not cut))
+        c = vet.dot_check(stack, {"track": np.full((6, 2), -500.0), "pass": True}, cut=True)
+        self.assertTrue(c["pass"])                              # nothing to see: no objection
+
+
 if __name__ == "__main__":
     unittest.main()
