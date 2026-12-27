@@ -21,9 +21,24 @@ cd asteroid-hunt
 scripts/reproduce.sh --tests
 ```
 
-The first time it builds the software (@BUILD@) and downloads 123 MB of images from the NOIRLab Astro Data Archive
-(46 small files, slowly, to be polite to the archive). After that it takes @TIMES@. The last lines say `SAME RESULT` or `DIFFERENT`, with a line for each
-thing that was compared. They are also saved in `~/asteroid-hunt-reproduce/reproduce/report.txt`.
+The first time, two things happen before the search:
+
+- It builds the software: 6 minutes on our PC with the base system already downloaded. Allow 10 to 40 minutes.
+- It downloads 46 small files (123 MB) from the NOIRLab Astro Data Archive, slowly on purpose, to be polite to the archive.
+  Allow 5 to 30 minutes: it depends on how busy the archive is. If it stops halfway, run the command again: it keeps what
+  it already has.
+
+After that, on our PC:
+
+| | Time |
+|---|---|
+| Graphics card (RTX 3080), with `--tests` | 2 minutes |
+| Processor (20 threads), with `--tests` | 10 minutes |
+| Processor (20 threads), without | 4 to 5 minutes |
+
+The last lines say `SAME RESULT` or `DIFFERENT`, with a line for each thing that was compared. They are also saved in
+`~/asteroid-hunt-reproduce/reproduce/report.txt`. Two warnings on the way are normal: "Only 18 of 23 exposures could be used"
+(the search leaves out the noisiest fifth on purpose) and, without a graphics card, "The NVIDIA Driver was not detected".
 
 | Option | What it does |
 |---|---|
@@ -46,7 +61,7 @@ Images and results go to `~/asteroid-hunt-reproduce`. To clean up: delete that f
 
 With `--tests`, two control tests on the same images:
 
-- **False alarms:** the image times are shuffled, so nothing real can line up and everything still found is false.
+- **False alarms:** the image times are shuffled, so real objects no longer line up, and any unknown track that still passes is false.
 - **Missed objects:** 200 fake asteroids (magnitude 21 to 24.5) are planted, to count how many are found again.
 
 ## What we get
@@ -62,8 +77,11 @@ With `--tests`, two control tests on the same images:
 - All five known asteroids are found, and nothing else passes the checks.
 - Positions are typically 0.18″ from JPL's (median of 14). That includes the error of the images' own star
   calibration and of each asteroid's orbit. The faintest ones are up to 0.5″ off.
-- Shuffled times: 0 false alarms. Planted fakes: 87% found again. Magnitudes in this example read about 0.16 too bright compared with
-  Pan-STARRS stars; the search log says so, and our reports correct for it.
+- Shuffled times: 0 false alarms. To be complete: one track did pass the cuts there. It is leftover light of the
+  brightest asteroid (1981 EF32) and gets that name; it overlaps a stronger track that was rejected, so it is not counted.
+- Planted fakes: 87% found again.
+- Magnitudes in this example read about 0.16 too bright compared with Pan-STARRS stars. The search log says so, and our
+  reports correct for it.
 
 ## Allowed differences
 
@@ -88,6 +106,13 @@ stars (0.2″ different). The other four were identical.
   (`requirements-worker.lock`), KBMOD, Find_Orb and the base system image (`Dockerfile`).
 - **Not fixed:** Ubuntu's own packages are the current ones at the time you build. Names of known asteroids come from
   live services (SkyBoT, or JPL when it is down) and the brightness check from VizieR; the comparison needs neither of them.
+
+## What we tested
+
+On 28 December 2026 we followed these steps from a fresh copy in an empty folder, on one Linux PC: built the software without
+any saved steps, and ran it on the processor and on the graphics card. Both said `SAME RESULT`. Four of the 46 files were
+downloaded again and were identical; the other 42 came from our own earlier download. Not tested yet: this script on
+Windows, on other graphics cards, or by anyone other than us.
 
 ## What this does not show
 
