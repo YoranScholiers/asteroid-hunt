@@ -144,6 +144,28 @@ class TestExport(ExportCase):
         self.assertEqual(X._own_search_words("= #9 of 1 Sep, already reported by others"),
                          "that night's own search found it too: lead #9 (already reported by others)")
 
+    def test_identity_line(self):
+        """Our own report shows the date it was sent, not the night of the images; what another night's search says
+        is given once, not once per filter."""
+        from hunt import submissions
+        line, own = self.X._identity_line, self.X.OWN_REPORT
+        self.assertEqual(line(own, "2019-08-31", ["= #19 of 1 Sep, " + own] * 3 + [None, ""], "2026-12-12"),
+                         "reported by us to the MPC on 12 Dec 2026 (images of 31 Aug 2019); = #19 of 1 Sep")
+        self.assertEqual(line(own, "2019-08-31", [], "2026-12-12"), "reported by us to the MPC on 12 Dec 2026")
+        self.assertEqual(line(own, "2019-08-31", []), own)
+        self.assertEqual(line(self.X.ID_NEW, "2019-08-31", ["= #9 of 1 Sep, already reported by others"] * 2
+                              + ["= #9 of 1 Sep, unknown there too"]),
+                         f"{self.X.ID_NEW} (images of 31 Aug 2019); = #9 of 1 Sep, already reported by others")
+        self.assertEqual(line("", "2019-08-31", ["= #9 of 1 Sep, catalogue match"]), "")
+        subs = self.tmp / "submissions.json"
+        self.patch(submissions, "SUBS", subs)
+        self.assertIsNone(self.X._reported_on(RUN, 1))                   # no submissions file
+        subs.write_text(json.dumps([
+            dict(trksub="a", submission_id="2026-12-12T22:26:15.545_0000COvw", members=[f"{RUN}#1"], added="2026-12-14"),
+            dict(trksub="b", submission_id="", members=[f"{RUN}#3"], added="2026-12-14")]))
+        self.assertEqual(self.X._reported_on(RUN, 1), "2026-12-12")
+        self.assertIsNone(self.X._reported_on(RUN, 3))                   # 'added' is not the date of the report
+
     def test_stale_files_removed_status_kept(self):
         self.X.export(self.out, log=lambda *a: None)
         (self.out / "nights" / "old.html").write_text("x")

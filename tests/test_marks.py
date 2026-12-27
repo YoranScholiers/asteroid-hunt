@@ -68,14 +68,21 @@ class TestSiteHidesNoise(unittest.TestCase):
         leads = [L("a", 1, "new"), L("a", 2, "single"), L("a", 3, "artefact"), L("b", 4, "two"), L("b", 5, "new"),
                  L("b", 6, "single"), L("b", 7, "weak")]
         objs = {f"{l['k']}-{l['id']}": dict(rows=[]) for l in leads}
-        objs["a-1"]["rows"] = [dict(href="object.html?k=a&id=2"), dict(href="object.html?k=b&id=4")]
+        objs["a-1"]["rows"] = [dict(href="object.html?k=a&id=2"), dict(href="object.html?k=b&id=4"),
+                               dict(href=None, cap=["found"], link=dict(href="object.html?k=b&id=5", text="lead #5")),
+                               dict(href=None, cap=["found"], link=dict(href="night.html?d=x#b-7", text="lead #7")),
+                               dict(href=None, cap=["found"], link=dict(href="object.html?k=b&id=4", text="lead #4"))]
         objs["a-1"]["also"] = [dict(id=2, href="object.html?k=a&id=2")]
         nd = {"2019-07-08": dict(searches=[dict(k="a", leads=leads[:3], pairs=[dict(id=1), dict(id=2)])])}
         shown, counts = X._hide_noise(leads, objs, nd, junk={"b-5"}, keep={"b-6"})
         self.assertEqual([(l["k"], l["id"]) for l in shown], [("a", 1), ("b", 4), ("b", 6)])
         self.assertEqual(counts, dict(single=1, artefact=1, junk=1, weak=1))
         self.assertEqual(set(objs), {"a-1", "b-4", "b-6"})
-        self.assertEqual([r["href"] for r in objs["a-1"]["rows"]], [None, "object.html?k=b&id=4"])
+        rows = objs["a-1"]["rows"]
+        self.assertEqual([r["href"] for r in rows[:2]], [None, "object.html?k=b&id=4"])
+        self.assertEqual([(r["link"], r["cap"]) for r in rows[2:4]],           # the words stay, the dead link goes
+                         [(None, ["found", "lead #5"]), (None, ["found", "lead #7"])])
+        self.assertEqual(rows[4]["link"]["href"], "object.html?k=b&id=4")
         self.assertEqual(objs["a-1"]["also"], [])
         b = nd["2019-07-08"]["searches"][0]
         self.assertEqual(([l["id"] for l in b["leads"]], [p["id"] for p in b["pairs"]], b["hidden"]), ([1], [1], 2))
