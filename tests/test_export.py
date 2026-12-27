@@ -307,3 +307,20 @@ class TestFollowupAtEdge(unittest.TestCase):
         self.assertFalse(_at_edge({"offset_arcsec": 46.4, "box_arcsec": 56.5}, cols))    # known 2023 SC92
         self.assertFalse(_at_edge({"offset_arcsec": float("nan"), "box_arcsec": 9.0}, cols))
         self.assertFalse(_at_edge({}, []))
+
+    def test_caption_says_why_a_look_cannot_tell(self):
+        """'too faint to be sure' stood next to 'signal 71 times the noise' (2019-09-01 c28_mba #19, a bright hook)."""
+        from hunt import export as X
+        cols = ["filter", "flux_ratio", "snr", "control_p99"]
+        row = lambda f, fr, snr, p99: dict(zip(cols, (f, fr, snr, p99)))
+        self.assertEqual(X._look_doubt(row("i", 12.37, 71.06, 140.78), cols, "g"), "bright")
+        self.assertEqual(X._look_doubt(row("g", 2.57, 9.3, 9.25), cols, "g"), "bright")       # discovery filter: 2.5x
+        self.assertEqual(X._look_doubt(row("r", 2.57, 9.3, 9.25), cols, "g"), "")              # other filter: 4x
+        self.assertEqual(X._look_doubt(row("r", 0.72, 22.39, 90.03), cols, "g"), "crowded")
+        self.assertEqual(X._look_doubt(row("r", float("nan"), 6.0, float("nan")), cols, "g"), "")
+        self.assertEqual(X._look_doubt({}, [], None), "")
+        words = lambda v, d: X._look_words(dict(verdict=v, doubt=d))
+        self.assertIn("too bright to be this object", words("inconclusive", "bright")[1])
+        self.assertIn("random places", words("inconclusive", "crowded")[1])
+        self.assertEqual(words("recovered", "bright"), ("found", "found"))                      # only for 'can't tell'
+        self.assertFalse(any("too faint" in w for w in X.PAGE_WORDS.values()))

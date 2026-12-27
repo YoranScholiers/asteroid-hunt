@@ -428,7 +428,8 @@ def _search_data(i, out, imgs):
         imgs.add(b)
         where = f" · CCD {fu['ccd']}" if fu["ccd"] else ""
         blk["pairs"].append(dict(id=cid, a=a, b=b, cap0=f"{_day(night)} · found",
-                                 cap1=f"{_day(fu['night'])}{where} · {FOLLOW_WORDS[fu['verdict']]}",
+                                 cap1=f"{_day(fu['night'])}{where} · "
+                                      + (BRIGHT_SHORT if _is_bright(fu) else FOLLOW_WORDS[fu['verdict']]),
                                  same=fu["same_as"] or ""))
     return blk, out_leads, objs
 
@@ -515,13 +516,44 @@ ID_NEW = "unknown to JPL and MPC"
 FOLLOW_WORDS = {"recovered": "found again", "inconclusive": "maybe seen", "unclear": "not clear",
                 "not seen": "not found", "taken": "another object there",
                 "too far apart": "not checked (nights too far apart)"}
-PAGE_WORDS = dict(FOLLOW_WORDS, recovered="found", inconclusive="maybe seen, too faint to be sure",
+PAGE_WORDS = dict(FOLLOW_WORDS, recovered="found", inconclusive="maybe seen, but not clearly enough to be sure",
                   taken="another object was at that spot, so this look does not count",       # object page: full sentences
                   **{"too far apart": "not checked: this night is too far from the discovery night to predict where "
                                       "it went, so only that night's own search counts"},
                   **{"too shallow": "the images are not deep enough to tell", "off CCD": "it fell outside the images"})
 SNR_SHOWN = ("recovered", "inconclusive")      # a signal-to-noise for 'not found' reads like a detection
 FILTER_ORDER = "grizY"
+BRIGHT = "something too bright to be this object was there (a star, another object or an image flaw), so we can't tell"
+BRIGHT_SHORT = "something brighter there"
+CROWDED = ("maybe seen, but signals this strong also turn up at random places in those images, so we can't be sure")
+
+
+def _look_doubt(r, cols, filt0):
+    """Why an 'inconclusive' look can't tell, for the page text: 'bright' (much brighter than the lead, by the limits
+    recover uses; 2019-09-01 c28_mba #19 in i: a hook 12x too bright, S/N 71, was captioned 'too faint'), 'crowded'
+    (its signal is no higher than at random spots, the noise control) or ''. Display only."""
+    from .recover import BRIGHT_MAX, BRIGHT_MAX_OTHER
+    num = lambda c: float(r[c]) if c in cols and np.isfinite(float(r[c])) else None
+    ratio, snr, p99 = num("flux_ratio"), num("snr"), num("control_p99")
+    same = "filter" not in cols or not filt0 or str(r["filter"]) == str(filt0)
+    if ratio is not None and ratio > (BRIGHT_MAX if same else BRIGHT_MAX_OTHER):
+        return "bright"
+    return "crowded" if snr is not None and p99 is not None and snr <= p99 else ""
+
+
+def _is_bright(fu):
+    return fu["verdict"] == "inconclusive" and fu.get("doubt") == "bright"
+
+
+def _look_words(fu):
+    """(short words, full caption) for a look on the object page."""
+    v = fu["verdict"]
+    if _is_bright(fu):
+        return BRIGHT_SHORT, BRIGHT
+    if v == "inconclusive":
+        return FOLLOW_WORDS[v], CROWDED if fu.get("doubt") == "crowded" else PAGE_WORDS[v]
+    word = PAGE_WORDS.get(v, v)
+    return word, word
 
 
 def _own_search_words(same_as):
@@ -608,7 +640,7 @@ def _followups(d, leads_only=True, dashboard=False):
             if v == "inconclusive" and snr < 5 and not nocontrol:   # a 3-4 sigma bump in a big box is usually nothing
                 v = "unclear"
             fu = dict(night=night, filter=filt, verdict=v, snr=0.0 if nocontrol else snr,
-                      usable=_usable_look(r, t.colnames, v),
+                      usable=_usable_look(r, t.colnames, v), doubt=_look_doubt(r, t.colnames, filt0),
                       ccd=int(r["ccd"]) if "ccd" in t.colnames else ccd0,
                       png=next((p for p in pngs if p.exists()), None), same_as="", other=None)
             from .followup import dup_of, NO_DUP, NOT_CHECKED, midpoint_checked
@@ -783,17 +815,18 @@ def _object_data(i, r, cid, fol, out, mag, imgs, lead):
             orun, oid = fu["other"]
             link = dict(href=f"night.html?d={fu['night']}#{_key(orun)}-{int(oid)}", text=_own_search_words(fu["same_as"]))
         same = fu["night"] == night
-        word = PAGE_WORDS.get(fu["verdict"], fu["verdict"])
+        short, word = _look_words(fu)
         if same and word == "found":
-            word = "seen"
+            short = word = "seen"
         what = (f"Same night, other filter ({fu['filter']}): {word}" if same else
                 f"Filter {fu['filter']}: {word}" if fu["verdict"] == "too far apart" else
                 f"Looked for where its motion predicts, filter {fu['filter']}: {word}")
-        how = ([f"signal {fu['snr']:.0f} times the noise"] if fu.get("snr") and fu["verdict"] in SNR_SHOWN else []) + \
+        how = ([f"signal {fu['snr']:.0f} times the noise"] if fu.get("snr") and fu["verdict"] in SNR_SHOWN
+                and not _is_bright(fu) else []) + \
             ([f"detector {fu['ccd']}"] if fu.get("ccd") else [])
         rows.append(dict(day=_day(fu["night"]), img=img, full=full, grey=grey, href=None, link=link, _n=fu["night"],
                          _o=(1, FILTER_ORDER.find(str(fu["filter"])[:1]) % 99),
-                         short=f"{_day(fu['night'])} · {fu['filter']} · {word}",
+                         short=f"{_day(fu['night'])} · {fu['filter']} · {short}",
                          cap=[what] + ([" · ".join(how)] if how else [])))
     # colour pictures: this lead's, and those made from the same object's detection on another night
     srcs = [(d, cid)] + list(dict.fromkeys((RUNS / fu["other"][0], int(fu["other"][1])) for fu in fol

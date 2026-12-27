@@ -169,6 +169,7 @@ CONTROL_FRAC = 0.7             # a control box must be this usable (unblanked) .
 CONTROL_REL = 0.8              # ... or at least 80% as usable as the target box itself (crowded fields)
 CONTROL_MIN_FRAC = 0.2
 BRIGHT_MAX = 2.5               # flux ratio: found again in the discovery filter at most ~1 mag brighter than found
+BRIGHT_MAX_OTHER = 4.0         # the same in another filter: the colour can change it more
 MIN_CONTROLS = 50              # of n_control (200) random boxes; fewer = no noise control = can't tell
 
 
@@ -375,7 +376,7 @@ def recover(run, ids=None, nights=None, days=2, ccd=None, n_template=40, n_contr
             # brightness must fit: another filter can change it a lot (colour), the same filter by < ~1 mag (known
             # asteroids found again in the discovery filter: flux ratio 0.40-1.56). A same-night template (own) used
             # to allow up to 4x in the discovery filter too (2022-08-27 c40_mba #38: 'recovered' at 2.8x).
-            lo, hi = (0.3, 4.0) if f != filt else ((0.3 if own else 0.4), BRIGHT_MAX)
+            lo, hi = (0.3, BRIGHT_MAX_OTHER) if f != filt else ((0.3 if own else 0.4), BRIGHT_MAX)
             # a best spot on the rim of the box is the box catching something outside it, not the object
             # (2019-07-06 c28_mba #387: S/N 7 at 89.8" in a 90.5" box, not seen on the night in between)
             at_edge = min(ix, iy, snr_n.shape[1] - 1 - ix, snr_n.shape[0] - 1 - iy) <= EDGE_PX
