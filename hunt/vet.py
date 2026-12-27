@@ -287,7 +287,9 @@ def _jpl_name(raw):
 
 def known_from_jpl(stack, cen, corners, tmid):
     """Known objects from JPL's Small-Body Identification API, as a table with SkyBoT's columns (Name, Number,
-    Type, RA, DEC, RA_rate, DEC_rate, V, posunc). Same cache and politeness as mpc-check (hunt/mpc.py)."""
+    Type, RA, DEC, RA_rate, DEC_rate, V) but no posunc: JPL gives none for these positions, so match_known keeps to its
+    20" (633 real detections lie within 8.1", 99% within 2.6"). Until 2026-12-27 the error of JPL's rough first pass
+    (~4 degrees) stood in for it: every lead within 10' that moved alike got a known asteroid's name. Same cache and politeness as mpc-check (hunt/mpc.py)."""
     from astropy.table import QTable
     from .mpc import sb_ident
     dra, dde = cen.spherical_offsets_to(corners)
@@ -304,7 +306,6 @@ def known_from_jpl(stack, cen, corners, tmid):
     t["RA_rate"] = np.array([r["ra_rate"] for r in rows], float) * u.arcsec / u.h
     t["DEC_rate"] = np.array([r["dec_rate"] for r in rows], float) * u.arcsec / u.h
     t["V"] = np.array([r["V"] for r in rows], float)
-    t["posunc"] = np.nan_to_num(np.array([r["err_arcsec"] for r in rows], float)) * u.arcsec
     return t
 
 

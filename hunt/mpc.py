@@ -95,32 +95,27 @@ def sb_ident(ra_c, dec_c, hw_ra, hw_dec, mjd, mpc_code):
     j, _ = _cached("sb_ident", params, lambda: _get(SB_IDENT, params=params).json())
     if "signature" in j and j["signature"].get("version") not in ("1.1", "1.2"):
         print(f"note: sb_ident API version {j['signature'].get('version')} (written for 1.1)")
+    # Only the second pass has real positions. The first pass is a rough pick of a few thousand objects, good to a few
+    # DEGREES (its 'Est. error' columns, ~15000"); 'n_second_pass': 0 = no catalogued object in this field.
+    second = j.get("data_second_pass") or []
+    if not second and j.get("data_first_pass") and int(j.get("n_second_pass", -1)) != 0:
+        raise ValueError("JPL sb_ident gave only its rough first pass: not usable to identify anything")
     rows = []
-    first = {r[0]: r for r in (j.get("data_first_pass") or [])}
-    ff = j.get("fields_first") or []
-    for r in (j.get("data_second_pass") or j.get("data_first_pass") or []):
+    for r in second:
         name = r[0]
         c = SkyCoord(r[1], r[2].replace("'", " ").replace('"', ""), unit=("hourangle", "deg"))
-        err = np.nan
-        if name in first and "Est. error RA (\")" in ff:
-            fr = first[name]
-            try:
-                err = float(np.hypot(float(fr[ff.index("Est. error RA (\")")]),
-                                     float(fr[ff.index("Est. error Dec (\")")])))
-            except (ValueError, TypeError):
-                pass
         try:
             v = float(r[6])
         except (ValueError, TypeError):
             v = np.nan
-        fs = j.get("fields_second") or ff
+        fs = j.get("fields_second") or j.get("fields_first") or []
         try:   # rates in arcsec/h (v1.1 labels them '"/h'); older docs said deg/s
             k = [i for i, f in enumerate(fs) if f.startswith("RA rate")][0]
             unit = 3600.0 * 3600.0 if "deg/s" in fs[k] else 1.0
             vra, vde = float(r[k]) * unit, float(r[k + 1]) * unit
         except (ValueError, TypeError, IndexError):
             vra = vde = np.nan
-        rows.append(dict(name=name.strip(), ra=c.ra.deg, dec=c.dec.deg, V=v, err_arcsec=err, ra_rate=vra, dec_rate=vde))
+        rows.append(dict(name=name.strip(), ra=c.ra.deg, dec=c.dec.deg, V=v, ra_rate=vra, dec_rate=vde))
     return rows, j.get("summary")
 
 
@@ -342,8 +337,8 @@ def _check_selected(run, info, cands, sel, log, partial=False):
         pra = t["ra"][j] + rr * dt_h / 3600 / np.cos(np.radians(t["dec"][j]))
         pde = t["dec"][j] + dd * dt_h / 3600
         # identity needs position AND motion: main-belt asteroids near opposition all move alike. Positions are
-        # sb_ident's numerically integrated second pass (its 'Est. error' columns describe the rough first pass,
-        # not the orbit). Confident: <= 15"; 'possible': 15-60" with matching motion (no status change).
+        # sb_ident's numerically integrated second pass. Confident: <= 15";
+        # 'possible': 15-60" with matching motion (no status change).
         best, poss = None, None
         crate = np.hypot(rr, dd)
         for o in jpl:

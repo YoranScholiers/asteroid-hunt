@@ -168,10 +168,13 @@ to operate the project and the rules that are not in the README. Private/infra n
   run/table` compares finished searches; `revet <run> --dot-check` applies it to one (rewrites the run and renumbers
   leads: never on runs with the user's marks). The limit 0.5 was not tuned: 0.3 loses 2% of fakes at lh < 15.
 - 2019-07-05 (cloudy, stripes; ~1430 junk marks by the user) is a new cloudy night for the cloud check: c28_mba A/B leads
-  149 -> 9, false alarms 79 -> 2, fakes lost/gained 13/6. Known-asteroid names can sit on leads up to 10' away
-  (`match_known` radius = 3x the position uncertainty): seen again here (2020 WW12), still open. Worse when
-  SkyBoT is down (2026-12-27): the JPL fallback's uncertainties named 4 leads the user kept (c47_mba #7, #20, #26, #45) after
-  asteroids 216-363" away.
+  149 -> 9, false alarms 79 -> 2, fakes lost/gained 13/6. 
+- **Known names from the JPL backup** (fixed 2026-12-27): when SkyBoT was down, `known_from_jpl` took the error of
+  sb_ident's rough first pass (~4 degrees) as position uncertainty, so every lead within 10' moving alike became KNOWN.
+  Now 20" (second-pass positions: 99% of 633 detections within 2.6"); a first-pass-only answer counts as "not checked".
+  Searches made before with "SkyBoT fallback" in log.txt still have ~300 passing leads (about 30 runs) hidden as KNOWN with
+  known_sep > 20": NOT repaired yet (would add leads to old runs: user's choice). With SkyBoT itself a large posunc
+  still widens the radius to at most 10' (that uncertainty is real).
 - **Junk marks + quieter site** (user, 2026-12-16): the public site shows only leads seen on two or more nights or
   identified (`export.SHOWN`), plus leads named in finds.json; the rest is one "Not shown: N ..." line (site.json
   `hidden`), without object pages or pictures. The dashboard "junk" button (label 'artefact' in runs/<run>/notes.json,

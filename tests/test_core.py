@@ -102,8 +102,7 @@ class TestVet(unittest.TestCase):
         from unittest import mock
         import astropy.units as u
         from astropy.coordinates import SkyCoord
-        rows = [dict(name="433 Eros (A898 PA)", ra=10.0, dec=-1.0, ra_rate=20.0, dec_rate=-5.0, V=21.0,
-                     err_arcsec=0.5)]
+        rows = [dict(name="433 Eros (A898 PA)", ra=10.0, dec=-1.0, ra_rate=20.0, dec_rate=-5.0, V=21.0)]
         stack = type("S", (), {"mpc_code": "W84"})()
         cen = SkyCoord(10.0, -1.0, unit="deg")
         corners = SkyCoord([9.9, 10.1], [-1.1, -0.9], unit="deg")
@@ -111,8 +110,36 @@ class TestVet(unittest.TestCase):
             t = V.known_from_jpl(stack, cen, corners, 60000.0)
         self.assertAlmostEqual(t["RA"].to_value(u.deg)[0], 10.0)
         self.assertAlmostEqual(t["RA_rate"].to(u.arcsec / u.h).value[0], 20.0)
-        self.assertAlmostEqual(t["posunc"].to(u.arcsec).value[0], 0.5)
         self.assertEqual(t["Name"][0], "Eros")
+
+        # a lead only gets the name when it is really there (2026-12-27: leads up to 10' away were called known)
+        from types import SimpleNamespace
+        import numpy as np
+        from astropy.wcs import WCS
+        w = WCS(naxis=2)
+        w.wcs.ctype, w.wcs.crval, w.wcs.crpix, w.wcs.cdelt = ["RA---TAN", "DEC--TAN"], [10, -1], [1, 1], [-1 / 3600, 1 / 3600]
+        times = 60000.0 + np.linspace(-1, 1, 21) / 24
+        st = SimpleNamespace(times=times, wcs=w)
+        h = (times - 60000.0) * 24
+        leads = [dict(track=np.column_stack([-20.0 * h, -5.0 * h + off])) for off in (3.0, 200.0)]
+        V.match_known(st, leads, t, 60000.0)
+        self.assertEqual([c.get("known") for c in leads], ["Eros", None])
+
+    def test_jpl_rough_first_pass_names_nothing(self):
+        """sb_ident lists thousands of objects with positions good to degrees first; only its second pass counts."""
+        from unittest import mock
+        from hunt import mpc
+        fields = ["Object name", "RA", "Dec", "", "", "", "V", 'RA rate ("/h)', 'Dec rate ("/h)']
+        row = ["433 Eros (A898 PA)", "00:40:00.00", "-01 00'00.0\"", "0.", "0.", "0.", "21.0", "2.0E+01", "-5.0E+00"]
+        ask = lambda j: mock.patch.object(mpc, "_cached", return_value=(j, True))     # noqa: E731
+        base = dict(data_first_pass=[row] * 3, fields_first=fields)
+        with ask(dict(base, data_second_pass=[row], fields_second=fields, n_second_pass=1)):
+            rows, _ = mpc.sb_ident(10, -1, .1, .1, 60000.0, "W84")
+            self.assertEqual((len(rows), rows[0]["ra_rate"]), (1, 20.0))
+        with ask(dict(base, n_second_pass=0)):
+            self.assertEqual(mpc.sb_ident(10, -1, .1, .1, 60000.0, "W84")[0], [])      # nothing in this field
+        with ask(base), self.assertRaises(ValueError):                                 # incomplete answer: not checked
+            mpc.sb_ident(10, -1, .1, .1, 60000.0, "W84")
 
 
 class TestReproject(unittest.TestCase):
