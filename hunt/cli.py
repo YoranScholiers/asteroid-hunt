@@ -157,6 +157,13 @@ def _run_unit(mode, field, ccd, qid, jd0, jd1, filt, opts, name=None):
                          usage=ztf.usage)
 
 
+def dot_check_on(opts, instrument, mode):
+    """Is the dot check a cut in this search? --dot-check / --no-dot-check decide; not given (None) = on for a single
+    DECam night (user, 2026-12-27). Runs made before the option existed have no such setting: they stay as they were."""
+    v = getattr(opts, "dot_check", False)
+    return bool(v) if v is not None else instrument == "DECam" and mode == "night"
+
+
 def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, jd0, jd1, usage=lambda: {}):
     """Everything after loading: [scramble] [inject] -> search -> vet -> known objects -> outputs.
     Instrument-independent; `ident` describes the unit (survey, field/ccd/... ) for run.json and the ledger."""
@@ -240,7 +247,8 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
     # track may instead show it is also detected away from the masks
     far_snr_min = 5.0 if st.instrument == "DECam" else None
     cands = [c for c in cands if c["lh"] >= opts.lh_report]
-    dot_cut, n_dot = bool(getattr(opts, "dot_check", False)), 0
+    dot_cut, n_dot = dot_check_on(opts, st.instrument, mode), 0
+    opts.dot_check = dot_cut              # run.json `settings` says what was really used
     for k, c in enumerate(cands):
         m, stp, mean, med = V.metrics(st, c)
         c.update(m)
@@ -251,7 +259,7 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
             c["_st"], c["_mean"], c["_med"] = stp, mean, med
     if n_dot:
         log(f"dot check: {n_dot} otherwise-passing tracks have light beside them too (no dot): "
-            + ("rejected" if dot_cut else "kept (--dot-check is off)"))
+            + ("rejected" if dot_cut else "kept (the dot check is off)"))
     known, tmid, known_ok = V.known_objects(st, log=log)
     V.match_known(st, cands, known, tmid, ok=known_ok)
     V.mark_aliases(cands, log=log)
@@ -1332,9 +1340,9 @@ def _search_opts(p):
     g.add_argument("--cloud-check", action="store_true",
                    help="DECam: also leave out exposures that look cloudy (light or stars lost, bright or patchy sky; "
                         "being A/B tested, off by default)")
-    g.add_argument("--dot-check", action="store_true",
-                   help="also reject leads without dark sky around them: stripes, edges, uneven sky (being A/B tested, "
-                        "off by default)")
+    g.add_argument("--dot-check", action=argparse.BooleanOptionalAction, default=None,
+                   help="reject leads without dark sky around them: stripes, edges, uneven sky (default: on for "
+                        "single-night DECam searches since 2026-12-27, off for the others, where it is not tested)")
     g.add_argument("--max-epochs", type=int, default=0)
     g.add_argument("--inject", type=int, default=0, help="inject N synthetic objects (recovery test)")
     g.add_argument("--inject-mag", type=float, nargs=2, default=[18.5, 22.5])

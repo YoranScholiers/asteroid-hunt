@@ -38,10 +38,10 @@ Everything is one CCD of one night (one *unit*):
    - **mask rule**: tracks that pass near masks in > 25% of epochs must also show the source at S/N ≥ 5 in ≥ 5
      epochs away from masks (DECam masks so much that a fixed limit rejected real objects);
    - **aliases**: a weaker track that runs within 6 px of a much stronger one in ≥ 25% of epochs is marked `DUP`.
-   - **dot check** (`--dot-check`, 2026-12-27, off by default; `vet.beside_light`): a dot has dark sky around it. The
+   - **dot check** (`vet.beside_light`, default since 2026-12-27, `--no-dot-check` = off; not for CFHT and multi-night searches, where it is untested): a dot has dark sky around it. The
      light in 12 spots around the lead (3.5 PSF sigmas out, beyond the ends of a streak) is measured like the lead
      itself; the second brightest may have at most half of the lead's light. Column `beside` in `candidates.ecsv` is
-     always written (~0 = dot, ~1 = stripe, edge, uneven sky; nan = can't tell), the option makes it a cut. Reason:
+     always written (~0 = dot, ~1 = stripe, edge, uneven sky; nan = can't tell); run.json `settings.dot_check` says whether it was a cut. Reason:
      on 2019-07-05 thick clouds left stripes of sky light along the detector edges, and tracks along them passed every
      other cut (CCD 27: 713 leads, with the check 20). Tests (`scripts/dot_ab.py`, no network, writes only
      /data/validation/dot_check.ecsv): 12 depth tests on other nights keep 1642 of 1643 fakes; on the cloudy night itself

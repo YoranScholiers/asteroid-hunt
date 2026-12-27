@@ -77,6 +77,21 @@ class TestDotCheck(unittest.TestCase):
         c = vet.dot_check(stack, {"track": np.full((6, 2), -500.0), "pass": True}, cut=True)
         self.assertTrue(c["pass"])                              # nothing to see: no objection
 
+    def test_default(self):
+        """On for new single DECam nights; a re-vet of an older run keeps the cuts it was made with."""
+        import argparse
+        from hunt import cli
+        p = argparse.ArgumentParser()
+        cli._search_opts(p)
+        new = p.parse_args([])
+        self.assertTrue(cli.dot_check_on(new, "DECam", "night"))
+        self.assertFalse(cli.dot_check_on(new, "DECam", "tno"))             # several nights together: not tested
+        self.assertFalse(cli.dot_check_on(new, "MegaCam", "night"))
+        self.assertFalse(cli.dot_check_on(p.parse_args(["--no-dot-check"]), "DECam", "night"))
+        self.assertTrue(cli.dot_check_on(p.parse_args(["--dot-check"]), "DECam", "tno"))
+        self.assertFalse(cli.dot_check_on(argparse.Namespace(), "DECam", "night"))
+        self.assertFalse(cli.dot_check_on(argparse.Namespace(dot_check=False), "DECam", "night"))
+
 
 if __name__ == "__main__":
     unittest.main()

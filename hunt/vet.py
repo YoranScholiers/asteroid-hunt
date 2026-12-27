@@ -141,7 +141,7 @@ def metrics(stack, c):
                 far_epochs=nf, far_snr=float(far_snr), far_ratio=float(far_ratio)), st, mean, med
 
 
-# ---- dot check (option --dot-check, 2026-12-27, off by default): a dot has dark sky around it ----
+# ---- dot check (--dot-check, default for single-night DECam searches since 2026-12-27): a dot has dark sky around it ----
 # psf_corr only asks whether the middle of the stacked picture LOOKS like a dot; a track that runs along a stripe of sky
 # light (detector edge under cloud, 2019-07-05) passes it, and every other cut too, because the light is really there in
 # every image. So also measure the light right beside the lead, in the same way as the lead itself.

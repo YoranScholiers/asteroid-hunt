@@ -150,14 +150,17 @@ to operate the project and the rules that are not in the README. Private/infra n
   default (user's rule). Known weak spots: real objects near the limit of 10 usable images (2015 KY108, 2019-07-06 c29 #40),
   and the signal left out on 2019-07-07 is ~7%, not 5%. The limits were tuned on these nights: judge it on NEW cloudy
   nights, don't tune further on the same ones. Not tested at distant-object speeds.
-- **Dot check** (`--dot-check`, `vet.dot_check`, 2026-12-27, user reported lead 2019-07-05 c27_mba #47): OFF by default
-  until the user says so. Rejects leads with light beside them (stripes at detector edges under cloud, uneven sky);
-  column `beside` is always written, so every new run is a test of it. Numbers in docs/decam.md, `scripts/dot_ab.py
+- **Dot check** (`--dot-check`, `vet.dot_check`, 2026-12-27, user reported lead 2019-07-05 c27_mba #47): DEFAULT for new
+  single-night DECam searches (user's yes, 2026-12-27; `--no-dot-check` = off; not CFHT / multi-night: untested; older runs keep
+  their cuts in a revet, see `cli.dot_check_on`; run.json settings.dot_check = what was used). Rejects leads with light beside them (stripes at detector edges under cloud, uneven sky);
+  column `beside` is always written, also when it is off. Numbers in docs/decam.md, `scripts/dot_ab.py
   run/table` compares finished searches; `revet <run> --dot-check` applies it to one (rewrites the run and renumbers
   leads: never on runs with the user's marks). The limit 0.5 was not tuned: 0.3 loses 2% of fakes at lh < 15.
 - 2019-07-05 (cloudy, stripes; ~1430 junk marks by the user) is a new cloudy night for the cloud check: c28_mba A/B leads
   149 -> 9, false alarms 79 -> 2, fakes lost/gained 13/6. Known-asteroid names can sit on leads up to 10' away
-  (`match_known` radius = 3x the position uncertainty): seen again here (2020 WW12), still open.
+  (`match_known` radius = 3x the position uncertainty): seen again here (2020 WW12), still open. Worse when
+  SkyBoT is down (2026-12-27): the JPL fallback's uncertainties named 4 leads the user kept (c47_mba #7, #20, #26, #45) after
+  asteroids 216-363" away.
 - **Junk marks + quieter site** (user, 2026-12-16): the public site shows only leads seen on two or more nights or
   identified (`export.SHOWN`), plus leads named in finds.json; the rest is one "Not shown: N ..." line (site.json
   `hidden`), without object pages or pictures. The dashboard "junk" button (label 'artefact' in runs/<run>/notes.json,

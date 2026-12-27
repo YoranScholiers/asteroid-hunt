@@ -26,6 +26,7 @@ OPTION_WORDS = {
     "--redo": "searches again even if this was done before",
     "--drop-noisy": "leaves out the noisiest exposures of the night ({} of them)",
     "--dot-check": "rejects leads that are no dot with dark sky around it (stripes, detector edges, uneven sky)",
+    "--no-dot-check": "keeps leads that are no dot with dark sky around it (normally these are rejected)",
     "--cloud-check": "leaves out exposures taken through cloud (light or stars lost, bright or patchy sky)",
     "--mask-grow": "hides a wider ring around bright stars ({} pixels)",
     "--bkg-mesh": "fits the sky background in smaller patches ({} pixels)",
