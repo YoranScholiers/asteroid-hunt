@@ -141,6 +141,29 @@ class TestVet(unittest.TestCase):
         with ask(base), self.assertRaises(ValueError):                                 # incomplete answer: not checked
             mpc.sb_ident(10, -1, .1, .1, 60000.0, "W84")
 
+    def test_repair_of_wrong_names_in_old_searches(self):
+        """scripts/repair_names.py: the status a lead gets when its wrong name goes away."""
+        import importlib.util
+        from pathlib import Path
+        from astropy.table import Table
+        f = Path(__file__).resolve().parents[1] / "scripts" / "repair_names.py"
+        spec = importlib.util.spec_from_file_location("repair_names", f)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        good = dict(lh=20., nobs=40, psf_corr=0.9, frac_pos=0.9, mean_med=1.0, near_mask=0.0, far_epochs=0, far_snr=0.,
+                    far_ratio=0., lh_half1=14., lh_half2=14., exp_half1=14., exp_half2=14., alias_of=0, mpc_dup=0,
+                    jpl_match="")
+        info = dict(min_obs=20, settings=dict(lh_min=10.0))
+        new = lambda beside=np.nan, **k: m.new_status(Table([dict(good, **k)])[0], info, beside)     # noqa: E731
+        self.assertEqual(new(), ("PASS", ""))
+        self.assertEqual(new(beside=0.2), ("PASS", ""))
+        self.assertEqual(new(beside=0.9), ("low", ""))                       # a stripe, not a dot
+        self.assertEqual(new(lh=5.), ("low", ""))
+        self.assertEqual(new(alias_of=3), ("DUP", ""))
+        self.assertEqual(new(mpc_dup=2), ("REPORTED", ""))
+        self.assertEqual(new(jpl_match="Eros"), ("KNOWN", "Eros"))           # JPL's precise position agrees
+
+
 
 class TestReproject(unittest.TestCase):
     def test_bilinear_matches_exact_reprojection(self):

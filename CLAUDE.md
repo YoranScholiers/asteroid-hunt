@@ -172,8 +172,9 @@ to operate the project and the rules that are not in the README. Private/infra n
 - **Known names from the JPL backup** (fixed 2026-12-27): when SkyBoT was down, `known_from_jpl` took the error of
   sb_ident's rough first pass (~4 degrees) as position uncertainty, so every lead within 10' moving alike became KNOWN.
   Now 20" (second-pass positions: 99% of 633 detections within 2.6"); a first-pass-only answer counts as "not checked".
-  Searches made before with "SkyBoT fallback" in log.txt still have ~300 passing leads (about 30 runs) hidden as KNOWN with
-  known_sep > 20": NOT repaired yet (would add leads to old runs: user's choice). With SkyBoT itself a large posunc
+  32 older searches repaired 2026-12-28 (user said yes): `scripts/repair_names.py list|look|apply` removed 3130 wrong names
+  (dot check first; lead numbers and marks unchanged): 281 leads came back. Old names: run.json `names_repaired`,
+  old files `*.bak-names`. With SkyBoT itself a large posunc
   still widens the radius to at most 10' (that uncertainty is real).
 - **Junk marks + quieter site** (user, 2026-12-16): the public site shows only leads seen on two or more nights or
   identified (`export.SHOWN`), plus leads named in finds.json; the rest is one "Not shown: N ..." line (site.json
