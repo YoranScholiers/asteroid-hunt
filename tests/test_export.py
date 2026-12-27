@@ -119,17 +119,38 @@ class TestExport(ExportCase):
             X.OBJ_BACK.clear()
         self.assertEqual(objs[f"{ka}-20"]["also"], [dict(id=11, day="1 Sep", href=f"object.html?k={kb}&id=11")])
         self.assertIn("by the search of 31 Aug, as lead #20", objs[f"{kb}-11"]["rows"][0]["cap"][0])
-        rows, also, counts = X._auto_finds([], [a, b], objs)
-        self.assertEqual(len(rows), 1)
-        self.assertIn("seen on two nights", rows[0]["title"])
-        a3 = dict(a, id=21, nights=3, night="2019-07-06", dates=["2019-07-06", "2019-07-07", "2019-07-08"])     # the title says how many nights, not always two
-        rows, also, counts = X._auto_finds([], [a3], {})
-        self.assertIn("seen on three nights", rows[0]["title"])
-        self.assertIn("also seen on 7 Jul and 8 Jul", rows[0]["text"])
-        # found on the LATER night (14 finds read "found on 16 Sep and seen again on 16 Sep" until 2026-12-27)
-        rows, also, counts = X._auto_finds([], [dict(a, night="2019-09-01"), a3], {})
-        self.assertIn("three nights", rows[0]["title"])                    # most nights first
-        self.assertRegex(rows[1]["text"], r"Found on 1 Sep 2019 .* also seen on 31 Aug:")
+        for l in (a, b):
+            l["p"], l["w"] = X._plain(l)
+        self.assertEqual(X._reported([], [a, b], {})[2]["new"], 1)         # one object, counted once
+
+    def test_plain_words(self):
+        """Every status text of a lead has its group on the front page."""
+        for st, want in (("2 nights · new?", ("new", "In no catalogue")), ("2 nights · reported by us", ("ours", "Reported by us")),
+                         ("4 nights · checks incomplete", ("check", "Lookup not finished")),
+                         ("3 nights · 2009 WW1", ("known", "Known: 2009 WW1")), ("possibly (2015 BY123)", ("known", "Probably 2015 BY123")),
+                         ("known: Bestla", ("known", "Known: Bestla")), ("reported by others", ("seen", "Others saw it too"))):
+            self.assertEqual(self.X._plain(dict(grp="two", st=st, nights=2)), want)
+        self.assertEqual(self.X._plain(dict(grp="single", st="not in JPL/MPC", nights=1))[0], "one")
+
+    def test_reported_page_always_stays(self):
+        """The MPC has the address of a lead we reported: the page stays when the lead would be hidden, even as junk."""
+        from hunt import submissions
+        self.X.FINDS.write_text("[]")
+        subs = self.tmp / "submissions.json"
+        self.patch(submissions, "SUBS", subs)
+        subs.write_text(json.dumps([dict(trksub="a", submission_id="x", members=[f"{RUN}#3"])]))
+        (self.X.RUNS / RUN / "notes.json").write_text(json.dumps({"3": dict(label="artefact")}))
+        self.X.export(self.out, log=lambda *a: None)
+        self.assertIn(f"data/objects/{self.X._key(RUN)}-3.json", self.texts())
+
+    def test_clearest_picture_is_the_main_one(self):
+        l = dict(grp="new", st="2 nights · new?", nights=2, dates=[], where="", mag=1, rate=1, ev="good", img="found.png")
+        o = dict(rows=[dict(day="1 Sep", _n="2019-09-01", _s=0, img="found.png"), dict(day="31 Aug", _n="2019-08-31", _s=9, img="g.png"),
+                       dict(day="31 Aug", _n="2019-08-31", _s=13, img="r.png"), dict(day="31 Aug", _n="2019-08-31", _s=None, img="no.png"),
+                       dict(day="31 Aug", _n="2019-08-31", _s="colour", img="rgb.png")])
+        self.X._present(l, o)
+        self.assertEqual((l["pic"], o["colour"]), ("r.png", "rgb.png"))
+        self.assertEqual(o["pics"], [["31 Aug", "r.png", 13], ["1 Sep", "found.png", 0]])
 
     def test_sightings_in_date_order(self):
         """Object page rows are sorted by night (search detections first, then g, r, i looks, colour last) and the
@@ -234,24 +255,23 @@ class TestNights(ExportCase):
         f = self.texts()
         return json.loads(f["data/site.json"]), json.loads(f["data/leads.json"]), f
 
-    def test_three_nights_are_a_find(self):
+    def test_three_nights_count_once(self):
         self.link(3)
         site, leads, files = self.site()
         self.assertEqual({(l["nights"], l["st"], l["ev"]) for l in leads}, {(3, "3 nights · new?", "strong")})
         self.assertEqual([bool(l.get("same")) for l in sorted(leads, key=lambda l: l["night"])], [False, True, True])
-        self.assertEqual(len(site["finds"]), 1)                    # one object, not three
-        self.assertIn("three nights", site["finds"][0]["title"])
-        self.assertIn("also seen on 1 Sep and 2 Sep", site["finds"][0]["text"])
+        self.assertIn("1 is in no catalogue so far", site["intro"][-1][1])            # one object, not three
         self.assertEqual((site["links"][0][0], len(site["links"][0][1])), ("in no catalogue so far", 3))
-        self.assertIn(site["finds"][0]["href"], site["links"][0][3])
-        o = json.loads(files["data/objects/{}-1.json".format(site["finds"][0]["href"].split("k=")[1].split("&")[0])])
+        main = next(l for l in leads if not l.get("same"))
+        self.assertEqual(site["links"][0][3], f"object.html?k={main['k']}&id=1")
+        o = json.loads(files[f"data/objects/{main['k']}-1.json"])
         self.assertEqual([r["day"] for r in o["rows"]], ["31 Aug", "1 Sep", "2 Sep"])
+        self.assertEqual(o["dates"], list(self.NIGHTS))
 
     def test_two_nights_stay_a_lead(self):
         self.link(2)
         site, leads, _ = self.site()
         self.assertEqual({(l["nights"], l["st"], l["ev"]) for l in leads}, {(2, "2 nights · new?", "weak")})
-        self.assertEqual(site["finds"], [])
 
     def test_not_counted(self):
         for what in ("junk", "old numbers", "one below the limit"):
@@ -261,14 +281,14 @@ class TestNights(ExportCase):
                 notes = self.X.RUNS / self.runs[1] / "notes.json"
                 notes.write_text(json.dumps({"1": dict(label="artefact")} if what == "junk" else {}))
                 site, leads, _ = self.site()
-                self.assertEqual((site["finds"], site["links"], leads), ([], [], []))
+                self.assertEqual((site["links"], leads), ([], []))
 
-    def test_known_or_unchecked_is_no_find(self):
+    def test_known_or_unchecked_is_not_new(self):
         self.link(3)
         f = self.X.RUNS / self.runs[2] / "mpc_check.ecsv"
         Table(dict(id=[1], jpl_match=[""], jpl_possible=[""], mpc_dup=[""])).write(f, overwrite=True)
         site, leads, _ = self.site()
-        self.assertEqual(({l["st"] for l in leads}, site["finds"]), ({"3 nights · checks incomplete"}, []))
+        self.assertEqual({(l["st"], l["p"]) for l in leads}, {("3 nights · checks incomplete", "check")})
         self.link(3, cid=2)                                        # the catalogued one: named, positions as before
         site, leads, _ = self.site()
         self.assertEqual((site["links"][0][0], leads), ("2001 QE199", []))

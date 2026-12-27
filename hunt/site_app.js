@@ -12,9 +12,19 @@ const IMGV = 2;
 const IMG = name => `img/${encodeURIComponent(name)}?v=${IMGV}`;
 const param = k => new URLSearchParams(location.search).get(k) || "";
 
-const GROUPS = [   // lead status groups (export.GROUP), most interesting first
+const GROUPS = [   // lead status groups (export.GROUP), for the search filter
   ["new", "Two or more nights, in no catalogue"], ["two", "Two or more nights, identified or being checked"], ["known", "Identified or reported"],
   ["single", "One night so far"], ["weak", "Weak: likely noise"], ["artefact", "Artefact"]];
+const PLAIN = [    // the front page's groups (export._plain)
+  ["new", "In no catalogue so far", "Seen on two or more nights. Nobody has them on a list yet, as far as we can tell."],
+  ["check", "Lookup not finished", "A catalogue didn't answer, so we can't say yet whether these are new."],
+  ["seen", "Others saw these too", "Someone else sent these in, or probably did. Our nights add to theirs."],
+  ["known", "Known asteroids", "Already in the catalogues, or probably. Finding them shows the search works."]];
+const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+const TYPES = [["", "Everything"], ["asteroids", "Asteroids"], ["distant objects", "Distant objects"]];
+const EV = {strong: "Strong. It was clear on more than one night, and separate searches or colours agree.",
+  good: "Good. It was found again on another night.", weak: "Weak. The nights fit together, but it still needs a closer look.",
+  "one night": "Only seen on one night, so it may still be noise."};
 const EVS = ["strong", "good", "weak", "one night"];
 const SORTS = [["rank", "Most interesting first"], ["nights", "Most nights"], ["certain", "Most certain"], ["seen", "Most sightings"], ["score", "Highest score"], ["bright", "Brightest"],
   ["fast", "Fastest"], ["new", "Newest night"]];
@@ -35,66 +45,90 @@ function table(heads, rows, {right = [], muted = [], sortable = false} = {}) {
     `<tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td class="${cls(i).replace("s", "").trim()}">${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
 }
 
-function thumb(l, withDay) {
-  const img = l.img ? `<img class=px loading=lazy alt="" src="${IMG(l.img)}">` : "";
-  return `<a id="${E(l.k)}-${l.id}" href="object.html?k=${E(l.k)}&amp;id=${l.id}">${img}#${l.id} · mag ${F(l.mag)}` +
-    `<br>${F(l.rate)}″/h · score ${F(l.score, 0)}<br>${withDay ? E(l.day) + " · " : ""}` +
-    `<span class=${l.cls === "red" ? "red" : "mute"}>${E(l.st)}</span>` +
-    (l.ev && l.ev !== "one night" ? `<br>${E(l.ev)} evidence · seen ${l.sightings}×` : "") +
-    (l.same_as ? `<br>${E(l.same_as)}` : "") + `</a>`;
+const nn = n => `${n} night${n === 1 ? "" : "s"}`;
+const dots = n => `<span class=dots aria-hidden=true>${[0, 1, 2, 3].map(i => `<i class="${i < n ? "" : "o"}"></i>`).join("")}</span>`;
+const px = (name, alt = "", cls = "px") => name ? `<img class="${cls}" loading=lazy alt="${E(alt)}" src="${IMG(name)}">` : "<span></span>";
+const objHref = l => `object.html?k=${encodeURIComponent(l.k)}&amp;id=${l.id}`;
+
+function thumb(l) {        // on a night's page; its id is the address that older links point at
+  return `<a id="${E(l.k)}-${l.id}" href="${objHref(l)}">${px(l.img)}#${l.id} · ${nn(l.nights)}<br>` +
+    `<span class="${l.p === "new" || l.p === "ours" ? "red" : ""}">${E(l.w)}</span>${l.same_as ? `<br>${E(l.same_as)}` : ""}</a>`;
 }
 
-function find(f) {
-  let im = f.img ? `<img class=px alt="" src="${IMG(f.img)}">` : "";
-  if (im && f.href) im = `<a href="${E(f.href)}">${im}</a>`;
-  const title = f.href ? `<h3><a class=plain href="${E(f.href)}">${E(f.title)}</a></h3>` : `<h3>${E(f.title)}</h3>`;
-  const checks = f.checks.length ? (f.checks_text ? `<p class=small>${E(f.checks_text)}</p>` : "") +
-    `<div class=checks>${f.checks.map(c => `<figure><img class=px alt="" src="${IMG(c.img)}"><figcaption>${E(c.caption)}</figcaption></figure>`).join("")}</div>` : "";
-  const st = f.status.map((x, i) => i === 0 && f.red ? `<span class=red>${E(x)}</span>` : E(x)).join(" · ");
-  return `<div class="find${f.dim ? " dim" : ""}">${im || "<div></div>"}<div>${title}<p>${E(f.text)}</p>${checks}` +
-    `${st ? `<div class=st>${st}</div>` : ""}</div></div>`;
+function row(l, inGroup) {
+  const what = l.kind === "asteroids" ? "Asteroid" : "Distant object";
+  const extra = l.same_as ? `same object as ${l.same_as.replace("= ", "")}` : l.p === "new" ? (l.ev === "weak" ? "needs a closer look" : "") :
+    inGroup === true && l.p === "check" ? "" : l.w;
+  return `<a class="row${l.p === "ours" ? " ours" : ""}" href="${objHref(l)}">${px(l.pic)}<span><b>${E(l.where)}, ${E(l.day)} ${E(l.night.slice(0, 4))}</b>` +
+    `<span class="mute small">${what} #${l.id}${extra ? " · " + E(extra) : ""}</span></span><span class=n>${dots(l.nights)}<br>${nn(l.nights)}</span></a>`;
 }
 
 // ---- front page --------------------------------------------------------------------------------------------
 async function index() {
   const [s, leads] = await Promise.all([get("data/site.json"), get("data/leads.json")]);
-  const t = s.totals;
-  let h = `<p class=intro>${s.intro.map(([st, x]) => st === "em" ? `<em>${E(x)}</em>` : E(x)).join("")}</p>`;
-  if (s.finds.length) h += `<h2>Finds</h2><div class=finds>${s.finds.map(find).join("")}</div>`;
-  if (s.also && s.also.length) h += `<p class="small mute" style="margin-top:14px">Also waiting for a second night: ` +
-    s.also.map(a => a.href ? `<a href="${E(a.href)}">${E(a.text)}</a>` : E(a.text)).join(", ") + `.</p>`;
-  h += `<p class="small mute">Finds are picked automatically from the evidence: how often an object was seen, on ` +
-    `how many nights and in how many colours, how clearly, and how trustworthy that detector is. See ` +
-    `<a href="method.html#evidence">Method</a>.</p>`;
-  h += `<h2>So far</h2><div class=nums><div><b>${t.nights}</b>nights searched</div><div><b>${t.fields}</b>detector fields</div>` +
-    `<div><b>${t.known}</b>known objects found again</div><div><b>${F(t.depth)}</b>deepest magnitude</div></div>`;
-  h += `<h2>Nights</h2><div id=nights></div><p class='small mute'>Depth is the faintest magnitude reached in a single ` +
-    `image; stacking goes about one magnitude deeper. Leads are unconfirmed detections: most are noise, and only a ` +
-    `second night can confirm one. Notes are explained on the <a href='method.html'>Method</a> page. Click a column ` +
-    `heading to sort.</p>`;
-  const nights = [...new Set(leads.map(l => l.night))].sort().reverse();
   const hid = s.hidden || {}, nh = Object.values(hid).reduce((a, b) => a + b, 0);
-  const hidWords = [[hid.single, "seen on one night only"], [hid.weak, "weak"], [hid.artefact, "flagged as image artefacts"],
-    [hid.junk, "checked by eye and judged noise"]].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(", ");
-  h += `<h2 id=leads-h>Leads</h2><p class="small mute">Detections seen on two or more nights, or identified, positions ` +
-    `withheld. Each image is all exposures added up along the detected motion; click one for details and every ` +
-    `sighting. Red: seen on two or more nights and in no catalogue.</p>` +
-    (nh ? `<p class="small mute">Not shown: ${nh} more detections (${E(hidWords)}). Most of these are noise. They ` +
-      `stay in our records and come back here if they are seen on another night.</p>` : "") + `<div class=filters>` +
-    `<input id=q type=search placeholder="Search: #118, 2 nights, detector 28 …" aria-label="Search leads">` +
-    `<select id=fn aria-label="Night"><option value="">All nights</option>${nights.map(n => `<option value="${E(n)}">${E(leads.find(l => l.night === n).day + " " + n.slice(0, 4))}</option>`).join("")}</select>` +
+  const objs = leads.filter(l => !l.same);
+  // what is folded open, the chosen type and the place on the page survive a visit to an object and back
+  const st = Object.assign({type: "", open: {}, y: 0}, history.state);
+  const save = () => { try { history.replaceState({...st, y: scrollY}, ""); } catch (e) { /* only a convenience */ } };
+  app.innerHTML = `<p class=intro>${s.intro.map(([c, x]) => c === "em" ? `<em>${E(x)}</em>` : E(x)).join("")}</p>` +
+    s.finds.map(f => `<a class="star ours" href="${E(f.href || "#")}">${px(f.img, f.title)}<span><span class="red small">${E(f.status.join(" · "))}</span>` +
+      `<h2>${E(f.title)}</h2><span class=mute>${f.where ? `${E(f.where)}, ${E(f.year)} &nbsp;${dots(f.nights)} ${nn(f.nights)}` : ""}</span></span></a>`).join("") +
+    `<div class=chips role=group aria-label="Type of object">${TYPES.map(([k, t]) => `<button data-type="${k}">${t}</button>`).join("")}</div><div id=groups></div>` +
+    (s.also && s.also.length ? `<p class="small mute">Seen on one night, waiting for a second: ` +
+      s.also.map(a => a.href ? `<a href="${E(a.href)}">${E(a.text)}</a>` : E(a.text)).join(", ") + `.</p>` : "") +
+    (nh ? `<p class="small mute">Not shown: ${nh.toLocaleString("en")} more dots. Most are noise, seen on one night only or judged noise by eye. ` +
+      `They come back here if they turn up on another night.</p>` : "") +
+    `<h2 id=leads-h>Search everything</h2><div class=filters>` +
+    `<input id=q type=search placeholder="Number, date or name" aria-label="Search">` +
+    `<select id=fn aria-label="Night"><option value="">All nights</option>${[...new Set(leads.map(l => l.night))].sort().reverse().map(n =>
+      `<option value="${E(n)}">${E(leads.find(l => l.night === n).day + " " + n.slice(0, 4))}</option>`).join("")}</select>` +
     `<select id=fg aria-label="Status"><option value="">Any status</option>${GROUPS.map(([k, v]) => {
       const c = leads.filter(l => l.grp === k).length;
       return c ? `<option value="${k}">${E(v)} (${c})</option>` : "";
     }).join("")}</select>` +
     `<select id=fs aria-label="Sort">${SORTS.map(([k, v]) => `<option value="${k}">${E(v)}</option>`).join("")}</select>` +
-    `</div><p id=lc class="small mute"></p><div class=thumbs id=leads></div><button class=more id=more hidden>Show more</button>`;
-  if (s.links.length) h += `<h2>Seen on several nights</h2><p class='small mute'>Objects that the searches of ` +
-    `different nights each found by themselves, in the right place and moving the same way. Most nights first.</p>` +
-    table(["Object", "Nights", "Detections"], s.links.map(([a, b, c, href]) => [href ? `<a href="${E(href)}">${E(a)}</a>` : E(a), E(b.join(", ")), c]), {right: [2]});
-  app.innerHTML = h;
-  nightTable(s.nights);
+    `</div><p id=lc class="small mute" role=status></p><div id=leads></div><button class=more id=more hidden>Show more</button>`;
+  const by = (a, b) => b.nights - a.nights || EVS.indexOf(a.ev) - EVS.indexOf(b.ev) || b.sightings - a.sightings || (b.score ?? 0) - (a.score ?? 0);
+  const draw = () => {
+    document.querySelectorAll(".chips button").forEach(b => b.setAttribute("aria-pressed", b.dataset.type === st.type));
+    document.getElementById("groups").innerHTML = PLAIN.map(([g, t, about]) => {
+      const a = objs.filter(l => l.p === g && (!st.type || l.kind === st.type)).sort(by), n = st.open[g] ? a.length : 6;
+      return a.length ? `<section class=sec><h2>${t} (${a.length})</h2><p class="mute small">${about}</p>${a.slice(0, n).map(l => row(l, true)).join("")}` +
+        (a.length > n ? `<button class=more data-open="${g}">Show all ${a.length}</button>` : "") + `</section>` : "";
+    }).join("");
+  };
+  app.addEventListener("click", e => {
+    const b = e.target.closest("button");
+    if (b && "type" in b.dataset) { st.type = b.dataset.type; draw(); save(); }
+    if (b && b.dataset.open) { st.open[b.dataset.open] = 1; draw(); save(); }
+  });
+  addEventListener("pagehide", save);
+  app.addEventListener("click", e => { if (e.target.closest("a")) save(); }, true);
+  draw();
   leadList(leads);
+  if (st.y && location.hash.length < 2) scrollTo(0, st.y);
+}
+
+// ---- all nights ----------------------------------------------------------------------------------------------
+async function nights() {
+  const s = await get("data/site.json"), t = s.totals;
+  app.innerHTML = `<h1>Nights we searched</h1><p class=mute>Each night is a set of photos of one patch of sky, from a public archive.</p>` +
+    `<div class=nums style="margin:26px 0 34px"><div><b>${t.nights}</b>nights searched</div><div><b>${t.fields}</b>patches of sky</div>` +
+    `<div><b>${t.known}</b>known asteroids found again</div><div><b>${F(t.depth)}</b>faintest magnitude in one photo</div></div>` +
+    `<div id=nights class=scroll></div><p class="small mute">A higher magnitude is fainter. Adding the photos up goes about one magnitude ` +
+    `deeper still. "Dots" are unconfirmed: most are noise. The notes are explained under <a href="method.html">How it works</a>. ` +
+    `Tap a column heading to sort.</p>` +
+    (s.links.length ? `<h2>Found by the searches of several nights</h2><p class="small mute">Objects that the searches of ` +
+      `different nights each found by themselves, in the right place and moving the same way. Most nights first.</p><div class=scroll id=links></div>` : "");
+  nightTable(s.nights);
+  const list = n => {
+    document.getElementById("links").innerHTML = table(["Object", "Nights", "Times"], s.links.slice(0, n).map(([a, b, c, href]) => [href ? `<a href="${E(href)}">${E(a)}</a>` : E(a), E(b.join(", ")), c]), {right: [2]}) +
+      (s.links.length > n ? `<button class=more>Show all ${s.links.length}</button>` : "");
+    const b = document.querySelector("#links button");
+    if (b) b.onclick = () => list(s.links.length);
+  };
+  if (s.links.length) list(15);
 }
 
 function nightTable(rows) {
@@ -106,7 +140,7 @@ function nightTable(rows) {
       return (x > y ? 1 : x < y ? -1 : 0) * dir;
     });
     document.getElementById("nights").innerHTML = table(
-      ["Night", "Constellation", "Images", "Depth", "Known", "Leads", "Notes"],
+      ["Night", "Constellation", "Photos", "Faintest", "Known", "Dots", "Notes"],
       rs.map(n => [`<a href="night.html?d=${E(n.d)}">${E(n.date)}</a>`, E(n.where), n.images, F(n.depth), n.known,
         n.leads, E(n.notes.join(", "))]), {right: [2, 3, 4, 5], muted: [6], sortable: true});
     document.querySelectorAll("#nights th").forEach(th => th.onclick = () => {
@@ -133,33 +167,34 @@ function leadList(all) {
     bright: (a, b) => (a.mag ?? 99) - (b.mag ?? 99),
     fast: (a, b) => (b.rate ?? 0) - (a.rate ?? 0),
     new: (a, b) => b.night.localeCompare(a.night) || rank[a.grp] - rank[b.grp] || (b.score ?? 0) - (a.score ?? 0)};
-  let shown = 48;
+  let shown = 24;
   // filters live in the address (#q=..&n=..&g=..&s=..), so a filtered list can be bookmarked or shared
   const fromHash = () => {
     const st = new URLSearchParams(location.hash.slice(1));
     q.value = st.get("q") || ""; fn.value = st.get("n") || ""; fg.value = st.get("g") || ""; fs.value = st.get("s") || "rank";
   };
   fromHash();
-  const text = l => `#${l.id} ${l.st} ${l.ev} ${l.det} ${l.kind} ${l.day} ${l.night} ${GROUPS.find(g => g[0] === l.grp)[1]}`.toLowerCase();
+  const text = l => `#${l.id} ${l.w} ${l.where} ${l.st} ${l.ev} ${l.det} ${l.kind} ${l.day} ${l.night} ${GROUPS.find(g => g[0] === l.grp)[1]}`.toLowerCase();
   const draw = () => {
     const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
     const ls = all.filter(l => (!fn.value || l.night === fn.value) && (!fg.value || l.grp === fg.value) &&
       words.every(w => text(l).includes(w))).sort(by[fs.value] || by.rank);
-    box.innerHTML = ls.slice(0, shown).map(l => thumb(l, true)).join("");
-    lc.textContent = ls.length === all.length ? `${all.length} leads` : `${ls.length} of ${all.length} leads`;
-    more.hidden = ls.length <= shown;
+    const on = words.length || fn.value || fg.value || fs.value !== "rank";      // nothing asked: the groups above are the list
+    box.innerHTML = on ? ls.slice(0, shown).map(l => row(l)).join("") : "";
+    lc.textContent = on ? `${ls.length} of ${all.length} sightings by our searches. One object can be in here once per night.` : "";
+    more.hidden = !on || ls.length <= shown;
     const h = new URLSearchParams();
     if (q.value) h.set("q", q.value);
     if (fn.value) h.set("n", fn.value);
     if (fg.value) h.set("g", fg.value);
     if (fs.value !== "rank") h.set("s", fs.value);
-    history.replaceState(null, "", h.toString() ? "#" + h : location.pathname + location.search);
+    history.replaceState(history.state, "", h.toString() ? "#" + h : location.pathname + location.search);
   };
-  for (const el of [q, fn, fg, fs]) el.addEventListener("input", () => { shown = 48; draw(); });
-  more.onclick = () => { shown += 96; draw(); };
+  for (const el of [q, fn, fg, fs]) el.addEventListener("input", () => { shown = 24; draw(); });
+  more.onclick = () => { shown += 48; draw(); };
   // a link on this page to a filtered list (e.g. from Finds) only changes the address: apply it and go there
   window.addEventListener("hashchange", () => {
-    fromHash(); shown = 48; draw();
+    fromHash(); shown = 24; draw();
     document.getElementById("leads-h").scrollIntoView({block: "start"});
   });
   draw();
@@ -174,17 +209,17 @@ async function night() {
   try { n = await get(`data/nights/${d}.json`); } catch (e) { return fail("No results for this night."); }
   document.title = `${n.date} · Asteroid Hunt`;
   const c = n.searches.length;
-  let h = `<h1>${E(n.date)}</h1><p class=mute>${E(n.where)} · ${c} search${c > 1 ? "es" : ""}${n.inst ? " · " + E(n.inst) : ""}</p>`;
+  let h = `<a class=back href="nights.html">← All nights</a><h1>${E(n.date)}</h1><p class=mute>${E(n.where)} · ${c} search${c > 1 ? "es" : ""}${n.inst ? " · " + E(n.inst) : ""}</p>`;
   for (const s of n.searches) {
     h += `<div class=search id="${E(s.k)}"><h3>${E(s.title)}</h3><dl>${s.dl.map(([a, b]) => `<dt>${E(a)}</dt><dd>${E(b)}</dd>`).join("")}</dl>` +
       s.notes.map(([a, b]) => `<p class=small><span class=red>${E(a)}.</span> ${E(b)}</p>`).join("");
     if (s.known.length) h += `<p class="small mute" style="margin-top:22px">Known objects found again</p>` +
-      table(["Object", "Mag", "″/hour", "RA°", "Dec°", "MJD"],
-        s.known.map(r => [E(r[0]), F(r[1]), F(r[2]), F(r[3], 4), F(r[4], 4), F(r[5], 4)]), {right: [1, 2, 3, 4, 5], muted: [3, 4, 5]});
-    if (s.leads.length) h += `<p class="small mute" style="margin-top:22px">Leads: unconfirmed, positions withheld. ` +
+      `<div class=scroll>` + table(["Object", "Mag", "″/hour", "RA°", "Dec°", "MJD"],
+        s.known.map(r => [E(r[0]), F(r[1]), F(r[2]), F(r[3], 4), F(r[4], 4), F(r[5], 4)]), {right: [1, 2, 3, 4, 5], muted: [3, 4, 5]}) + `</div>`;
+    if (s.leads.length) h += `<p class="small mute" style="margin-top:22px">Unconfirmed dots, positions withheld. ` +
       `Each image is all exposures added up along the detected motion; click one for details (and every sighting, if it ` +
       `was looked for on other nights). Red: seen on two or more nights and in no catalogue.</p>` +
-      `<div class=thumbs>${s.leads.map(l => thumb(l, false)).join("")}</div>`;
+      `<div class=thumbs>${s.leads.map(l => thumb(l)).join("")}</div>`;
     if (s.hidden) h += `<p class="small mute">${s.hidden} more detection${s.hidden > 1 ? "s" : ""} from this search ` +
       `not shown: seen on one night only, weak or artefacts. Most are noise; they come back if seen on another night.</p>`;
     if (s.pairs.length) h += `<p class="small mute" style="margin-top:22px">Looked for on another night: where each ` +
@@ -211,8 +246,9 @@ async function object() {
   if (!/^[0-9a-f]{10}$/.test(k) || !/^\d{1,6}$/.test(id)) return fail("No such lead.");
   let o;
   try { o = await get(`data/objects/${k}-${id}.json`); } catch (e) { return fail("This lead is not (or no longer) on the site."); }
-  document.title = `Lead #${o.id}, ${o.date} · Asteroid Hunt`;
-  const row = r => {
+  const ours = o.p === "ours", story = o.story, what = o.kind === "asteroids" ? "Asteroid" : "Distant object";
+  document.title = `#${o.id}, ${o.date} · Asteroid Hunt`;
+  const look = r => {
     const target = r.href || (r.full ? IMG(r.full) : "");
     let img = r.img ? `<img class=px alt="" src="${IMG(r.img)}">` : "";
     if (img && target) img = `<a href="${E(target)}">${img}</a>`;
@@ -222,20 +258,33 @@ async function object() {
     return `<div class=pair><b>${E(r.day)}</b><figure>${img}<figcaption>${cap.map(E).join("<br>")}` +
       `${r.link ? `<br><a href="${E(r.link.href)}">${E(r.link.text)}</a>` : ""}</figcaption></figure></div>`;
   };
-  app.innerHTML = `<h1>Lead #${o.id}</h1><p class=mute><a href="night.html?d=${E(o.night)}#${E(o.k)}-${o.id}">` +
-    `${E(o.date)}</a> · ${E(o.kind)} search · position withheld until confirmed</p>` +
-    (o.same ? `<p>The same object as <a href="${E(o.same.href)}">lead #${o.same.id} of ${E(o.same.day)}</a>, ` +
-      `found here again by that lead's follow-up.</p>` : "") +
-    (o.also && o.also.length ? `<p>Also found by the search of another night: ` + o.also.map(x =>
-      `<a href="${E(x.href)}">lead #${x.id} of ${E(x.day)}</a>`).join(", ") + ` (the same object).</p>` : "") +
-    `<dl>${o.dl.map(([a, b]) => `<dt>${E(a)}</dt><dd>${E(b)}</dd>`).join("")}</dl>` +
+  const fainter = Math.pow(10, .4 * (o.mag - 6)) / 1e6, hours = 1865 / o.rate;       // naked eye: 6th magnitude; full Moon: 1865″
+  const facts = [["Is it real?", EV[o.ev]]];
+  if (o.mag > 12) facts.push(["How faint", `Magnitude ${F(o.mag)}, about ${fainter < 10 ? F(fainter) : Math.round(fainter)} million times fainter than the eye can see`]);
+  if (o.rate) facts.push(["How fast", `${F(o.rate)}″ per hour. It needs ${hours > 72 ? Math.round(hours / 24) + " days" : Math.round(hours) + " hours"} to cross the width of the full Moon`]);
+  facts.push(["Position", "Kept private until it is confirmed"]);
+  const days = [...new Set(o.dates)].map(d => `${+d.slice(8, 10)} ${MONTHS[d.slice(5, 7) - 1]} ${d.slice(0, 4)}`);
+  app.innerHTML = `<a class=back href="index.html">← All objects</a><div class="obj${ours ? " ours" : ""}"><div>${px(o.pic, "The clearest added-up photo", "px main")}` +
+    `<p class="small mute" style="margin-top:8px">The clearest picture: many photos of one night, added up along its path. The dot in the middle is the object.</p></div>` +
+    `<div><span class="badge${ours ? " red" : ""}">${E(o.w)}</span><h1>${story ? E(story.title) : `${what} in ${E(o.where)}`}</h1>` +
+    `<p class=mute>#${o.id} of <a href="night.html?d=${E(o.night)}#${E(o.k)}-${o.id}">${E(o.date)}</a>${story ? ` · ${E(story.status.join(" · "))}` : ""}</p>` +
+    `<p>Seen on ${nn(o.nights)}: ${E(days.join(", "))}. &nbsp;${dots(o.nights)}</p>` +
+    (o.same ? `<p>The same object as <a href="${E(o.same.href)}">#${o.same.id} of ${E(o.same.day)}</a>, found again here.</p>` : "") +
+    (o.also && o.also.length ? `<p>Our search of another night found it too: ` + o.also.map(x =>
+      `<a href="${E(x.href)}">#${x.id} of ${E(x.day)}</a>`).join(", ") + `.</p>` : "") +
+    `<div class=strip>${o.pics.map(([d, im, sn]) => `<div>${px(im, "Photo of " + d)}<span>${E(d)}${sn ? `<br>${sn}× the noise` : ""}</span></div>`).join("")}` +
+    `${o.colour ? `<div>${px(o.colour, "Colour picture")}<span>In colour</span></div>` : ""}</div>` +
+    `<dl class=facts>${facts.map(([a, b]) => `<dt>${a}</dt><dd>${E(b)}</dd>`).join("")}</dl></div></div>` +
+    (story ? `<h2>What we know</h2><p>${E(story.text)}</p>` + (story.checks.length ? `<p>${E(story.checks_text)}</p><div class=checks>${story.checks.map(c =>
+      `<figure>${px(c.img)}<figcaption>${E(c.caption)}</figcaption></figure>`).join("")}</div>` : "") : "") +
+    `<h2>The measurements</h2><dl>${o.dl.map(([a, b]) => `<dt>${E(a)}</dt><dd>${E(b)}</dd>`).join("")}</dl>` +
     `<h2>Every sighting</h2><p class="small mute">In date order. Each picture is many exposures of one night added ` +
     `up along the object's motion, so it shows as a dot. On other nights we look where its motion says it should ` +
     `be, in the same way. "Signal 20 times the noise" means a clear detection; about 5 is the edge of the noise. ` +
     `Click a picture for the details (left: the added-up image, right: how strongly each nearby spot responds).</p>` +
-    `<div class="pairs col">${o.rows.map(row).join("")}</div>`;
+    `<div class="pairs col">${o.rows.map(look).join("")}</div>`;
 }
 
-({index, night, object})[app.dataset.page]().catch(e => {
+({index, nights, night, object})[app.dataset.page]().catch(e => {
   app.innerHTML = `<p class=mute>Could not load the results (${E(e.message)}). Please try again later.</p>`;
 });

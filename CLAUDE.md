@@ -184,11 +184,17 @@ to operate the project and the rules that are not in the README. Private/infra n
   `/api/review`): unlabelled unknown leads one by one, keys J junk / K keep / S skip / U undo.
 - **One count of nights on the site** (user, 2026-12-27: 4 nights on the dashboard, never more than 2 on the site):
   `export._linked` + `_count_nights`: nights where a follow-up found it + nights whose own search found it (links.ecsv).
-  Lead fields `nights`/`dates`, status "N nights · ...", Finds and leads sorted by most nights, "Seen on several nights"
+  Lead fields `nights`/`dates`, status "N nights · ...", groups on the front page sorted by most nights, "Seen on several nights"
   from the same list. Links not counted: with a junk-marked member, old lead numbers, two-night links with a member below
   the limit or an asteroid's name on only one night. Chance test (every night shifted a few arcmin, linked again, 18
-  nights): unknown on 3+ nights 10 real vs 0.3 by chance; two clear nights 72 vs 6. So 3+ nights in no catalogue = a
-  Find; a two-night link alone is a lead with weak evidence. Trial exports: on a COPY of the data (export can write run.json).
+  nights): unknown on 3+ nights 10 real vs 0.3 by chance; two clear nights 72 vs 6. A two-night link
+  alone is weak evidence ('needs a closer look'). Trial exports: on a COPY of the data (export can write run.json).
+- **Site design = the list** (user's choice 2026-12-27; previews in $DATA_DIR/mockups/2026-12-27): front page groups by
+  `export._plain` (ours/new/check/seen/known), one row per object, clearest picture first (`_present`), plain words, own font
+  (hunt/site_font.woff2, OFL: no outside requests). **Addresses must keep working** (user): object.html?k=&id=,
+  night.html?d=#key-id, index.html#q=&n=&g=&s=, method.html#evidence, nights/*.html, objects/*.html, testing/status. Leads in
+  submissions.json keep their page whatever their mark (`_own_keys`): the MPC has those addresses. The automatic "Finds"
+  texts are gone; finds.json only feeds the reported asteroid (top row + "What we know" on its page) and one-night candidates.
 - **Phone alerts for two-night leads** (user, 2026-12-16): one ntfy push per lead (`followup._lead_alert`): plain title,
   no run names, text with date/detector/mag/speed, and a tap link (ntfy `Click` header) to the lead's public object
   page, built from config `site_url` (private, in config.json) + the salted run key. No `site_url` = no link.
@@ -238,7 +244,7 @@ to operate the project and the rules that are not in the README. Private/infra n
   Since 2026-12-14 the site is JSON data (`data/`) drawn by `hunt/site_app.js` (docs/decam.md): runs only appear
   under a salted key, and `export.leaks()` refuses an export that holds a lead's RA+Dec or a run name. New fields
   for leads must stay free of positions/times; extend tests/test_export.py when adding any.
-  Finds are AUTOMATIC since 2026-12-14 (`export._evidence`, `_auto_finds`; Method page "How sure we are"): evidence
+  Evidence is worked out automatically since 2026-12-14 (`export._evidence`; Method page "How sure we are"): evidence
   strong/good/weak per lead from separate sightings (night x filter, S/N >= 7), clarity (S/N >= 10; >= 25 alone),
   independent detection by the other night's own search, and detector trust (scrambled-test false alarms >= 10 ->
   a sighting there only counts from S/N 20). Checked: known asteroids found again all strong/good; 1 Sep CCD 35 leads
