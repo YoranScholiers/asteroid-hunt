@@ -21,8 +21,8 @@ cd asteroid-hunt
 scripts/reproduce.sh --tests
 ```
 
-The first time it builds the software (@BUILD@) and downloads 123 MB of images from the NOIRLab Astro Data Archive,
-one small file at a time. After that it takes @TIMES@. The last lines say `SAME RESULT` or `DIFFERENT`, with a line for each
+The first time it builds the software (@BUILD@) and downloads 123 MB of images from the NOIRLab Astro Data Archive
+(46 small files, slowly, to be polite to the archive). After that it takes @TIMES@. The last lines say `SAME RESULT` or `DIFFERENT`, with a line for each
 thing that was compared. They are also saved in `~/asteroid-hunt-reproduce/reproduce/report.txt`.
 
 | Option | What it does |
