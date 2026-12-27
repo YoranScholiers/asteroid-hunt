@@ -9,11 +9,13 @@
 Secrets are never stored in the repository: `.env` (Jupyter/dashboard token) and `/data/autopilot/config.json`
 (optional ntfy URL/token). Machine-specific copies of these files belong in `deploy/local/`, which is gitignored.
 
-## Escalation (optional)
-`asteroid-escalate.{service,timer}`: every 10 min, `scripts/escalate.sh` lets Claude Code (the `claude` CLI on the
-host, the user's own login) look into failed jobs and write a short report-only analysis, pushed via ntfy. Read-only
-tools, 15 min per report, at most 2 per day (`MAX_PER_DAY`). Install like the other user units:
-`systemctl --user enable --now asteroid-escalate.timer`.
+## Ask Claude button (optional)
+Failed jobs are handled without any AI: `hunt/failures.py` knows the usual causes, tries again where that helps and
+sends a phone message when you can do something. Nothing starts Claude by itself. If you want the button **Ask Claude**
+on the page of a failed job to work, install `asteroid-ask-claude.{service,timer}` like the other user units
+(`systemctl --user enable --now asteroid-ask-claude.timer`). It looks once a minute whether the button was pressed;
+`scripts/ask_claude.sh` then lets Claude Code (the `claude` program on the host, your own login) read the log and write
+a short report: read-only tools, 15 min at most. Without the units or the program everything else works the same.
 
 ## Library update check (optional)
 `asteroid-update-check.{service,timer}`: daily at 03:40, `scripts/update_check.sh` does real work only when the last

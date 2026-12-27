@@ -55,7 +55,6 @@ class PushPrivacy(TempCase):
             return SimpleNamespace(read=lambda: b"")
         self.patch(A.urllib.request, "urlopen", urlopen)
         self.patch(A, "config", return_value=CFG)
-        self.patch(A, "request_escalation", return_value=None)
 
     def assert_clean(self, *useful):
         self.assertTrue(self.posts, "nothing was pushed")
@@ -104,13 +103,13 @@ class PushPrivacy(TempCase):
         job = dict(id="j1", status="failed", cmd="decam-run", args=["--name", R2], label=f"search {R2}", rc=1,
                    log=log, started=time.time() - 120, ended=time.time())
         A.notify_jobs(CFG, dict(notify_jobs_since=0), [job], lambda *a: None)
-        self.assert_clean("FAILED", "stopped with an error", "job j1")
+        self.assert_clean("reason unknown", "ValueError('bad at", "job j1")
 
     def test_failed_job_reasons(self):
-        for tail, reason in [("!! NOIRLab archive unavailable (HTTPError 503)", "an archive was unavailable"),
-                             ("torch.OutOfMemoryError: CUDA out of memory", "out of memory"),
-                             ("FileNotFoundError: [Errno 2] No such file", "files not on disk"),
-                             ("KeyboardInterrupt", "timed out or was interrupted")]:
+        for tail, reason in [("OSError: [Errno 28] No space left on device: '/data/runs/x'", "the disk is full"),
+                             ("RuntimeError: No CUDA GPUs are available", "the graphics card can't be used"),
+                             ("FileNotFoundError: [Errno 2] No such file: '/data/runs/x'", "FileNotFoundError"),
+                             ("ValueError: https://archive.invalid/get?ra=0.012345 at 0.012345", "(a web address) at …")]:
             self.posts.clear()
             jid = f"r{abs(hash(reason)) % 999}"
             job = dict(id=jid, status="failed", cmd="revet", args=[R1], label=f"revet {R1}", rc=1,
@@ -123,7 +122,7 @@ class PushPrivacy(TempCase):
                    log=self.job_log("a1", f"!! {R1}#7 failed at 0.012345 +1.5\n"), started=time.time(), ended=time.time())
         with mock.patch.object(A, "_api", return_value=[job]), mock.patch.object(A, "notify_jobs"):
             A._tick(lambda *a: None, False)
-        self.assert_clean("job failed", "job a1")
+        self.assert_clean("a job failed", "job a1")
         self.posts.clear()
         cfg = dict(CFG, enabled=True, min_free_gb=10 ** 9)
         with mock.patch.object(A, "config", return_value=cfg), mock.patch.object(A, "_api", return_value=[]), \
@@ -142,7 +141,7 @@ class PushPrivacy(TempCase):
                    label="[autopilot] ADES draft + orbit, object over 2 nights",
                    log=self.job_log("d1", out.getvalue()), started=time.time(), ended=time.time())
         A.notify_jobs(CFG, dict(notify_jobs_since=0), [job], lambda *a: None)
-        self.assert_clean("a linked candidate could not be read")
+        self.assert_clean("can't read the current candidate")
 
     def test_digest_with_every_kind_of_line(self):
         for line, kind in [(f"follow-up done: {R1}: known controls found 1/2", "followup"),
@@ -164,7 +163,7 @@ class PushPrivacy(TempCase):
             A._notify_tick(lambda *a: None)
         self.assert_clean("ah1abcd2", "2031 AB1")
 
-    def test_escalation_report(self):
+    def test_report_the_user_asked_claude_for(self):
         rep = self.data / "autopilot/escalations/reports"
         rep.mkdir(parents=True)
         (rep / "j9.md").write_text(f"# {R2} search stopped at 359.951234, -12.345678\n\nThe run {R3} ... see "

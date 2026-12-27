@@ -307,7 +307,8 @@ def _public(title, msg):
 
 # Daily digest (user, 2026-12-15: "too many useless notifs"): routine results (finished jobs, tests, follow-up
 # pieces) are NOT pushed one by one; they are collected here and sent as ONE quiet message a day. Pushed at once
-# are only things to act on: failures, objects on several nights, MPC status changes, disk full, Claude's reports.
+# are only things to act on: failures the user can do something about (handle_failure), objects on several nights,
+# MPC status changes, disk full, reports the user asked Claude for.
 DIGEST = DATA / "autopilot" / "digest.jsonl"
 DIGEST_HOUR = 8                 # local time of the daily summary
 DIGEST_LINES = 15
@@ -433,7 +434,7 @@ def _job_summary(j, limit=350):
         ln = ln.strip()
         if ln.startswith("report:"):
             lines.append(re.sub(r"\s*->\s*\S+$", "", ln).replace("report: ", "") + "")
-        elif ln.startswith(("MPC/JPL check:", "FLAG [warn]")) or "linked objects" in ln:
+        elif ln.startswith(("MPC/JPL check:", "night not searched:", "FLAG [warn]")) or "linked objects" in ln:
             lines.append(ln.split(":")[0] if ln.startswith("FLAG") and len(ln) > 120 else ln)
     if j.get("cmd") == "decam-recover" and j.get("args"):
         from astropy.table import Table
@@ -452,45 +453,11 @@ def _job_summary(j, limit=350):
                 lines.append("verdicts: " + ", ".join(f"{k} {v}" for k, v in Counter(t["verdict"]).most_common()))
         except Exception:
             pass
-    if j.get("status") == "failed":       # never a raw log line in a push: one of a few plain reasons
-        lines = [failure_reason(j, tail)]
     msg = "\n".join(dict.fromkeys(lines))
     return msg[:limit] + ("..." if len(msg) > limit else "")
 
 
-REASONS = (     # (words in the log, plain reason): the first that matches; the full text stays in the job log
-    (("ArchiveDown", "archive unavailable", "unavailable (", "HTTPError", "ConnectionError", "Max retries"),
-     "an archive was unavailable"),
-    (("MemoryError", "out of memory", "OutOfMemory", "CUDA error: out of memory", "Killed"), "out of memory"),
-    (("can't read the current candidate",), "a linked candidate could not be read"),
-    (("images not cached", "are not cached", "not on disk", "FileNotFoundError", "No such file"), "files not on disk"),
-    (("Timeout", "timed out", "KeyboardInterrupt", "interrupted", "cancel"), "timed out or was interrupted"),
-)
-
-
-def failure_reason(j, tail=None):
-    """Plain reason for a failed job, from a fixed list (2026-12-22 review: a raw error line carried a run name)."""
-    if tail is None:
-        tail = _log_tail(j, 40)
-    text = "\n".join(tail[-40:])
-    if j.get("rc") in (-9, 137) and "Killed" not in text:
-        return "stopped (killed, probably out of memory)"
-    for words, reason in REASONS:
-        if any(w in text for w in words):
-            return reason
-    return "stopped with an error"
-
-
-def _failed_text(j):
-    from .jobwords import describe
-    try:
-        what = describe(j)["title"]
-    except Exception:
-        what = "a job"
-    return what, f"{failure_reason(j)}. Details on the dashboard, job {j.get('id', '?')}."
-
-
-ESC = DATA / "autopilot" / "escalations"     # queue/ (requests, written here), reports/ (written by the host)
+ESC = DATA / "autopilot" / "escalations"     # asked/ (the user's Ask Claude requests), reports/ (written by the host)
 
 
 OFFLINE_MISSING = "files are not cached; not downloading"     # cli.py / multinight.py, --offline stop
@@ -505,7 +472,7 @@ def _log_tail(j, n=60):
 
 def expected_outcome(j):
     """A short daily-summary line when a 'failed' job is an expected answer, not a breakdown; else None.
-    These never escalate (user, 2026-12-19: the escalation queue filled with them)."""
+    These never go to handle_failure (user, 2026-12-19)."""
     if j.get("cmd") == "ades-link" and j.get("rc") == NOT_MEASURABLE:
         return "one night too faint to measure (S/N < 5), no draft; the link is probably not real"
     if j.get("cmd") == "ades-link" and j.get("rc") == IDENTIFIED_NOW:
@@ -519,27 +486,131 @@ def expected_outcome(j):
     return None
 
 
-def request_escalation(j, why, log=print):
-    """Ask the host-side escalation script (scripts/escalate.sh, run by the notify timer) to let Claude Code look into
-    a failed job and write a plain-language report. Report-only; capped per day on the host side. One per job.
-    Expected outcomes (expected_outcome) are never escalated."""
-    if expected_outcome(j):
+def _failed_text(j, tail):
+    """(what the job did, the line of the log that says most) in words that may leave this computer."""
+    from . import failures
+    from .jobwords import describe
+    try:
+        what = describe(j)["title"]
+    except Exception:
+        what = "a job"
+    return what, failures.public_key_line(tail)
+
+
+def push_once(cfg, state, sig, title, msg, log=print, priority=NORMAL):
+    """A push about trouble, at most once a day for the same trouble (sig). False: the user was told already."""
+    told, now = state.setdefault("trouble_pushed", {}), time.time()
+    for k in [k for k, t in told.items() if now - t > 86400]:
+        del told[k]
+    if sig in told:
+        return False
+    if notify(cfg, title, msg, log, priority):       # ntfy down: not told, so the next one tries again
+        told[sig] = now
+    return True
+
+
+TRIES_KEPT_S = 7 * 86400          # failures of the same command longer ago than this don't count as earlier tries
+
+
+def handle_failure(cfg, state, j, log=print):
+    """A job failed: name the cause (hunt/failures.py), plan another try where that helps, and tell the user. A push
+    only when they can do something; the rest is one line in the daily summary. Never starts Claude."""
+    from . import failures as F
+    if j["id"] in state.setdefault("failures_seen", []):
         return
-    q = ESC / "queue"
+    state["failures_seen"] = (state["failures_seen"] + [j["id"]])[-500:]
+    tail = _log_tail(j)
+    c = F.diagnose(j.get("rc"), tail)
+    what, line = _failed_text(j, tail)
+    now, tries = time.time(), state.setdefault("tries", {})
+    for k in [k for k, v in tries.items() if now - v[-1] > TRIES_KEPT_S]:
+        del tries[k]
+    key = json.dumps([j.get("cmd"), j.get("args")])
+    tries[key] = tries.get(key, []) + [now]
+    n, other = len(tries[key]), F.retried_by(j)
+    follow = j.get("cmd") == "followup-next"         # every piece has the same command: its own list counts the tries
+    if other:
+        again, last = f"It is tried again by itself ({other}).", n > 1 and not follow
+        if last:
+            again = ""
+    elif n <= len(c.retry):
+        at = now + 3600 * c.retry[n - 1]
+        state.setdefault("retry_queue", []).append(dict(job=j["id"], cmd=j["cmd"], args=j.get("args") or [],
+                                                        label=j.get("label") or "", at=at, code=c.code))
+        again, last = f"I'll try it again by myself (try {n + 1} of {len(c.retry) + 1}).", False
+    else:
+        again, last = ("It failed again, so I stopped trying." if c.retry else ""), True
+    push = c.push == "now" or (c.push == "after" and last and "[idle]" not in (j.get("label") or ""))
+    if push:
+        msg = f"{what}: {c.say}" + (f" The log says: {line}." if c is F.UNKNOWN and line else "") + \
+              f" {c.todo} {again}".rstrip() + f" On the dashboard: Jobs, job {j['id']}."
+        if push_once(cfg, state, F.signature(c, j.get("cmd"), tail), f"asteroid-hunt: {c.title}", msg, log,
+                     HIGH if c.push == "now" and c is not F.UNKNOWN else NORMAL):
+            return
+    digest(f"failed: {what}: {c.title}. {again}".rstrip() + f" (job {j['id']})", "job", log)
+
+
+def _ready(code, cfg, state, now):
+    """May a job that failed for this reason be tried again now?"""
+    from . import budget, gpulock
+    pause = budget.pause_until(state)
+    if pause and datetime.fromtimestamp(now, timezone.utc) < datetime.fromisoformat(pause):
+        return False
+    if code == "disk":
+        st = os.statvfs(str(DATA))
+        return st.f_bavail * st.f_frsize / 1e9 >= cfg.get("min_free_gb", DEFAULTS["min_free_gb"])
+    if code in ("gpu_memory", "gpu_driver"):
+        return gpulock.paused() is None and not gpulock.holder()
+    return True
+
+
+def run_retries(cfg, state, jobs, log=print):
+    """Put at most one failed job back in the queue, when its time has come and the reason is gone."""
+    now, left, started = time.time(), [], False
+    for r in state.get("retry_queue", []):
+        if any(j["id"] != r["job"] and j.get("cmd") == r["cmd"] and (j.get("args") or []) == r["args"]
+               and j["status"] in ("queued", "running", "done") and j["id"] > r["job"] for j in jobs):
+            log(f"retry of {r['job']}: already done again, dropped")
+        elif not started and now >= r["at"] and _ready(r["code"], cfg, state, now):
+            _api("/jobs", dict(cmd=r["cmd"], args=r["args"], label=r["label"]))
+            started = True
+            log(f"retry of {r['job']} ({r['code']}) queued")
+        else:
+            left.append(r)
+    state["retry_queue"] = left
+
+
+def ask_claude(j):
+    """The Ask Claude button (dashboard): leave a request for the host timer (scripts/ask_claude.sh). This is the ONLY
+    thing that makes Claude look at a job, and it only runs when the user presses the button."""
+    if j.get("status") != "failed":
+        raise ValueError(f"job {j['id']} is {j.get('status')}, not failed")
+    if (ESC / "reports" / f"{j['id']}.md").exists():
+        raise ValueError("there is a report about this job already")
+    q = ESC / "asked"
     q.mkdir(parents=True, exist_ok=True)
     f = q / f"{j['id']}.json"
-    if f.exists() or (ESC / "reports" / f"{j['id']}.md").exists():
-        return
-    logp = DATA / (j.get("log") or f"jobs/{j['id']}.log")
-    tail = ""
-    try:
-        tail = "\n".join(logp.read_text(errors="replace").splitlines()[-60:])
-    except OSError:
-        pass
-    f.write_text(json.dumps(dict(id=j["id"], cmd=j.get("cmd"), args=j.get("args"), label=j.get("label"), rc=j.get("rc"),
-                                 why=why, log=str(logp).replace(str(DATA), "$DATA_DIR"), tail=tail[-6000:],
-                                 requested=time.time()), indent=1))
-    log(f"escalation requested for job {j['id']} ({why})")
+    if not f.exists():
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(id=j["id"], cmd=j.get("cmd"), args=j.get("args"), label=j.get("label"),
+                                       rc=j.get("rc"), tail="\n".join(_log_tail(j))[-6000:],
+                                       log=f"$DATA_DIR/jobs/{j['id']}.log", requested=time.time()), indent=1))
+        tmp.replace(f)
+
+
+def failure_info(j, state=None):
+    """For the job page: the cause in plain words, the next try, and what Claude said if the user asked."""
+    from . import failures as F
+    tail = _log_tail(j)
+    c = F.diagnose(j.get("rc"), tail)
+    exp = expected_outcome(j)
+    state = _load(STATE, {}) if state is None else state
+    rep, req = ESC / "reports" / f"{j['id']}.md", ESC / "asked" / f"{j['id']}.json"
+    return dict(known=c is not F.UNKNOWN or bool(exp), title=c.title, say=exp or c.say, todo="" if exp else c.todo,
+                line=F.key_line(tail), retried_by=F.retried_by(j),
+                retry_at=next((r["at"] for r in state.get("retry_queue", []) if r["job"] == j["id"]), None),
+                report=rep.read_text(errors="replace") if rep.exists() else "",
+                asked=req.stat().st_mtime if req.exists() else None)
 
 
 def push_escalation_reports(cfg, state, log=print):
@@ -572,7 +643,6 @@ def notify_jobs(cfg, state, jobs, log=print):
         if (j.get("ended") or 0) < since:
             continue
         seen.add(j["id"])
-        dur = ((j.get("ended") or now) - (j.get("started") or now)) / 60
         what = j.get("label") or j["cmd"]
         exp = expected_outcome(j) if j["status"] == "failed" else None
         if exp:                      # an answer, not a breakdown (user, 2026-12-15 / 12-19: floods of FAILED pushes)
@@ -580,14 +650,12 @@ def notify_jobs(cfg, state, jobs, log=print):
             digest(f"{what}: {exp}", "job", log)
             continue
         if j["status"] == "done":                 # routine: daily summary only
-            kind = "test" if any(w in what.lower() for w in ("test", "[worker]", "validation")) else "job"
             first = (_job_summary(j) or "").split("\n")[0]
+            routine = any(w in what.lower() for w in ("test", "[worker]", "validation"))
+            kind = "test" if routine and not first.startswith("night not searched") else "job"
             digest(f"{what}: {first}" if first else what, kind, log)
         else:
-            plain, why = _failed_text(j)          # no raw label or log line: run names hold the field's position
-            notify(cfg, f"asteroid-hunt: FAILED: {plain}", f"{dur:.0f} min. {why}", log, NORMAL)
-        if j["status"] == "failed" and j.get("rc") != 3 and not j.get("cancel_requested"):
-            request_escalation(j, "job failed", log)
+            handle_failure(cfg, state, j, log)
     state["manual_jobs_notified"] = sorted(seen)[-500:]
 
 
@@ -749,6 +817,12 @@ def _notify_tick(log):
     try:
         jobs = _api("/jobs")
         notify_jobs(cfg, state, jobs, log)
+        run_retries(cfg, state, jobs, log)
+        try:
+            from . import newnights
+            newnights.check(cfg, state, log)
+        except Exception as e:
+            log(f"count of new nights: {e!r}")
         send_digest(cfg, state, log)
         refresh_site(jobs, log)
         from . import idle
@@ -802,15 +876,11 @@ def _tick(log, dry):
         if j["status"] in ("failed", "done") and j["id"] not in seen_jobs and "[autopilot]" in (j.get("label") or ""):
             seen_jobs.add(j["id"])
             if j["status"] == "failed" or (j.get("rc") not in (0, None)):
-                if j.get("rc") == 3:
-                    notify(cfg, "asteroid-hunt: archive unavailable",
-                           "NOIRLab archive reported a problem; all downloads from it pause for 24 h.", log, QUIET)
-                elif expected_outcome(j):                 # an answer, not a breakdown: daily summary only
-                    digest(f"{j.get('label')}: {expected_outcome(j)}", "job", log)
+                if expected_outcome(j):                 # an answer, not a breakdown: daily summary only
+                    if j["id"] not in state.get("manual_jobs_notified", []):       # notify_jobs did it already
+                        digest(f"{j.get('label')}: {expected_outcome(j)}", "job", log)
                 else:
-                    plain, why = _failed_text(j)
-                    notify(cfg, "asteroid-hunt: job failed", f"{plain} (started by the autopilot): {why}", log)
-                    request_escalation(j, "autopilot job failed", log)
+                    handle_failure(cfg, state, j, log)
     state["jobs_seen"] = sorted(seen_jobs)[-500:]
 
     if not cfg["enabled"]:
@@ -831,7 +901,9 @@ def _tick(log, dry):
         return
     st = os.statvfs(str(DATA))
     if st.f_bavail * st.f_frsize / 1e9 < cfg["min_free_gb"]:
-        notify(cfg, "asteroid-hunt: disk almost full", "Autopilot stopped queueing new fields.", log, HIGH)
+        push_once(cfg, state, "disk almost full", "asteroid-hunt: disk almost full",
+                  f"Less than {cfg['min_free_gb']} GB is free on the data drive, so no new nights are searched. Please free "
+                  "some space; it goes on by itself after that.", log, HIGH)
         _save(STATE, state)
         return
 

@@ -203,7 +203,7 @@ class LinkIdentity(TempCase):
         measure.assert_not_called()
         self.assertFalse((self.data / "ades_drafts").exists())
         job["rc"], job["status"] = cli.STALE_NOW, "failed"
-        self.assertTrue(A.expected_outcome(job))               # daily summary, not a FAILED push or an escalation
+        self.assertTrue(A.expected_outcome(job))               # daily summary, not a failure
         # the claim is dropped; the stale link stays silent until `link` makes it afresh, then it is judged again
         A._unclaim_stale_link(job, state, lambda *x: None)
         self.assertNotIn(KEY, state["links_notified"])

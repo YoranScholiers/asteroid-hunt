@@ -673,6 +673,10 @@ def _max_displacement(A, shape):
     return float(np.max(np.hypot(*(c @ A.T - c[:, :2]).T)))
 
 
+class NoCalibration(ValueError):
+    """No image of the night has a brightness calibration (2021-09-07): nothing to search, and the same next time."""
+
+
 def scale_missing_zp(res, names, log=print, min_ref=5, max_ref=40, max_dzp=1.5, max_rms=0.3, n_check=5):
     """Exposures whose CP calibration failed (no MAGZERO) are rescued with the stars, against a template of
     the calibrated exposures:
@@ -925,6 +929,8 @@ def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, 
     n_listed = len(exposures)
     n_nozp = sum(no_zp)
     res, bad_zp = scale_missing_zp(res, [e["name"] for e, _ in ok], log=log)
+    if res and len(bad_zp) == len(res):
+        raise NoCalibration(f"none of the {len(res)} images has a brightness calibration (MAGZERO)")
     if quality:       # rescued exposures were measured in counts: same flux scale as the others
         quality = [clouds.scaled(q, 10 ** (-0.4 * (r[4] - ZP_COMMON))) if m and np.isfinite(r[4]) else q
                    for q, r, m in zip(quality, res, no_zp)]

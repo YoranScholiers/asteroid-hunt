@@ -677,6 +677,15 @@ class Jobs:
         self.wake.set()
         return j
 
+    def again(self, jid):
+        """Dashboard "Try again": the same command as a new job. A job of the work server becomes an ordinary one: the
+        worker agent holds no download permit for it, so it has to ask for its own (hunt/budget.py)."""
+        from .worker import LABEL_TAG
+        j = self.get(jid)
+        if j["status"] not in ("failed", "interrupted", "cancelled"):
+            raise ValueError(f"job {jid} is {j['status']}: nothing to try again")
+        return self.submit(j["cmd"], j["args"], (j.get("label") or "").removeprefix(LABEL_TAG).strip())
+
     def _worker(self):
         while True:
             with self.lock:
@@ -748,6 +757,7 @@ def automation():
     return dict(
         autopilot=dict({k: cfg.get(k) for k in AUTOPILOT_SHOWN}, paused=paused, pause_until=pause if paused else None,
                        nights_today=st.get("nights_queued", {}).get(today, 0), last_tick=st.get("last_tick")),
+        exam=st.get("exam"),               # new nights for the junk checker's exam (hunt/newnights.py)
         followup=dict(counts=counts, items=[dict({k: i.get(k) for k in fields if k in i}, current=Q._current(q, i))
                                             for i in shown],
                       runs={r: v.get("state") for r, v in q.get("runs", {}).items()},
@@ -934,6 +944,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, clean(read_table(lf)[0]) if lf.exists() else [])
         if path == "/api/jobs":
             return self._send(200, [with_about(j) for j in list(reversed(JOBQ.all()))[:200]])
+        if path.startswith("/api/jobs/") and path.endswith("/failure"):
+            from . import autopilot as A
+            j = JOBQ.get(path.split("/")[3])
+            return self._send(200, A.failure_info(j) if j["status"] == "failed" else {})
         if path == "/api/job-help":
             from .jobwords import help_list
             return self._send(200, help_list())
@@ -987,6 +1001,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, JOBQ.cancel(path.split("/")[3]))
             if path.startswith("/api/jobs/") and path.endswith("/front"):
                 return self._send(200, JOBQ.front(path.split("/")[3]))
+            if path.startswith("/api/jobs/") and path.endswith("/again"):
+                return self._send(200, JOBQ.again(path.split("/")[3]))
+            if path.startswith("/api/jobs/") and path.endswith("/ask-claude"):
+                from . import autopilot as A
+                j = JOBQ.get(path.split("/")[3])
+                A.ask_claude(j)
+                return self._send(200, A.failure_info(j))
             if path == "/api/needs/hold":
                 return self._send(200, set_hold(body.get("keys"), bool(body.get("on", True)), body.get("reason", "")))
             if path == "/api/gpu":

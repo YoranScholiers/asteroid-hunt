@@ -139,13 +139,13 @@ const pages = {};
 // Sanity checks are information, not to-dos. Three kinds:
 //  caution: the data is harder than usual, so trust single-night candidates of this run less
 //  auto:    a check could not run (service down); the pipeline/autopilot retries it by itself
-//  look:    something unexplained that Claude/the maintainer should look into (not the user)
+//  look:    something unexplained: worth a closer look, not urgent
 const FLAG_KIND = {background:"caution", many_candidates:"caution", odd_directions:"caution", weak_candidates:"caution",
   rate_edge:"caution", search_limit:"caution", exposures_dropped:"caution", few_epochs:"caution",
   identity_check_incomplete:"auto", not_identity_checked:"auto", known_check_failed:"auto", exposures_rescued:"auto",
   incomplete:"auto", known_missed:"look"};
 const KIND_TXT = {caution:"caution: trust single-night candidates here less", auto:"being handled automatically",
-  look:"for Claude to look into"};
+  look:"worth a closer look"};
 const flagKind = f => f.reviewed ? "reviewed" : (FLAG_KIND[f.code] || (f.level === "warn" ? "caution" : "auto"));
 KIND_TXT.reviewed = "looked into (explained)";
 const checksCell = r => {
@@ -568,6 +568,7 @@ pages.job = async (app, id) => {
     <button class="danger" id="cancel">Cancel</button><a class="btn" href="#/jobs">← all jobs</a></div>
     <div style="margin:12px 0">${jobWords(j)}${jobStory(j.about)}${(j.about?.notes||[]).length ? `<ul class="small" style="margin:6px 0 0 0">${j.about.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}</div>
     <details><summary class="mute small">exact command</summary><div class="cmd" style="margin:6px 0 12px">python -m hunt ${esc(j.cmd)} ${esc(j.args.join(" "))}</div></details>
+    <div id="fail"></div>
     <div id="links" class="row" style="margin-bottom:8px"></div><pre class="log" id="log"></pre>`;
   const upd = async () => {
     const k = await draw(); if (!k) return;
@@ -578,6 +579,24 @@ pages.job = async (app, id) => {
     const runArg = (k.cmd === "revet" || k.cmd === "ades") ? k.args[0] : null;
     setHTML($("#links"), runArg ? `<a href="#/run/${encodeURIComponent(runArg)}">open run ${esc(runArg)} →</a>` : "");
   };
+  // a failed job: what went wrong in plain words, and what can be done (hunt/failures.py)
+  const fail = async () => {
+    let F; try { F = await api(`/api/jobs/${id}/failure`); } catch (e) { return; }     // the log below still shows
+    if (!F.title) return;
+    const next = F.retry_at ? `It is tried again by itself (${F.retry_at*1000 > Date.now() ? "after " + when(F.retry_at) : "as soon as possible"}).`
+      : F.retried_by && F.retried_by !== "the follow-up list" ? `${F.retried_by[0].toUpperCase() + F.retried_by.slice(1)} normally tries this once more by itself.` : "";
+    const late = F.asked && Date.now()/1000 - F.asked > 1800;
+    if (!setHTML($("#fail"), `<div class="card" style="margin-bottom:12px"><div class="k">What went wrong</div>
+      <p><b>${esc(F.title[0].toUpperCase() + F.title.slice(1))}.</b> ${esc(F.say)} ${esc(F.todo)} ${esc(next)}</p>
+      ${F.line ? `<p class="small mute">The log says: ${esc(F.line)}</p>` : ""}
+      <div class="row"><button id="again" title="start the same job once more">Try again</button>
+      ${F.report ? "" : F.asked ? `<span class="small">Claude was asked ${ago(F.asked)}. The report appears here, usually within 15 minutes.${late ? ` <span class="warnc">This takes long: is the computer's timer asteroid-ask-claude on?</span>` : ""}</span>`
+        : `<button id="ask" title="Claude reads the log and writes a short report; it can't change anything">Ask Claude</button><span class="small mute">optional, uses your Claude plan</span>`}</div>
+      ${F.report ? `<details open style="margin-top:10px"><summary>Claude's report</summary><div class="small" style="white-space:pre-wrap;margin-top:6px">${esc(F.report)}</div></details>` : ""}</div>`)) return;
+    $("#again").onclick = async () => { try { const n = await api(`/api/jobs/${id}/again`, {}); location.hash = `#/job/${n.id}`; } catch (e) { alert(e.message); } };
+    if ($("#ask")) $("#ask").onclick = async () => { try { await api(`/api/jobs/${id}/ask-claude`, {}); } catch (e) { alert(e.message); } fail(); };
+  };
+  await fail(); every(10000, fail);
   $("#cancel").onclick = async () => { if (confirm("Cancel this job?")) { await api(`/api/jobs/${id}/cancel`, {}); upd(); } };
   $("#front").onclick = async () => { try { await api(`/api/jobs/${id}/front`, {}); } catch (e) { alert(e.message); } upd(); };
   await upd(); every(4000, upd);
@@ -591,7 +610,7 @@ pages.automation = async (app) => {
     worker (every 5 minutes) takes one small piece of that queue at a time, with a pause between pieces, so the archives
     only ever see one small download. Buttons here do the same steps by hand; the safety limits stay.</p>
     <div class="row"><span id="amsg" class="small"></span></div>
-    <div class="grid"><div class="card" id="ap"></div><div class="card" id="fu"></div></div>
+    <div class="grid"><div class="card" id="ap"></div><div class="card" id="fu"></div><div class="card" id="exam" hidden></div></div>
     <h3>Follow-up pieces</h3>
     <p class="small mute">A follow-up checks each unknown lead of a run on other nights. Round 1 first picks which nights
     (within 3 days) have pictures of the same sky, then looks there one piece at a time. Leads found again get round 2:
@@ -629,6 +648,13 @@ pages.automation = async (app) => {
       ${Object.keys(F.failed_by_run||{}).length ? `<p class="small warnc">Some pieces failed twice and were left out, so these follow-ups may be incomplete:
         ${Object.entries(F.failed_by_run).map(([r,n]) => `<a href="#/run/${encodeURIComponent(r)}">${esc(r)}</a> (${n})`).join(", ")}. Retry them below.</p>` : ""}
       <p class="small mute">Add a run from its page (“Add to follow-up”). Runs: ${Object.values(F.runs).filter(s => s === "A" || s === "B").length} in progress, ${Object.values(F.runs).filter(s => s === "done").length} finished${Object.values(F.runs).filter(s => s === "stale").length ? `, ${Object.values(F.runs).filter(s => s === "stale").length} stopped because their candidates changed (a revet starts them again; or “Add to follow-up”)` : ""}.</p>`);
+    const X = A.exam;
+    $("#exam").hidden = !X;
+    if (X) setHTML($("#exam"), `<div class="k">Exam for the junk checker</div>
+      <p><b>${X.nights}</b> of ${X.need_nights} new nights · <b>${X.known}</b> of ${X.need_known} known asteroids</p>
+      <p class="small">${X.enough ? "There is enough for the exam." : X.nights >= X.need_nights && X.known >= X.need_known ? "Enough nights, but test searches on them are still missing (both kinds are needed)." : "Still collecting: the autopilot brings in new nights by itself."}
+       Test searches on them: ${X.fakes} planted fakes found, ${X.shuffled} false leads from shuffled times.</p>
+      <p class="small mute">Counted ${ago(X.at)}. The exam never starts by itself. You decide.</p>`);
     const rows = F.items;
     setHTML($("#items"), table(rows, [{t:"#",k:"key"},{t:"status",f:i=>badge(i.status)},
       {t:"run",f:i=>`<a href="#/run/${encodeURIComponent(i.run)}">${esc(i.run)}</a>`},{t:"what",f:where},

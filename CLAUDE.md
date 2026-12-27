@@ -65,12 +65,23 @@ to operate the project and the rules that are not in the README. Private/infra n
   `decam-batch`) gives each object seen on >= 2 nights a PRELIMINARY orbit from its track fits (hunt/orbit.py;
   links.ecsv orbit_* columns, /data/links/orbits/). Class ends in "?" when Find_Orb's U >= 9 (barely constrained).
   Measured astrometry: `python -m hunt orbit <ades.psv> [...]`. Orbits of unconfirmed objects are never published.
-- **Escalation v1** (2026-12-14): failed jobs (not archive outages/cancels) write a request to
-  /data/autopilot/escalations/queue/; host timer `asteroid-escalate.timer` (10 min) runs `scripts/escalate.sh`:
-  `claude -p` with READ-ONLY tools (no Edit/Write/web), 15 min cap, max 2 reports/day, one per job; the report
-  (escalations/reports/<job>.md) is pushed to ntfy by `autopilot notify`. Report-only: fixes are done in a normal session.
-  Expected outcomes never escalate (`autopilot.expected_outcome`, 2026-12-19): ades-link rc 4 and `--offline` stops with
-  images not cached go to the daily summary. Stale requests are moved (never deleted) to escalations/skipped_<date>/.
+- **Failed jobs, without Claude** (user, 2026-12-27: saves usage, and nothing may depend on Claude). NOTHING starts Claude
+  by itself; don't add anything that does. `hunt/failures.py` names the cause from the end of the log (`CAUSES`, from the
+  failures that really happened); `autopilot.handle_failure` plans new tries (state.json `retry_queue`, run by
+  `run_retries` in the notify tick once `_ready`; jobs that a list already repeats, `failures.retried_by`, are left to
+  that list) and pushes only what the user can act on: disk full, graphics driver, memory still short after the retry,
+  and unknown failures (with `public_key_line`), each at most once a day (`trouble_pushed`). The rest: daily summary.
+  Expected answers (`expected_outcome`: ades-link rc 4-6, `--offline` with images not cached): daily summary.
+  New cause = an entry in CAUSES with words from a real log + a case in tests/test_failures.py.
+  Job page: what went wrong, **Try again**, **Ask Claude** (`autopilot.ask_claude` writes escalations/asked/<job>.json;
+  host timer `asteroid-ask-claude`, 1 min, `scripts/ask_claude.sh`: read-only `claude -p`, 15 min, report on the job page
+  + push). The old automatic queue (escalations/queue/) is no longer read or written.
+- **New nights for the junk checker's exam** (`hunt/newnights.py`, 2026-12-27): counted once a day at 08:00 by the notify
+  tick (Automation page), one push when there are enough (>= 6 nights > 4 days from every used night, >= 150 known
+  asteroids, and at least one test with planted fakes and one with shuffled times, as run_exam.py wants; rules in leadcheck/exam/frozen/RULES.txt). Counts only: the user decides whether the exam runs. Open:
+  `idle.tasks` makes such tests only for decam-run/decam-batch searches, not for `decam-night`, so new nights get none.
+- A night without any brightness calibration (`decam.NoCalibration`, 2021-09-07) ends `decam-night` with rc 0 and the line
+  "night not searched: ...", so the work server doesn't hand it (and its download) to another computer.
 - Dashboard **Reports** page (`#/reports`): ADES drafts (multi-night from `ades-link` in /data/ades_drafts, single-night
   in runs/*/ades) with copy buttons and orbit; registered submissions (`hunt/submissions.py`, /data/submissions.json)
   with MPC WAMO status, looked up read-only at most once per 20 h (cache /data/mpc_cache/wamo.json; the button forces
@@ -334,7 +345,7 @@ to operate the project and the rules that are not in the README. Private/infra n
   (10) apart, <= followup_items_per_day (48), not while paused. Failed item: retried once, then 'failed'. Since 2026-12-15 one followup-next job does pieces back to back while they
   download nothing (`fuqueue.run_chain`, config `followup_chain_min`=20); a piece that downloaded or finished a stage
   ends the job, and the gap applies again.
-  `decam-autofollow` stays for manual use. Since 2026-12-15 (user: too many notifications) finished jobs, tests and follow-up results are NOT pushed: they go to /data/autopilot/digest.jsonl and ONE quiet 'daily summary' after 08:00 (config `timezone`); pushed at once are only failures, multi-night objects, MPC status changes, disk full and Claude's reports. Notifications have ntfy priorities: URGENT only for a two-night object with
+  `decam-autofollow` stays for manual use. Since 2026-12-15 (user: too many notifications) finished jobs, tests and follow-up results are NOT pushed: they go to /data/autopilot/digest.jsonl and ONE quiet 'daily summary' after 08:00 (config `timezone`); pushed at once are only failures the user can act on ("Failed jobs, without Claude"), multi-night objects, MPC status changes, disk full and reports the user asked Claude for. Notifications have ntfy priorities: URGENT only for a two-night object with
   every check answered (not our own submission), HIGH for incomplete checks / links / MPC status, QUIET for routine
   results (controls, leads identified on the other night = validation). Discovery-night rows in other filters never
   count as a second night (new_two_night night0).

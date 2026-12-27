@@ -1115,6 +1115,9 @@ def cmd_decam_night(a):
             except D.ArchiveDown as e:
                 print(f"!! NOIRLab archive unavailable ({e}); stopping.", flush=True)
                 sys.exit(3)
+            except D.NoCalibration as e:         # the same for every detector, and next time: a finished answer, so
+                print(f"night not searched: {e}", flush=True)       # no other computer downloads the night again
+                return
             except (Exception, SystemExit) as e:      # e.g. too few exposures on this CCD: the others go on
                 failed.append(name)
                 print(f"!! {name} failed: {e!r}", flush=True)
@@ -1175,7 +1178,7 @@ def cmd_colour_image(a):
 
 def cmd_decam_autofollow(a):
     """Automatic two-stage follow-up (hunt/followup.py auto) of one or more runs; a run that fails is recorded
-    (run.json followup_auto.error) so the autopilot does not retry it forever; the job then fails (escalation)."""
+    (run.json followup_auto.error) so the autopilot does not retry it forever; the job then fails."""
     from . import followup as F
     from .decam import ArchiveDown
     failed = []

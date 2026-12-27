@@ -103,7 +103,6 @@ class TestNotMeasurable(unittest.TestCase):
                      started=1.0, ended=2.0, log="jobs/j2.log")]
         with mock.patch.object(autopilot, "notify", lambda cfg, t, m, log, p=None: pushed.append(t)), \
                 mock.patch.object(autopilot, "digest", lambda m, k, log: digested.append(m)), \
-                mock.patch.object(autopilot, "request_escalation", lambda *a: None), \
                 mock.patch.object(autopilot, "_job_summary", lambda j: ""):
             autopilot.notify_jobs({}, {"notify_jobs_since": 0}, jobs, log=lambda m: None)
         self.assertEqual(len(pushed), 1)              # only the real failure (rc 1)

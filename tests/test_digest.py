@@ -20,11 +20,11 @@ class TestDigest(TempCase):
         jobs = [dict(id="1", status="done", cmd="cfht-run", label="new data: CFHT M67", started=now - 60, ended=now),
                 dict(id="2", status="done", cmd="revet", label="streak-aware vetting test: x", started=now, ended=now),
                 dict(id="3", status="failed", cmd="photcal", label="photcal x", started=now, ended=now, rc=1)]
-        with mock.patch.object(A, "_job_summary", return_value="400 candidates"), \
-                mock.patch.object(A, "request_escalation"):
+        with mock.patch.object(A, "_job_summary", return_value="400 candidates"):
             A.notify_jobs({}, state, jobs, log=lambda *a: None)
         # plain words from the command, never the raw label (labels can hold run names, 2026-12-22)
-        self.assertEqual([t for t, _, _ in self.sent], ["asteroid-hunt: FAILED: Calibrate brightness"])
+        self.assertEqual([t for t, _, _ in self.sent], ["asteroid-hunt: a job failed, reason unknown"])
+        self.assertIn("Calibrate brightness", self.sent[0][1])
         # the summary: once a day, after 08:00 local time, one quiet message
         from datetime import datetime
         from zoneinfo import ZoneInfo
@@ -43,7 +43,7 @@ class TestDigest(TempCase):
 
 
 class TestExpectedOutcomes(TempCase):
-    """User, 2026-12-19: expected answers (ADES rc 4, --offline with images not cached) never escalate."""
+    """User, 2026-12-19: expected answers (ADES rc 4, --offline with images not cached) are no failures."""
     def setUp(self):
         super().setUp()
         self.root, self.sent = self.tmp, []
@@ -56,27 +56,21 @@ class TestExpectedOutcomes(TempCase):
         return dict(id=id, cmd=cmd, rc=rc, status="failed", label=label, log=f"jobs/{id}.log",
                     started=time.time(), ended=time.time())
 
-    def queued(self):
-        q = self.root / "esc" / "queue"
-        return sorted(f.stem for f in q.glob("*.json")) if q.exists() else []
-
-    def test_expected_never_escalate_real_failures_do(self):
+    def test_expected_goes_to_the_summary_real_failures_are_handled(self):
         ades = self.job("a", "ades-link", 4, "fewer than two nights with measurable positions: no combined draft\n",
                         "[autopilot] ADES draft")
         off = self.job("o", "decam-run", 1, "76 exposures\n--offline: 3 files are not cached; not downloading\n")
-        real = self.job("r", "decam-run", 1, "torch.OutOfMemoryError: CUDA out of memory.\n")
+        real = self.job("r", "decam-run", 1, "IndexError: list index out of range\n")
         self.assertIn("too faint", A.expected_outcome(ades))
         self.assertIn("3 files are not cached", A.expected_outcome(off))
         self.assertIsNone(A.expected_outcome(real))
-        for j in (ades, off, real):
-            A.request_escalation(j, "job failed", log=lambda *a: None)
-        self.assertEqual(self.queued(), ["r"])
         # through the notify path: expected ones go to the summary, the real one is pushed
-        A.notify_jobs({}, dict(notify_jobs_since=0), [dict(off, id="o2", log="jobs/o.log"), dict(real, id="r2", log="jobs/r.log")],
+        state = dict(notify_jobs_since=0)
+        A.notify_jobs({}, state, [dict(off, id="o2", log="jobs/o.log"), dict(real, id="r2", log="jobs/r.log")],
                       log=lambda *a: None)
         self.assertEqual(len(self.sent), 1)
-        self.assertIn("r2", self.queued())
-        self.assertNotIn("o2", self.queued())
+        self.assertEqual(state["failures_seen"], ["r2"])
+        self.assertFalse((self.root / "esc").exists())                  # nothing asks Claude by itself
         self.assertIn("offline, nothing downloaded", (self.root / "digest.jsonl").read_text())
 
 
