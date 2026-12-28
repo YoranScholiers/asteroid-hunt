@@ -1103,9 +1103,11 @@ def cmd_decam_night(a):
         except D.ArchiveDown as e:
             print(f"!! NOIRLab archive unavailable ({e}); stopping.", flush=True)
             sys.exit(3)
-    failed = []
+    failed, empty = [], []
     for ccd in ccds:
         for mode in modes:
+            if ccd in empty:
+                continue
             o = _decam_unit_opts(a, mode)
             name = night_run_names(a.night, a.ra, a.dec, [ccd], [mode], a.suffix)[0]
             print(f"=== {name}", flush=True)
@@ -1122,12 +1124,19 @@ def cmd_decam_night(a):
             except D.NoCalibration as e:         # the same for every detector, and next time: a finished answer, so
                 print(f"night not searched: {e}", flush=True)       # no other computer downloads the night again
                 return
+            except D.EmptyImages as e:           # this detector only, at any speed; also a finished answer
+                print(f"detector {ccd} not searched: {e}", flush=True)
+                empty.append(ccd)
             except (Exception, SystemExit) as e:      # e.g. too few exposures on this CCD: the others go on
                 failed.append(name)
                 print(f"!! {name} failed: {e!r}", flush=True)
-    print(f"night done: {len(ccds) * len(modes) - len(failed)} of {len(ccds) * len(modes)} searches"
-          + (f"; failed: {failed}" if failed else ""), flush=True)
-    if failed and len(failed) == len(ccds) * len(modes):
+    if empty and len(empty) == len(ccds):
+        print("night not searched: the images of every detector are empty", flush=True)
+        return
+    n = (len(ccds) - len(empty)) * len(modes)
+    print(f"night done: {n - len(failed)} of {n} searches" + (f"; failed: {failed}" if failed else "")
+          + (f"; detectors without usable images: {empty}" if empty else ""), flush=True)
+    if failed and len(failed) == n:
         sys.exit(1)
 
 

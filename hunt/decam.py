@@ -679,6 +679,11 @@ class NoCalibration(ValueError):
     """No image of the night has a brightness calibration (2021-09-07): nothing to search, and the same next time."""
 
 
+class EmptyImages(ValueError):
+    """The images of this detector have no usable pixels left, so no depth: nothing to search (2021-09-07, RA 311.3:
+    16 searches ended as 'finished, 0 leads' and their tests crashed on a depth of nan)."""
+
+
 def scale_missing_zp(res, names, log=print, min_ref=5, max_ref=40, max_dzp=1.5, max_rms=0.3, n_check=5):
     """Exposures whose CP calibration failed (no MAGZERO) are rescued with the stars, against a template of
     the calibrated exposures:
@@ -940,8 +945,11 @@ def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, 
     if bad_zp:
         ok = [x for k, x in enumerate(ok) if k not in set(bad_zp)]
         res = [r for k, r in enumerate(res) if k not in set(bad_zp)]
-    return stack_from_res([e["name"] for e, _ in ok], res, ref_hdr, shape, log, max_epochs=max_epochs,
-                          static_frac=static_frac, bkg_mesh=bkg_mesh, mask_grow=mask_grow, drop_noisy=drop_noisy, quality=quality,
-                          label="DECam", unit=f"CCD {ccdnum}",
-                          pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam", t0=t0,
-                          info=dict(exposures_listed=n_listed, exposures_rescued=n_nozp - len(bad_zp)))
+    st = stack_from_res([e["name"] for e, _ in ok], res, ref_hdr, shape, log, max_epochs=max_epochs,
+                        static_frac=static_frac, bkg_mesh=bkg_mesh, mask_grow=mask_grow, drop_noisy=drop_noisy, quality=quality,
+                        label="DECam", unit=f"CCD {ccdnum}",
+                        pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam", t0=t0,
+                        info=dict(exposures_listed=n_listed, exposures_rescued=n_nozp - len(bad_zp)))
+    if not np.isfinite(st.maglim).any():
+        raise EmptyImages(f"the {len(res)} images left of CCD {ccdnum} are empty (no pixels to measure)")
+    return st

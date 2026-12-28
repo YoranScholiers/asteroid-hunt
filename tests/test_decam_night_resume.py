@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hunt import cli
+from hunt import cli, decam as D
 
 
 class TestResume(unittest.TestCase):
@@ -50,6 +50,22 @@ class TestResume(unittest.TestCase):
                 (Path(d) / n / "candidates.ecsv").write_text("")
             cli.cmd_decam_night(self.args())
         self.assertEqual(ran, ["decam_2019-09-01_348.7_-6.0_c35", "decam_2019-09-01_348.7_-6.0_c35_mba"])
+
+    def test_detector_with_empty_images(self):
+        """Its other speeds are not tried, the other detectors are; a finished answer (no exit code)."""
+        import contextlib, io
+        for bad in ({"c28"}, {"c28", "c35"}):
+            ran, out = [], io.StringIO()
+
+            def run(*a):
+                ran.append(a[-1])
+                if any(b in a[-1] for b in bad):
+                    raise D.EmptyImages("empty")
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "RUNS", Path(d)), \
+                    mock.patch.object(cli, "run_decam", run), contextlib.redirect_stdout(out):
+                cli.cmd_decam_night(self.args())
+            self.assertEqual(len(ran), 4 - len(bad))
+            self.assertIn("night not searched" if len(bad) == 2 else "night done: 2 of 2", out.getvalue())
 
     def test_backup_before_redo(self):
         with tempfile.TemporaryDirectory() as d:

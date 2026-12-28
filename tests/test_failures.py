@@ -21,6 +21,8 @@ REAL = [      # (exit code, end of the log, cause)
         "not complete: nothing changed", "lookup"),
     (1, "DECam: 40 exposure(s) without MAGZERO and only 0 calibrated: skipped\nDECam: image cleaning: standard\n!! x "
         "failed: ValueError('need at least one array to stack')\nnight done: 0 of 16 searches", "no_calibration"),
+    (1, "    raise EmptyImages(\nhunt.decam.EmptyImages: the 9 images left of CCD 27 are empty (no pixels to measure)",
+     "empty_images"),
     (1, "76 exposures\n--offline: 3 files are not cached; not downloading", "not_saved"),
     (1, "--offline: the image list of 2031-02-03 is not cached; not asking the archive", "not_saved"),
     (1, "no recovered rows with positions for #118 on 2031-02-03 in recovery_colours.ecsv", "no_measurements"),

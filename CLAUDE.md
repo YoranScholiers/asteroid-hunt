@@ -86,7 +86,8 @@ to operate the project and the rules that are not in the README. Private/infra n
   answered its run.json `mpc_check` becomes complete, so the autopilot may then start its follow-up (downloads, usual limits).
   JPL never answered for 2013-2016 nights (400 s limit): `mpc._ask_jpl` splits those questions.
 - A night without any brightness calibration (`decam.NoCalibration`, 2021-09-07) ends `decam-night` with rc 0 and the line
-  "night not searched: ...", so the work server doesn't hand it (and its download) to another computer.
+  "night not searched: ...", so the work server doesn't hand it (and its download) to another computer. A detector whose
+  images are empty (`decam.EmptyImages`, depth nan) is left out the same way: "detector N not searched".
 - Dashboard **Reports** page (`#/reports`): ADES drafts (multi-night from `ades-link` in /data/ades_drafts, single-night
   in runs/*/ades) with copy buttons and orbit; registered submissions (`hunt/submissions.py`, /data/submissions.json)
   with MPC WAMO status, looked up read-only at most once per 20 h (cache /data/mpc_cache/wamo.json; the button forces
