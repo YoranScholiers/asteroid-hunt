@@ -77,10 +77,11 @@ def search(cfg, name, *extra):
 
 
 def tracks(run):
-    """Every separate track that passed the cuts, known or not (duplicates of a stronger track left out)."""
+    """Every separate track that passed the cuts, known or not (duplicates of a stronger track left out).
+    UNCHECKED = passed, but the services that name known asteroids did not answer."""
     from astropy.table import Table
     t = Table.read(run / "candidates.ecsv")
-    keep = [r for r in t if r["status"] in ("PASS", "KNOWN") and not int(r["alias_of"] or 0)]
+    keep = [r for r in t if r["status"] in ("PASS", "KNOWN", "UNCHECKED") and not int(r["alias_of"] or 0)]
     return [dict(id=int(r["id"]), name=str(r["known"] or ""),
                  **{k: float(r[k]) for k in ("lh", "mag", "ra_mid", "dec_mid", "mjd_mid", "ra_rate", "dec_rate")})
             for r in keep]

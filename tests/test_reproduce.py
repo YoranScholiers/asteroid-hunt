@@ -38,6 +38,17 @@ class TestCompare(unittest.TestCase):
                 self.assertEqual(len(bad), 1, bad)
                 self.assertIn(what, bad[0])
 
+    def test_same_tracks_when_the_name_services_are_down(self):
+        """2026-12-28: SkyBoT and JPL were both down, the tracks were marked UNCHECKED and all five asteroids 'NOT found'."""
+        import tempfile
+        from pathlib import Path
+        from astropy.table import Table
+        row = dict(alias_of=0, known="", lh=20.0, mag=22.0, ra_mid=150.0, dec_mid=2.0, mjd_mid=57064.36, ra_rate=-30.0, dec_rate=5.0)
+        with tempfile.TemporaryDirectory() as d:
+            Table([dict(row, id=1, status="UNCHECKED"), dict(row, id=2, status="DUP", alias_of=1),
+                   dict(row, id=3, status="low")]).write(Path(d) / "candidates.ecsv")
+            self.assertEqual([t["id"] for t in self.R.tracks(Path(d))], [1])
+
     def test_track_is_matched_at_the_same_moment(self):
         """A repeat may describe the track at another mid-time: the motion between the two is taken along."""
         w = self.cfg["objects"][0]

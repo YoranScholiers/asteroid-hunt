@@ -105,7 +105,8 @@ stars (0.2″ different). The other four were identical.
 - **Fixed:** the images, the settings, the random numbers of the tests, and the versions of all Python libraries
   (`requirements-worker.lock`), KBMOD, Find_Orb and the base system image (`Dockerfile`).
 - **Not fixed:** Ubuntu's own packages are the current ones at the time you build. Names of known asteroids come from
-  live services (SkyBoT, or JPL when it is down) and the brightness check from VizieR; the comparison needs neither of them.
+  live services (SkyBoT, or JPL when it is down) and the brightness check from VizieR; the comparison needs neither of them (tested
+  without internet). When SkyBoT and JPL are both down, each search waits up to 7 minutes for them, then goes on without names.
 
 ## What we tested
 
