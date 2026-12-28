@@ -39,6 +39,7 @@ MIN_RATE = 6.0             # "/h: asteroid leads (cross-CCD); slower leads stay 
 OUT = "recovery_followup.ecsv"
 BROAD = ("g", "r", "i", "z", "Y", "VR")
 AUTO_DAYS, WIDE_DAYS = 3, 7
+POINTING_TRIES = 3      # images asked for their sky position (one small archive query each) before a night is skipped
 AUTO_GROUPS, AUTO_EXP = 4, 20          # stage A cap per run: <= 80 CCD downloads
 WIDE_GROUPS = 8                        # stage B cap per run (only for leads found again)
 MATCH_ARCSEC = 5.0
@@ -207,8 +208,11 @@ def plan(run, nights=None, days=2, include_known=True, min_lh=0.0, filters=None,
                 if ex or f == filt:
                     log(f"   {night}: {len(ex)} {f} exposures of this field: skipped")
                 continue
-            mid = ex[len(ex) // 2]
-            boxes = D.ccd_boxes(mid)
+            by_middle = sorted(range(len(ex)), key=lambda i: abs(i - len(ex) // 2))
+            boxes = next((b for i in by_middle[:POINTING_TRIES] if (b := D.ccd_boxes(ex[i]))), None)
+            if not boxes:
+                log(f"   {night} {f}: the archive has no sky position for these images: skipped")
+                continue
             mjd = float(np.median([Time(e["date"]).mjd for e in ex]))
             for r, kind in leads:
                 dth = (mjd - float(r["mjd_mid"])) * 24

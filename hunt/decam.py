@@ -220,7 +220,8 @@ def _version_rank(filename):
 
 def ccd_boxes(e):
     """Sky boxes of every CCD of one exposure: {ccdnum: (ra_min, ra_max, dec_min, dec_max, hdu_idx)}.
-    Documented HDU search (adv_search/find?rectype=hdu, fields hdu:ra_min.. hdu:CCDNUM); one small query, cached."""
+    Documented HDU search (adv_search/find?rectype=hdu, fields hdu:ra_min.. hdu:CCDNUM); one small query, cached.
+    CCDs the archive has no position for are left out ({} for a whole image without one, seen on 2021-09-07)."""
     key = CACHE / "hdus" / f"{e['image']}.json"
     if key.exists():
         rows = json.loads(key.read_text())
@@ -233,7 +234,8 @@ def ccd_boxes(e):
         key.parent.mkdir(parents=True, exist_ok=True)
         key.write_text(json.dumps(rows))
     return {int(r["hdu:CCDNUM"]): (float(r["hdu:ra_min"]), float(r["hdu:ra_max"]), float(r["hdu:dec_min"]),
-                                   float(r["hdu:dec_max"]), int(r["hdu:hdu_idx"])) for r in rows}
+                                   float(r["hdu:dec_max"]), int(r["hdu:hdu_idx"])) for r in rows
+            if all(r[k] is not None for k in ("hdu:CCDNUM", "hdu:ra_min", "hdu:ra_max", "hdu:dec_min", "hdu:dec_max"))}
 
 
 def ccd_at(boxes, ra, dec, margin_arcsec=0.0):
