@@ -610,7 +610,7 @@ pages.automation = async (app) => {
     worker (every 5 minutes) takes one small piece of that queue at a time, with a pause between pieces, so the archives
     only ever see one small download. Buttons here do the same steps by hand; the safety limits stay.</p>
     <div class="row"><span id="amsg" class="small"></span></div>
-    <div class="grid"><div class="card" id="ap"></div><div class="card" id="fu"></div><div class="card" id="exam" hidden></div></div>
+    <div class="grid"><div class="card" id="ap"></div><div class="card" id="fu"></div><div class="card" id="idc" hidden></div><div class="card" id="exam" hidden></div></div>
     <h3>Follow-up pieces</h3>
     <p class="small mute">A follow-up checks each unknown lead of a run on other nights. Round 1 first picks which nights
     (within 3 days) have pictures of the same sky, then looks there one piece at a time. Leads found again get round 2:
@@ -648,6 +648,14 @@ pages.automation = async (app) => {
       ${Object.keys(F.failed_by_run||{}).length ? `<p class="small warnc">Some pieces failed twice and were left out, so these follow-ups may be incomplete:
         ${Object.entries(F.failed_by_run).map(([r,n]) => `<a href="#/run/${encodeURIComponent(r)}">${esc(r)}</a> (${n})`).join(", ")}. Retry them below.</p>` : ""}
       <p class="small mute">Add a run from its page (“Add to follow-up”). Runs: ${Object.values(F.runs).filter(s => s === "A" || s === "B").length} in progress, ${Object.values(F.runs).filter(s => s === "done").length} finished${Object.values(F.runs).filter(s => s === "stale").length ? `, ${Object.values(F.runs).filter(s => s === "stale").length} stopped because their candidates changed (a revet starts them again; or “Add to follow-up”)` : ""}.</p>`);
+    const I = A.idcheck;
+    $("#idc").hidden = !I;
+    if (I) setHTML($("#idc"), `<div class="k">Compared with known asteroids</div>
+      <p>${I.leads ? `<b>${I.leads}</b> leads of ${I.searches} searches still wait for an answer` : "Every lead has its answer"}</p>
+      <p class="small">Answered by this worker so far: ${I.answered}, of which already known: ${I.named} · last look ${ago(I.at)}</p>
+      ${I.late.length ? `<details class="small"><summary>${I.late.length} searches got no answer yet, tried again later</summary>${I.late.map(l =>
+        `<div><a href="#/run/${encodeURIComponent(l.run)}">${esc(l.run)}</a>: ${esc(l.error)}, ${l.tries} tries${l.next > now ? `, again in ${dur(l.next - now)}` : ""}</div>`).join("")}</details>` : ""}
+      <p class="small mute">Asks JPL and the MPC a little at a time and keeps trying. It only looks things up.</p>`);
     const X = A.exam;
     $("#exam").hidden = !X;
     if (X) setHTML($("#exam"), `<div class="k">Exam for the junk checker</div>

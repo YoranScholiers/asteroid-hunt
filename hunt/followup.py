@@ -1075,10 +1075,13 @@ def summary(run, t, new):
     night0, filt0 = info.get("night"), disc_filter(run)
     checks = info.get("mpc_check") or {}
     discovery_checked = set()
-    if checks.get("jpl_ok") and checks.get("cnd_ok"):
+    checked_later = {int(i) for p in info.get("mpc_check_partial") or [] for i in p["ids"]}      # hunt/idcheck.py
+    if (checks.get("jpl_ok") and checks.get("cnd_ok")) or checked_later:
         candidates = Table.read(RUNS / run / "candidates.ecsv")
         discovery_checked = {int(r["id"]) for r in candidates if _name(r, "mpc_dup") == "0"
                              and not _name(r, "jpl_possible")}
+        if not (checks.get("jpl_ok") and checks.get("cnd_ok")):
+            discovery_checked &= checked_later
     complete_of = {cid: cid in discovery_checked and fully_checked(t, cid, nights, rates.get(cid), filt0)
                    for cid, nights in new.items()}
     # fully checked leads first: one object with two leads, one checked and one not, gets one (urgent) alert

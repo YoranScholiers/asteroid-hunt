@@ -7,11 +7,24 @@ going without supervision:
   away from the Milky Way, many exposures, red filters first (`/data/plans/autopilot_tno.ecsv`);
 - queues whole fields on the dashboard's job queue, within a daily budget of nights (default 3) so the archive is
   never pushed hard;
-- retries a failed identity check once, pauses a day when the archive is down, and skips units that failed twice;
+- keeps asking JPL and the MPC until every lead has an answer (below), pauses a day when the archive is down, and skips units that failed twice;
 - optionally sends a phone notification (ntfy) when an unknown object is linked over more than one night.
 
 Settings live in `/data/autopilot/config.json` (`enabled`, `nights_per_day`, `ccds`, `ntfy_url`, `ntfy_token`, ...).
 `autopilot status` shows the ranking and the budget; `autopilot dry` does a tick without queueing anything.
+
+## Every lead compared with known asteroids
+
+`hunt/idcheck.py`. A search compares its 200 strongest candidates with JPL's catalogue and the MPC's published
+observations. Leads beyond those, and leads of a search where a service did not answer, are done afterwards by
+`mpc-check --next`: one search at a time, at most 2000 positions (20 MPC requests), `idcheck_gap_min` (30) minutes
+apart, `idcheck_per_day` (40) times a day; objects seen on several nights first. No answer: again after 6, 12, 24, 48
+and then every 72 hours, without end. A lead that has its answer is not asked about again. `idcheck: false` in the
+config turns it off. The Automation page shows what is still open.
+
+JPL can time out for images more than ten years old. Its documentation advises filters: such a question is split into
+numbered asteroids, unnumbered asteroids and comets, and a part that still times out into three orbit sizes the next
+time. Answered parts are kept for a week, so every try gets further.
 
 ## Idle work (validation tests on saved images)
 

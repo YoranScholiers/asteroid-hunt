@@ -1289,6 +1289,14 @@ def cmd_flags(a):
 
 def cmd_mpc_check(a):
     from . import mpc
+    if a.next:
+        from . import idcheck
+        if a.runs or a.ids:
+            raise SystemExit("--next chooses the leads itself: no runs or --ids with it")
+        idcheck.run_next()            # 'no answer' is not a failed job: it comes back by itself
+        return
+    if not a.runs:
+        raise SystemExit("name at least one run, or use --next")
     if a.ids and len(a.runs) != 1:
         raise SystemExit("--ids needs exactly one run")
     for r in a.runs:
@@ -1587,7 +1595,9 @@ def main(argv=None):
     ci.add_argument("--max-exp", type=int, default=30)
     ci.set_defaults(func=cmd_colour_image)
     mc = sub.add_parser("mpc-check", help="JPL catalogue + MPC published-observation check of a run's candidates")
-    mc.add_argument("runs", nargs="+")
+    mc.add_argument("runs", nargs="*")
+    mc.add_argument("--next", action="store_true", help="the next small batch of leads without an answer from both "
+                    "services (hunt/idcheck.py; queued by the notify tick)")
     mc.add_argument("--ids", type=int, nargs="+", help="check only these candidates (one run; also beyond the "
                     "strongest 200); every other row stays as it is")
     mc.set_defaults(func=cmd_mpc_check)

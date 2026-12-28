@@ -990,7 +990,8 @@ def _identity(d):
         return {}
     out = {}
     s = lambda r, k: str(r[k]).strip() if k in t.colnames and str(r[k]) not in ("--", "None", "nan") else ""
-    ok = bool(t.meta.get("jpl_ok", True)) and bool(t.meta.get("cnd_ok", True))   # both lookups answered
+    from .mpc import answered
+    ok = answered(t)                             # ids for which both lookups answered
     for r in t:
         jpl, poss, dup = s(r, "jpl_match"), s(r, "jpl_possible"), s(r, "mpc_dup")
         n = int(float(dup)) if dup else -1
@@ -1000,7 +1001,7 @@ def _identity(d):
             out[int(r["id"])] = "seen before by others, unidentified (MPC)"
         elif poss:
             out[int(r["id"])] = f"possibly {poss.split(' (')[0]}"
-        elif n == 0 and ok:
+        elif n == 0 and int(r["id"]) in ok:
             out[int(r["id"])] = ID_NEW
         else:
             out[int(r["id"])] = "identity check incomplete"

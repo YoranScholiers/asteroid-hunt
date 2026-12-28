@@ -736,7 +736,7 @@ def gpu_state():
 
 def automation():
     """What the autopilot and the follow-up worker are doing (read-only)."""
-    from . import autopilot as A, budget, fuqueue as Q
+    from . import autopilot as A, budget, fuqueue as Q, idcheck
     cfg = A.config()
     st = A._load(A.STATE, {})
     today = time.strftime("%Y-%m-%d", time.gmtime())
@@ -758,6 +758,7 @@ def automation():
         autopilot=dict({k: cfg.get(k) for k in AUTOPILOT_SHOWN}, paused=paused, pause_until=pause if paused else None,
                        nights_today=st.get("nights_queued", {}).get(today, 0), last_tick=st.get("last_tick")),
         exam=st.get("exam"),               # new nights for the junk checker's exam (hunt/newnights.py)
+        idcheck=idcheck.shown(),           # leads still to compare with the known asteroids (hunt/idcheck.py)
         followup=dict(counts=counts, items=[dict({k: i.get(k) for k in fields if k in i}, current=Q._current(q, i))
                                             for i in shown],
                       runs={r: v.get("state") for r, v in q.get("runs", {}).items()},

@@ -80,6 +80,11 @@ to operate the project and the rules that are not in the README. Private/infra n
   tick (Automation page), one push when there are enough (>= 6 nights > 4 days from every used night, >= 150 known
   asteroids, and at least one test with planted fakes and one with shuffled times, as run_exam.py wants; rules in leadcheck/exam/frozen/RULES.txt). Counts only: the user decides whether the exam runs. Open:
   `idle.tasks` makes such tests only for decam-run/decam-batch searches, not for `decam-night`, so new nights get none.
+- **Identity checks keep trying** (user, 2026-12-28; `hunt/idcheck.py`, docs/autopilot.md): `mpc-check --next`, queued by the notify
+  tick, until every PASS/UNCHECKED lead of a non-archived run has an answer from JPL AND the MPC (`mpc.unanswered` is the one
+  definition). State: /data/autopilot/idcheck.json. Leads with an answer are never asked about again. When a run's last lead is
+  answered its run.json `mpc_check` becomes complete, so the autopilot may then start its follow-up (downloads, usual limits).
+  JPL never answered for 2013-2016 nights (400 s limit): `mpc._ask_jpl` splits those questions.
 - A night without any brightness calibration (`decam.NoCalibration`, 2021-09-07) ends `decam-night` with rc 0 and the line
   "night not searched: ...", so the work server doesn't hand it (and its download) to another computer.
 - Dashboard **Reports** page (`#/reports`): ADES drafts (multi-night from `ades-link` in /data/ades_drafts, single-night
