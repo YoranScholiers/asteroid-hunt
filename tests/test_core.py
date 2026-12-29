@@ -8,12 +8,14 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from astropy import units as u
 from astropy.wcs import WCS
 
 from hunt import ades as AD
 from hunt import autopilot as AP
 from hunt import stack as S
 from hunt import vet as V
+from hunt.decam import CTIO
 
 HEADER = {"version": "2022", "observatory": {"mpcCode": "W84", "name": "Cerro Tololo-DECam"},
           "submitter": {"name": "A. Tester", "institution": ""}, "observers": ["B. Observer"],
@@ -130,18 +132,40 @@ class TestVet(unittest.TestCase):
         from types import SimpleNamespace
         from unittest import mock
         from astroquery.imcce import Skybot
+        from hunt import mpc
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         w = WCS(naxis=2)
         w.wcs.ctype, w.wcs.crval, w.wcs.crpix, w.wcs.cdelt = ["RA---TAN", "DEC--TAN"], [10, -1], [50, 50], [-1 / 3600, 1 / 3600]
-        st = SimpleNamespace(shape=(100, 100), wcs=w, times=np.array([60000.0]), mpc_code="W84")
+        st = SimpleNamespace(shape=(100, 100), wcs=w, times=np.array([60000.0]), mpc_code="W84", location=CTIO)
         steps = []
-        def ask(*a, **k):
+
+        def down(*a, **k):
             steps.append("skybot")
             raise OSError("down")
+        ask = mock.Mock(side_effect=down)
         jpl = mock.Mock(side_effect=lambda *a: steps.append("jpl") or [1])
         with mock.patch.object(Skybot, "cone_search", ask), mock.patch.object(V, "known_from_jpl", jpl), \
-                mock.patch.object(V.time, "sleep", steps.append):
+                mock.patch.object(V.time, "sleep", steps.append), mock.patch.object(mpc, "CACHE", Path(tmp.name)):
             self.assertEqual(V.known_objects(st, log=lambda *a: None), ([1], 60000.0, True))
-        self.assertEqual(steps, ["skybot", 30, "skybot", 60, "skybot", "jpl"])
+            self.assertEqual(steps, ["skybot", 30, "skybot", 60, "skybot", "jpl"])
+            # an answer (also 'nothing there') is kept: the same question is asked only once
+            ask.side_effect = RuntimeError("No solar system object was found")
+            for _ in range(2):
+                self.assertEqual(V.known_objects(st, log=lambda *a: None), (None, 60000.0, True))
+            self.assertEqual(len(steps), 6)
+            self.assertEqual(ask.call_count, 4)
+
+    def test_skybot_speeds_get_the_earths_rotation(self):
+        """2017 HJ27, 2021-09-09 01:00 UT from CTIO: SkyBoT 1.50"/h, JPL Horizons 3.09"/h (-3.064, +0.391). Its lead did
+        not get its name."""
+        from astropy.table import QTable
+        t = QTable(dict(RA=[308.4889] * u.deg, DEC=[-18.47879] * u.deg, RA_rate=[-1.404] * u.arcsec / u.h,
+                        DEC_rate=[0.541] * u.arcsec / u.h, geodist=[1.163981] * u.au))
+        r = V._with_rotation(t, 59467.041, CTIO)
+        self.assertAlmostEqual(r["RA_rate"].value[0], -3.064, delta=0.02)
+        self.assertAlmostEqual(r["DEC_rate"].value[0], 0.391, delta=0.02)
+        self.assertAlmostEqual(t["RA_rate"].value[0], -1.404)              # the kept answer itself stays as it was
 
     def test_jpl_rough_first_pass_names_nothing(self):
         """sb_ident lists thousands of objects with positions good to degrees first; only its second pass counts."""

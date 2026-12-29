@@ -264,6 +264,23 @@ def _skybot(cen, radius, tmid, station):
     return t
 
 
+def _with_rotation(t, tmid, location):
+    """SkyBoT's positions are for the station, its speeds for the Earth's centre: add what the Earth's rotation does to
+    the apparent speed (up to ~2"/h for main-belt asteroids). Slow asteroids missed their name by it (2017 HJ27: 1.5"/h
+    instead of 3.1; checked against JPL Horizons on 6 objects, within 0.07"/h, 2026-12-29)."""
+    if t is None or "geodist" not in t.colnames:
+        return t
+    _, v = location.get_gcrs_posvel(Time(tmid, format="mjd"))
+    v = v.xyz.to_value(u.au / u.h)
+    ra, de = t["RA"].to_value(u.rad), t["DEC"].to_value(u.rad)
+    k = u.rad.to(u.arcsec) / t["geodist"].to_value(u.au)
+    t = t.copy()
+    t["RA_rate"] = t["RA_rate"].to(u.arcsec / u.h) - k * (v[1] * np.cos(ra) - v[0] * np.sin(ra)) * u.arcsec / u.h
+    t["DEC_rate"] = t["DEC_rate"].to(u.arcsec / u.h) - k * (
+        v[2] * np.cos(de) - np.sin(de) * (v[0] * np.cos(ra) + v[1] * np.sin(ra))) * u.arcsec / u.h
+    return t
+
+
 def known_objects(stack, log=print):
     """SkyBoT cone search covering the quadrant at the middle epoch.
     Returns (table or None, tmid, ok). ok=False means the check could not be done (service error):
@@ -280,7 +297,7 @@ def known_objects(stack, log=print):
                 log("SkyBoT: no known objects in the field")
                 return None, tmid, True
             log(f"SkyBoT: {len(t)} known objects within {radius:.2f} deg at MJD {tmid:.3f} (station {stack.mpc_code})")
-            return t, tmid, True
+            return _with_rotation(t, tmid, stack.location), tmid, True
         except Exception as e:      # noqa: BLE001 - whatever is wrong with the service
             err = e
         if attempt < 2:          # no wait after the last try: the GPU is held meanwhile (2026-12-29)
