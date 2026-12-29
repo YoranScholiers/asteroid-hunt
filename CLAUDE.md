@@ -80,8 +80,14 @@ to operate the project and the rules that are not in the README. Private/infra n
   tick (Automation page), one push when there are enough (>= 6 nights > 4 days from every used night, >= 150 known
   asteroids, and at least one test with planted fakes and one with shuffled times, as run_exam.py wants; rules in leadcheck/exam/frozen/RULES.txt). Counts only: the user decides whether the exam runs. Open:
   `idle.tasks` makes such tests only for decam-run/decam-batch searches, not for `decam-night`, so new nights get none.
+- **Identity checks keep trying** (user, 2026-12-28; `hunt/idcheck.py`, docs/autopilot.md): `mpc-check --next`, queued by the notify
+  tick, until every PASS/UNCHECKED lead of a non-archived run has an answer from JPL AND the MPC (`mpc.unanswered` is the one
+  definition). State: /data/autopilot/idcheck.json. Leads with an answer are never asked about again. When a run's last lead is
+  answered its run.json `mpc_check` becomes complete, so the autopilot may then start its follow-up (downloads, usual limits).
+  JPL never answered for 2013-2016 nights (400 s limit): `mpc._ask_jpl` splits those questions.
 - A night without any brightness calibration (`decam.NoCalibration`, 2021-09-07) ends `decam-night` with rc 0 and the line
-  "night not searched: ...", so the work server doesn't hand it (and its download) to another computer.
+  "night not searched: ...", so the work server doesn't hand it (and its download) to another computer. A detector whose
+  images are empty (`decam.EmptyImages`, depth nan) is left out the same way: "detector N not searched".
 - Dashboard **Reports** page (`#/reports`): ADES drafts (multi-night from `ades-link` in /data/ades_drafts, single-night
   in runs/*/ades) with copy buttons and orbit; registered submissions (`hunt/submissions.py`, /data/submissions.json)
   with MPC WAMO status, looked up read-only at most once per 20 h (cache /data/mpc_cache/wamo.json; the button forces
@@ -131,6 +137,11 @@ to operate the project and the rules that are not in the README. Private/infra n
 - **Updating a machine**: `scripts/update.sh` (pull, rebuild only what changed, wait for an idle queue, restart the
   dashboard, then recreate the worker: the worker shares the dashboard's network, so it must come after).
   `--check` = dry run, `--now` = don't wait. RTX 50 cards get torch cu128 (sm_120) at build time.
+- **Example others can repeat** (user, 2026-12-27, for the MPC and other astronomers): `scripts/reproduce.sh` -> `hunt/reproduce.py`,
+  docs/reproduce.md, examples/known-asteroids-2015-02-10 (known asteroids ONLY: never an example with an unconfirmed object).
+  When a change to the search alters its result on purpose (new default cut, new library versions): run it, and if it says
+  DIFFERENT, make a new expected.json with `--write-expected` and update the table in docs/reproduce.md. `HUNT_DEVICE=cpu`
+  = search on the processor, only when asked for: a broken driver must fail, not turn into hours of work.
 - **Pinned versions + monthly update check** (user, 2026-12-16): the worker image installs exactly
   `requirements-worker.lock` (pip constraints; taken from the image that ran the validated searches) and KBMOD's build
   tools from `requirements-build.lock`; KBMOD by `KBMOD_REF`, base images (CUDA, ubuntu, python-alpine) by digest in
@@ -168,10 +179,14 @@ to operate the project and the rules that are not in the README. Private/infra n
   run/table` compares finished searches; `revet <run> --dot-check` applies it to one (rewrites the run and renumbers
   leads: never on runs with the user's marks). The limit 0.5 was not tuned: 0.3 loses 2% of fakes at lh < 15.
 - 2019-07-05 (cloudy, stripes; ~1430 junk marks by the user) is a new cloudy night for the cloud check: c28_mba A/B leads
-  149 -> 9, false alarms 79 -> 2, fakes lost/gained 13/6. Known-asteroid names can sit on leads up to 10' away
-  (`match_known` radius = 3x the position uncertainty): seen again here (2020 WW12), still open. Worse when
-  SkyBoT is down (2026-12-27): the JPL fallback's uncertainties named 4 leads the user kept (c47_mba #7, #20, #26, #45) after
-  asteroids 216-363" away.
+  149 -> 9, false alarms 79 -> 2, fakes lost/gained 13/6. 
+- **Known names from the JPL backup** (fixed 2026-12-27): when SkyBoT was down, `known_from_jpl` took the error of
+  sb_ident's rough first pass (~4 degrees) as position uncertainty, so every lead within 10' moving alike became KNOWN.
+  Now 20" (second-pass positions: 99% of 633 detections within 2.6"); a first-pass-only answer counts as "not checked".
+  32 older searches repaired 2026-12-28 (user said yes): `scripts/repair_names.py list|look|apply` removed 3130 wrong names
+  (dot check first; lead numbers and marks unchanged): 281 leads came back. Old names: run.json `names_repaired`,
+  old files `*.bak-names`. With SkyBoT itself a large posunc
+  still widens the radius to at most 10' (that uncertainty is real).
 - **Junk marks + quieter site** (user, 2026-12-16): the public site shows only leads seen on two or more nights or
   identified (`export.SHOWN`), plus leads named in finds.json; the rest is one "Not shown: N ..." line (site.json
   `hidden`), without object pages or pictures. The dashboard "junk" button (label 'artefact' in runs/<run>/notes.json,
@@ -179,6 +194,25 @@ to operate the project and the rules that are not in the README. Private/infra n
   to test later filter versions against these marks). Junk-marked leads are still linked: a link with one is called
   out ("marked junk by you: mistake?") in notifications and on Needs you. Dashboard **Review** page (`#/review`,
   `/api/review`): unlabelled unknown leads one by one, keys J junk / K keep / S skip / U undo.
+- **One count of nights on the site** (user, 2026-12-27: 4 nights on the dashboard, never more than 2 on the site):
+  `export._linked` + `_count_nights`: nights where a follow-up found it + nights whose own search found it (links.ecsv).
+  Lead fields `nights`/`dates`, status "N nights · ...", groups on the front page sorted by most nights, "Seen on several nights"
+  from the same list. Links not counted: with a junk-marked member, old lead numbers, two-night links with a member below
+  the limit or an asteroid's name on only one night. Chance test (every night shifted a few arcmin, linked again, 18
+  nights): unknown on 3+ nights 10 real vs 0.3 by chance; two clear nights 72 vs 6. A two-night link
+  alone is weak evidence ('needs a closer look'). Trial exports: on a COPY of the data (export can write run.json).
+- **Site design = the list** (user's choice 2026-12-27; previews in $DATA_DIR/mockups/2026-12-27): front page groups by
+  `export._plain` (ours/new/check/seen/known), one row per object, clearest picture first (`_present`), plain words, own font
+  (hunt/site_font.woff2, OFL: no outside requests). **Addresses must keep working** (user): object.html?k=&id=,
+  night.html?d=#key-id, index.html#q=&n=&g=&s=, method.html#evidence, nights/*.html, objects/*.html, testing/status. Leads in
+  submissions.json keep their page whatever their mark (`_own_keys`): the MPC has those addresses. The automatic "Finds"
+  texts are gone; finds.json only feeds the reported asteroid (top row + "What we know" on its page) and one-night candidates.
+- **Likely junk last on the Review list** (user, 2026-12-29, `hunt/leadsort.py`): the trained checker only ORDERS the list
+  (stable sort, note on the lead); it never hides, marks or feeds anything else. It failed its exam on ten unseen nights
+  (28 Dec: 5 of 307 known asteroids called junk, limit 1%; 17 of 21 certain false leads caught): don't let it hide leads
+  without a new exam on new nights. Files in $DATA_DIR/leadcheck/sorter/ (private; made with the versions in
+  requirements-worker.lock). Missing or unreadable after a library update: normal order, and the page says so.
+  Marks made since then are not independent of the checker (its opinion is shown): never score it on them.
 - **Phone alerts for two-night leads** (user, 2026-12-16): one ntfy push per lead (`followup._lead_alert`): plain title,
   no run names, text with date/detector/mag/speed, and a tap link (ntfy `Click` header) to the lead's public object
   page, built from config `site_url` (private, in config.json) + the salted run key. No `site_url` = no link.
@@ -228,7 +262,7 @@ to operate the project and the rules that are not in the README. Private/infra n
   Since 2026-12-14 the site is JSON data (`data/`) drawn by `hunt/site_app.js` (docs/decam.md): runs only appear
   under a salted key, and `export.leaks()` refuses an export that holds a lead's RA+Dec or a run name. New fields
   for leads must stay free of positions/times; extend tests/test_export.py when adding any.
-  Finds are AUTOMATIC since 2026-12-14 (`export._evidence`, `_auto_finds`; Method page "How sure we are"): evidence
+  Evidence is worked out automatically since 2026-12-14 (`export._evidence`; Method page "How sure we are"): evidence
   strong/good/weak per lead from separate sightings (night x filter, S/N >= 7), clarity (S/N >= 10; >= 25 alone),
   independent detection by the other night's own search, and detector trust (scrambled-test false alarms >= 10 ->
   a sighting there only counts from S/N 20). Checked: known asteroids found again all strong/good; 1 Sep CCD 35 leads

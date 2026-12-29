@@ -94,10 +94,10 @@ class TestExport(ExportCase):
         and its page lists the earlier lead once (not once per filter)."""
         X = self.X
         a = dict(k="aaaaaaaaaa", id=20, night="2019-08-31", day="31 Aug", ev="strong", sightings=6, nights=2,
-                 filters=["g", "r", "i"], on=["31 Aug", "1 Sep"], why=["seen 6 times"], rank=0, st="2 nights · new?",
+                 filters=["g", "r", "i"], on=["31 Aug", "1 Sep"], dates=["2019-08-31", "2019-09-01"], why=["seen 6 times"], rank=0, st="2 nights · new?",
                  cls="red", grp="new", img=None, kind="asteroids", where="Aquarius", mag=24.3, rate=38.7, score=33)
         b = dict(a, k="bbbbbbbbbb", id=11, night="2019-09-01", day="1 Sep", ev="one night", sightings=1, nights=1,
-                 filters=["g"], why=["seen 1 time"], rank=3, st="not in JPL/MPC", cls="mute", grp="single")
+                 filters=["g"], dates=["2019-09-01"], why=["seen 1 time"], rank=3, st="not in JPL/MPC", cls="mute", grp="single")
         X._salt = "s"
         ka, kb = X._key("runA"), X._key("runB")
         a["k"], b["k"] = ka, kb
@@ -119,13 +119,38 @@ class TestExport(ExportCase):
             X.OBJ_BACK.clear()
         self.assertEqual(objs[f"{ka}-20"]["also"], [dict(id=11, day="1 Sep", href=f"object.html?k={kb}&id=11")])
         self.assertIn("by the search of 31 Aug, as lead #20", objs[f"{kb}-11"]["rows"][0]["cap"][0])
-        rows, also, counts = X._auto_finds([], [a, b], objs)
-        self.assertEqual(len(rows), 1)
-        self.assertIn("seen on two nights", rows[0]["title"])
-        a3 = dict(a, nights=3, on=["6 Jul", "7 Jul", "8 Jul"])     # the title says how many nights, not always two
-        rows, also, counts = X._auto_finds([], [a3], {})
-        self.assertIn("seen on three nights", rows[0]["title"])
-        self.assertIn("7 Jul and 8 Jul", rows[0]["text"])
+        for l in (a, b):
+            l["p"], l["w"] = X._plain(l)
+        self.assertEqual(X._reported([], [a, b], {})[2]["new"], 1)         # one object, counted once
+
+    def test_plain_words(self):
+        """Every status text of a lead has its group on the front page."""
+        for st, want in (("2 nights · new?", ("new", "In no catalogue")), ("2 nights · reported by us", ("ours", "Reported by us")),
+                         ("4 nights · checks incomplete", ("check", "Lookup not finished")),
+                         ("3 nights · 2009 WW1", ("known", "Known: 2009 WW1")), ("possibly (2015 BY123)", ("known", "Probably 2015 BY123")),
+                         ("known: Bestla", ("known", "Known: Bestla")), ("reported by others", ("seen", "Others saw it too"))):
+            self.assertEqual(self.X._plain(dict(grp="two", st=st, nights=2)), want)
+        self.assertEqual(self.X._plain(dict(grp="single", st="not in JPL/MPC", nights=1))[0], "one")
+
+    def test_reported_page_always_stays(self):
+        """The MPC has the address of a lead we reported: the page stays when the lead would be hidden, even as junk."""
+        from hunt import submissions
+        self.X.FINDS.write_text("[]")
+        subs = self.tmp / "submissions.json"
+        self.patch(submissions, "SUBS", subs)
+        subs.write_text(json.dumps([dict(trksub="a", submission_id="x", members=[f"{RUN}#3"])]))
+        (self.X.RUNS / RUN / "notes.json").write_text(json.dumps({"3": dict(label="artefact")}))
+        self.X.export(self.out, log=lambda *a: None)
+        self.assertIn(f"data/objects/{self.X._key(RUN)}-3.json", self.texts())
+
+    def test_clearest_picture_is_the_main_one(self):
+        l = dict(grp="new", st="2 nights · new?", nights=2, dates=[], where="", mag=1, rate=1, ev="good", img="found.png")
+        o = dict(rows=[dict(day="1 Sep", _n="2019-09-01", _s=0, img="found.png"), dict(day="31 Aug", _n="2019-08-31", _s=9, img="g.png"),
+                       dict(day="31 Aug", _n="2019-08-31", _s=13, img="r.png"), dict(day="31 Aug", _n="2019-08-31", _s=None, img="no.png"),
+                       dict(day="31 Aug", _n="2019-08-31", _s="colour", img="rgb.png")])
+        self.X._present(l, o)
+        self.assertEqual((l["pic"], o["colour"]), ("r.png", "rgb.png"))
+        self.assertEqual(o["pics"], [["31 Aug", "r.png", 13], ["1 Sep", "found.png", 0]])
 
     def test_sightings_in_date_order(self):
         """Object page rows are sorted by night (search detections first, then g, r, i looks, colour last) and the
@@ -196,6 +221,77 @@ class TestExport(ExportCase):
         js = (Path(self.X.__file__).with_name("site_app.js")).read_text()
         for g in self.X.GROUP.values():
             self.assertRegex(js, rf'\["{g}", "')
+
+
+class TestNights(ExportCase):
+    """One count of nights on the whole site (user, 2026-12-27: 4 nights on the dashboard, never more than 2 here):
+    the nights on which the searches found the object by themselves (links.ecsv) count too."""
+    NIGHTS = ("2019-08-31", "2019-09-01", "2019-09-02")
+
+    def setUp(self):
+        super().setUp()
+        self.X.FINDS.write_text("[]")
+        src = self.X.RUNS / RUN
+        self.runs = [RUN] + [RUN.replace("2019-08-31", n) for n in self.NIGHTS[1:]]
+        for run, night in zip(self.runs, self.NIGHTS):
+            d = self.X.RUNS / run
+            (d / "cands").mkdir(parents=True, exist_ok=True)
+            info = json.loads((src / "run.json").read_text())
+            (d / "run.json").write_text(json.dumps(dict(info, night=night, flags=[])))
+            if d != src:
+                (d / "candidates.ecsv").write_text((src / "candidates.ecsv").read_text())
+            Table(dict(id=[1, 3], jpl_match=["", ""], jpl_possible=["", ""], mpc_dup=["0", "0"])).write(d / "mpc_check.ecsv")
+        self.X.LINKS = self.tmp / "links.ecsv"
+
+    def link(self, nights, cid=1, status="PASS", stale=False):
+        from hunt.provenance import generation
+        t = Table(rows=[dict(link=1, run=r, id=cid, night=n, status=status if k else "PASS",
+                             generation="old" if stale else generation(self.X.RUNS / r))
+                        for k, (r, n) in enumerate(list(zip(self.runs, self.NIGHTS))[:nights])])
+        t.write(self.X.LINKS, overwrite=True)
+
+    def site(self):
+        self.X.export(self.out, log=lambda *a: None)
+        f = self.texts()
+        return json.loads(f["data/site.json"]), json.loads(f["data/leads.json"]), f
+
+    def test_three_nights_count_once(self):
+        self.link(3)
+        site, leads, files = self.site()
+        self.assertEqual({(l["nights"], l["st"], l["ev"]) for l in leads}, {(3, "3 nights · new?", "strong")})
+        self.assertEqual([bool(l.get("same")) for l in sorted(leads, key=lambda l: l["night"])], [False, True, True])
+        self.assertIn("1 is in no catalogue so far", site["intro"][-1][1])            # one object, not three
+        self.assertEqual((site["links"][0][0], len(site["links"][0][1])), ("in no catalogue so far", 3))
+        main = next(l for l in leads if not l.get("same"))
+        self.assertEqual(site["links"][0][3], f"object.html?k={main['k']}&id=1")
+        o = json.loads(files[f"data/objects/{main['k']}-1.json"])
+        self.assertEqual([r["day"] for r in o["rows"]], ["31 Aug", "1 Sep", "2 Sep"])
+        self.assertEqual(o["dates"], list(self.NIGHTS))
+
+    def test_two_nights_stay_a_lead(self):
+        self.link(2)
+        site, leads, _ = self.site()
+        self.assertEqual({(l["nights"], l["st"], l["ev"]) for l in leads}, {(2, "2 nights · new?", "weak")})
+
+    def test_not_counted(self):
+        for what in ("junk", "old numbers", "one below the limit"):
+            with self.subTest(what):
+                self.link(2 if what.startswith("one") else 3, status="low" if what.startswith("one") else "PASS",
+                          stale=what == "old numbers")
+                notes = self.X.RUNS / self.runs[1] / "notes.json"
+                notes.write_text(json.dumps({"1": dict(label="artefact")} if what == "junk" else {}))
+                site, leads, _ = self.site()
+                self.assertEqual((site["links"], leads), ([], []))
+
+    def test_known_or_unchecked_is_not_new(self):
+        self.link(3)
+        f = self.X.RUNS / self.runs[2] / "mpc_check.ecsv"
+        Table(dict(id=[1], jpl_match=[""], jpl_possible=[""], mpc_dup=[""])).write(f, overwrite=True)
+        site, leads, _ = self.site()
+        self.assertEqual({(l["st"], l["p"]) for l in leads}, {("3 nights · checks incomplete", "check")})
+        self.link(3, cid=2)                                        # the catalogued one: named, positions as before
+        site, leads, _ = self.site()
+        self.assertEqual((site["links"][0][0], leads), ("2001 QE199", []))
 
 
 class TestEmptySearch(ExportCase):
@@ -274,7 +370,8 @@ class TestEvidence(unittest.TestCase):
         self.assertEqual(self.ev(self.fu(snr=30)), "strong")                          # very clear once
         self.assertEqual(self.ev(self.fu(snr=8)), "good")
         self.assertEqual(self.ev(self.fu(snr=6, other=("x", 1))), "good")             # faint but independent
-        self.assertEqual(self.ev(self.fu(snr=5)), "one night")                        # too faint to count
+        self.assertEqual(self.ev(self.fu(snr=5)), "weak")                             # found again, but faintly
+        self.assertEqual(self.X._evidence(self.i, [self.fu(snr=5)])["nights"], 2)     # ... still a second night
         self.assertEqual(self.ev(self.fu(verdict="inconclusive", snr=9)), "one night")
         # same night, other filters: more sightings, but not a second night
         e = self.X._evidence(self.i, [self.fu(night="2019-08-31", f="r", ccd=None), self.fu(snr=8)])
@@ -307,3 +404,20 @@ class TestFollowupAtEdge(unittest.TestCase):
         self.assertFalse(_at_edge({"offset_arcsec": 46.4, "box_arcsec": 56.5}, cols))    # known 2023 SC92
         self.assertFalse(_at_edge({"offset_arcsec": float("nan"), "box_arcsec": 9.0}, cols))
         self.assertFalse(_at_edge({}, []))
+
+    def test_caption_says_why_a_look_cannot_tell(self):
+        """'too faint to be sure' stood next to 'signal 71 times the noise' (2019-09-01 c28_mba #19, a bright hook)."""
+        from hunt import export as X
+        cols = ["filter", "flux_ratio", "snr", "control_p99"]
+        row = lambda f, fr, snr, p99: dict(zip(cols, (f, fr, snr, p99)))
+        self.assertEqual(X._look_doubt(row("i", 12.37, 71.06, 140.78), cols, "g"), "bright")
+        self.assertEqual(X._look_doubt(row("g", 2.57, 9.3, 9.25), cols, "g"), "bright")       # discovery filter: 2.5x
+        self.assertEqual(X._look_doubt(row("r", 2.57, 9.3, 9.25), cols, "g"), "")              # other filter: 4x
+        self.assertEqual(X._look_doubt(row("r", 0.72, 22.39, 90.03), cols, "g"), "crowded")
+        self.assertEqual(X._look_doubt(row("r", float("nan"), 6.0, float("nan")), cols, "g"), "")
+        self.assertEqual(X._look_doubt({}, [], None), "")
+        words = lambda v, d: X._look_words(dict(verdict=v, doubt=d))
+        self.assertIn("too bright to be this object", words("inconclusive", "bright")[1])
+        self.assertIn("random places", words("inconclusive", "crowded")[1])
+        self.assertEqual(words("recovered", "bright"), ("found", "found"))                      # only for 'can't tell'
+        self.assertFalse(any("too faint" in w for w in X.PAGE_WORDS.values()))

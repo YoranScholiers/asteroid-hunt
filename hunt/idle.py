@@ -20,6 +20,7 @@ Rules: one idle job at a time; only when no job is waiting, a lane is free and t
 and the autopilot does not count them as busy, so new nights and follow-up pieces are never held up by them.
 """
 import json
+import math
 import subprocess
 import time
 from pathlib import Path
@@ -76,6 +77,11 @@ def _runs(runs_dir=RUNS, cmds=("decam-run", "decam-batch")):
     return out
 
 
+def _has_depth(i):
+    """A search of empty images has a depth of nan: no tests on those."""
+    return math.isfinite(float(i.get("maglim_median") or math.nan))
+
+
 def _key(i):
     s = i["settings"]
     return (str(i.get("night")), int(i.get("ccdnum") or 0), float(s.get("vmin_arcsec_h") or 0),
@@ -93,7 +99,7 @@ def tasks(runs_dir=RUNS):
             have["scramble"].add(_key(i))
         elif s.get("inject"):
             have["inject"].add(_key(i))
-        elif all(s.get(k, v) == v for k, v in STANDARD.items()) and i.get("maglim_median"):
+        elif all(s.get(k, v) == v for k, v in STANDARD.items()) and _has_depth(i):
             k = _key(i)
             if k not in real or i["_mtime"] > real[k]["_mtime"]:      # reruns: the newest one
                 real[k] = i
@@ -140,7 +146,7 @@ def _real(runs_dir, vmin, vmax):
     out = {}
     for i in _runs(runs_dir):
         s = i["settings"]
-        if s.get("scramble") or s.get("inject") or not i.get("maglim_median"):
+        if s.get("scramble") or s.get("inject") or not _has_depth(i):
             continue
         if not all(s.get(k, v) == v for k, v in STANDARD.items()):
             continue

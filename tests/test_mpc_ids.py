@@ -93,6 +93,7 @@ class ChosenIds(TempCase):
         c, m, _ = self.state()
         self.assertEqual((str(c[c["id"] == 207][0]["status"]), str(c[c["id"] == 207][0]["known"])),
                          ("KNOWN", "2000 AA1"))
+        self.assertEqual(str(c[c["id"] == 207][0]["jpl_match"]), "2000 AA1")       # was cut to its first letter
 
     def test_failed_lookup_writes_nothing(self):
         self.check()

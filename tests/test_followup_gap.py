@@ -92,6 +92,31 @@ class TestGap(TempCase):
         self.assertEqual(asked, ["2022-08-26", "2022-08-28"])
         self.assertEqual(skipped, ["2022-08-24", "2022-08-25", "2022-08-29", "2022-08-30"])
 
+    def test_plan_with_images_the_archive_has_no_position_for(self):
+        """2021-09-07: every CCD of the middle image came with empty positions, and the follow-up crashed (13 jobs)."""
+        F = self.F
+        d = self.runs / "r"
+        d.mkdir()
+        (d / "run.json").write_text(json.dumps(dict(night="2031-08-27", ra=10.0, dec=5.0)))
+        (d / "exposures.json").write_text(json.dumps([dict(filter="VR")]))
+        ex = [dict(image=f"im{i}", filter="VR", date="2031-08-28T05:00:00") for i in range(20)]
+        lead = dict(id=1, mjd_mid=F.Time("2031-08-28T05:00:00").mjd, ra_mid=10.0, dec_mid=5.0, ra_rate=0.0,
+                    dec_rate=0.0, rate_arcsec_h=30.0)
+        self.patch(F.D, "CACHE", self.tmp / "cache")
+        row = lambda ccd, *box: {"hdu:hdu_idx": ccd, "hdu:CCDNUM": ccd, **dict(zip(
+            ("hdu:ra_min", "hdu:ra_max", "hdu:dec_min", "hdu:dec_max"), box))}
+        empty, good = [row(27, *[None] * 4)], [row(27, *[None] * 4), row(28, 9.0, 11.0, 4.0, 6.0)]
+        for answers, want, n in (([empty, good], [("2031-08-28", "VR", 28, [1], ["lead"])], 2),
+                                 ([empty] * 5, [], F.POINTING_TRIES)):
+            with self.subTest(n=n), mock.patch.object(F, "_leads", return_value=[(lead, "lead")]), \
+                    mock.patch.object(F.D, "find_exposures", return_value=ex), \
+                    mock.patch.object(F.D, "_request") as req:
+                req.return_value.json.side_effect = [[{}] + a for a in answers]
+                self.assertEqual(F.plan("r", nights=["2031-08-28"], log=lambda *a: None), want)
+                self.assertEqual(req.call_count, n)
+            for f in (self.tmp / "cache" / "hdus").iterdir():
+                f.unlink()
+
 
 class TestQueueSkip(QueueCase):
     NIGHT = "2022-08-24"

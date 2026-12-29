@@ -12,6 +12,8 @@ from reproject import reproject_interp
 from scipy.interpolate import RectBivariateSpline
 from scipy.ndimage import binary_dilation, binary_erosion, map_coordinates
 
+from .gpulock import DEVICE
+
 ZP_COMMON = 26.0
 PIXSCALE = 1.012  # arcsec/px
 PALOMAR = EarthLocation(lon=-116.8597 * u.deg, lat=33.3563 * u.deg, height=1712 * u.m)  # ZTF, MPC I41
@@ -237,7 +239,7 @@ def shift_stack(sb, vb, shifts_b):
     return so, vo, np.array([ox, oy]), sh
 
 
-def renormalize_variance(sci, var, sigmas, device="cuda", sample=4):
+def renormalize_variance(sci, var, sigmas, device=DEVICE, sample=4):
     """Scale each epoch's variance so the PSF-matched S/N map psi/sqrt(phi) has unit robust spread.
     Corrects for pixel-correlated noise (reprojection interpolation, image differencing), which
     otherwise inflates likelihoods. Works on any (T,H,W) stack (native or binned). In place."""

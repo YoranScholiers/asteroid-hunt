@@ -360,6 +360,10 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
     log(f"== {name}  DECam night {night}  RA {ra} Dec {dec}  CCD {ccdnum}")
     if reuse:
         ex = json.loads((outdir / "exposures.json").read_text())
+    elif getattr(opts, "exposures", None):       # a fixed list: exactly these images, whatever the archive lists today
+        ex = json.loads(Path(opts.exposures).read_text())
+        outdir.mkdir(parents=True, exist_ok=True)
+        (outdir / "exposures.json").write_text(json.dumps(ex, indent=1))
     else:
         if getattr(opts, "offline", False) and not D.query_cached(night, proposal):
             raise SystemExit(f"--offline: the image list of {night} is not cached; not asking the archive")
@@ -1099,9 +1103,11 @@ def cmd_decam_night(a):
         except D.ArchiveDown as e:
             print(f"!! NOIRLab archive unavailable ({e}); stopping.", flush=True)
             sys.exit(3)
-    failed = []
+    failed, empty = [], []
     for ccd in ccds:
         for mode in modes:
+            if ccd in empty:
+                continue
             o = _decam_unit_opts(a, mode)
             name = night_run_names(a.night, a.ra, a.dec, [ccd], [mode], a.suffix)[0]
             print(f"=== {name}", flush=True)
@@ -1118,12 +1124,19 @@ def cmd_decam_night(a):
             except D.NoCalibration as e:         # the same for every detector, and next time: a finished answer, so
                 print(f"night not searched: {e}", flush=True)       # no other computer downloads the night again
                 return
+            except D.EmptyImages as e:           # this detector only, at any speed; also a finished answer
+                print(f"detector {ccd} not searched: {e}", flush=True)
+                empty.append(ccd)
             except (Exception, SystemExit) as e:      # e.g. too few exposures on this CCD: the others go on
                 failed.append(name)
                 print(f"!! {name} failed: {e!r}", flush=True)
-    print(f"night done: {len(ccds) * len(modes) - len(failed)} of {len(ccds) * len(modes)} searches"
-          + (f"; failed: {failed}" if failed else ""), flush=True)
-    if failed and len(failed) == len(ccds) * len(modes):
+    if empty and len(empty) == len(ccds):
+        print("night not searched: the images of every detector are empty", flush=True)
+        return
+    n = (len(ccds) - len(empty)) * len(modes)
+    print(f"night done: {n - len(failed)} of {n} searches" + (f"; failed: {failed}" if failed else "")
+          + (f"; detectors without usable images: {empty}" if empty else ""), flush=True)
+    if failed and len(failed) == n:
         sys.exit(1)
 
 
@@ -1285,6 +1298,14 @@ def cmd_flags(a):
 
 def cmd_mpc_check(a):
     from . import mpc
+    if a.next:
+        from . import idcheck
+        if a.runs or a.ids:
+            raise SystemExit("--next chooses the leads itself: no runs or --ids with it")
+        idcheck.run_next()            # 'no answer' is not a failed job: it comes back by itself
+        return
+    if not a.runs:
+        raise SystemExit("name at least one run, or use --next")
     if a.ids and len(a.runs) != 1:
         raise SystemExit("--ids needs exactly one run")
     for r in a.runs:
@@ -1477,6 +1498,7 @@ def main(argv=None):
     dr.add_argument("--ccd", type=int, default=28, help="CCDNUM (28 = S4, near the centre)")
     dr.add_argument("--proposal")
     dr.add_argument("--name")
+    dr.add_argument("--exposures", help="image list to use (a run's exposures.json) instead of asking the archive")
     dr.add_argument("--vmin-arcsec-h", type=float, default=1.0,
                     help="slower objects are (partly) absorbed by the nightly median; 1\"/h ~ beyond 150 AU at opposition")
     dr.add_argument("--vmax-arcsec-h", type=float, default=6.0, help="6\"/h covers TNOs and slow Centaurs")
@@ -1582,7 +1604,9 @@ def main(argv=None):
     ci.add_argument("--max-exp", type=int, default=30)
     ci.set_defaults(func=cmd_colour_image)
     mc = sub.add_parser("mpc-check", help="JPL catalogue + MPC published-observation check of a run's candidates")
-    mc.add_argument("runs", nargs="+")
+    mc.add_argument("runs", nargs="*")
+    mc.add_argument("--next", action="store_true", help="the next small batch of leads without an answer from both "
+                    "services (hunt/idcheck.py; queued by the notify tick)")
     mc.add_argument("--ids", type=int, nargs="+", help="check only these candidates (one run; also beyond the "
                     "strongest 200); every other row stays as it is")
     mc.set_defaults(func=cmd_mpc_check)

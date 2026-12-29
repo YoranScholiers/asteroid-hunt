@@ -52,6 +52,13 @@ class TestIdle(unittest.TestCase):
         self.assertIn("--scramble", t[0]["args"])
         self.assertNotIn("--inject", t[0]["args"])
 
+    def test_no_tests_on_empty_images(self):
+        """2021-09-07: a depth of nan gave tests with --inject-mag nan nan, which crashed 33 times."""
+        n = len(self.I.tasks(self.root))
+        make_run(self.root, "decam_e_c28", night="2019-09-04", maglim=float("nan"))
+        self.assertEqual(len(self.I.tasks(self.root)), n)
+        self.assertNotIn("decam_e_c28", [i["name"] for i in self.I._real(self.root, 1.0, 6.0).values()])
+
     def _kick(self, jobs, state=None, holder=None, cfg=None):
         sub = []
         state = {} if state is None else state

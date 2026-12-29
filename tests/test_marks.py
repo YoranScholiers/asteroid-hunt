@@ -140,6 +140,47 @@ class TestReviewPage(unittest.TestCase):
                 q = DB.eye_review()
             self.assertEqual((q["total"], [x["run"] for x in q["leads"]]), (1, ["real"]))
 
+    def test_likely_junk_comes_last_and_nothing_is_left_out(self):
+        """Whatever the checker says, or when it can't work at all, every lead stays in the list."""
+        import numpy as np
+        from hunt import dashboard as DB, leadsort as S
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            d = _run(root, "r1", [1, 2, 3, 4])
+            tab = Table.read(d / "candidates.ecsv")
+            tab["lh"], tab["psf_corr"] = [40.0, 30.0, 15.0, 11.0], [0.9] * 4
+            tab.write(d / "candidates.ecsv", overwrite=True)
+            multi = _run(root, "multi", [1])                # several nights together: the checker never learned those
+            Table.read(d / "candidates.ecsv")[:1].write(multi / "candidates.ecsv", overwrite=True)
+            (multi / "run.json").write_text(json.dumps(dict(survey="decam", night="2019-07-07", multinight=True)))
+            for q, ids in ((d, (1, 2, 3, 4)), (multi, (1,))):
+                (q / "cands").mkdir()
+                for i in ids:
+                    (q / "cands" / f"{i:04d}.png").write_bytes(b"png")
+            before = {f: f.read_bytes() for f in root.rglob("*") if f.is_file()}
+            asked = []
+
+            def score(F, X):
+                asked.append([f[0] for f in F])
+                return np.array([{40.0: 0.1, 30.0: 0.9, 15.0: 0.3, 11.0: 0.0}[f[0]] for f in F])
+            ids = lambda q: [(x["run"], x["id"], x["junk"]) for x in q["leads"]]
+            S._seen.clear()
+            with mock.patch.object(DB, "RUNS", root), mock.patch.object(S, "scores", score), \
+                    mock.patch.object(S, "stacks", lambda png: np.zeros((7, 25, 25))), \
+                    mock.patch.object(S, "_load", lambda: (None, None, [None, 0.1, 0.4, 0.6])):
+                q = DB.eye_review()
+                # 40 and 15 are under their cuts; 11 has no cut, so no opinion; the other order is kept
+                self.assertEqual(ids(q), [("r1", 2, False), ("r1", 4, False), ("multi", 1, False),
+                                          ("r1", 1, True), ("r1", 3, True)])
+                self.assertEqual((q["total"], q["order"]["junk"], q["order"]["error"]), (5, 2, None))
+                self.assertEqual([x["id"] for x in DB.eye_review(limit=1)["leads"]], [2])
+                self.assertEqual(asked, [[40.0, 30.0, 15.0, 11.0]])                 # a second visit asks nothing again
+                with mock.patch.object(S, "_load", side_effect=ValueError("made by another version")):
+                    q = DB.eye_review()
+                self.assertEqual([x["id"] for x in q["leads"]], [1, 2, 3, 4, 1])
+                self.assertEqual((q["order"]["error"], q["total"]), ("ValueError", 5))
+            self.assertEqual({f: f.read_bytes() for f in root.rglob("*") if f.is_file()}, before)
+
 
 class TestHelpersPanel(unittest.TestCase):
     def test_helpers_summary_has_no_secrets(self):

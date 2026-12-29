@@ -223,7 +223,7 @@ pages.overview = async (app) => {
       try { await api("/api/irsa_probe", {}); } catch(err) { alert(err.message); } draw(); };
     const hold = async (keys, on) => {
       let reason = "";
-      if (on) { reason = prompt("Why on hold? (it comes back by itself when the object gets a new sighting)", "waiting for SARC");
+      if (on) { reason = prompt("Why on hold? (it comes back by itself when the object gets a new sighting)", "waiting for the MPC");
                 if (reason === null) return; }
       try { await api("/api/needs/hold", {keys, on, reason}); } catch(err) { alert(err.message); } draw(); };
     app.querySelectorAll("button.hold").forEach(b => b.onclick = () => hold([b.dataset.k], true));
@@ -610,7 +610,7 @@ pages.automation = async (app) => {
     worker (every 5 minutes) takes one small piece of that queue at a time, with a pause between pieces, so the archives
     only ever see one small download. Buttons here do the same steps by hand; the safety limits stay.</p>
     <div class="row"><span id="amsg" class="small"></span></div>
-    <div class="grid"><div class="card" id="ap"></div><div class="card" id="fu"></div><div class="card" id="exam" hidden></div></div>
+    <div class="grid"><div class="card" id="ap"></div><div class="card" id="fu"></div><div class="card" id="idc" hidden></div><div class="card" id="exam" hidden></div></div>
     <h3>Follow-up pieces</h3>
     <p class="small mute">A follow-up checks each unknown lead of a run on other nights. Round 1 first picks which nights
     (within 3 days) have pictures of the same sky, then looks there one piece at a time. Leads found again get round 2:
@@ -648,6 +648,14 @@ pages.automation = async (app) => {
       ${Object.keys(F.failed_by_run||{}).length ? `<p class="small warnc">Some pieces failed twice and were left out, so these follow-ups may be incomplete:
         ${Object.entries(F.failed_by_run).map(([r,n]) => `<a href="#/run/${encodeURIComponent(r)}">${esc(r)}</a> (${n})`).join(", ")}. Retry them below.</p>` : ""}
       <p class="small mute">Add a run from its page (“Add to follow-up”). Runs: ${Object.values(F.runs).filter(s => s === "A" || s === "B").length} in progress, ${Object.values(F.runs).filter(s => s === "done").length} finished${Object.values(F.runs).filter(s => s === "stale").length ? `, ${Object.values(F.runs).filter(s => s === "stale").length} stopped because their candidates changed (a revet starts them again; or “Add to follow-up”)` : ""}.</p>`);
+    const I = A.idcheck;
+    $("#idc").hidden = !I;
+    if (I) setHTML($("#idc"), `<div class="k">Compared with known asteroids</div>
+      <p>${I.leads ? `<b>${I.leads}</b> leads of ${I.searches} searches still wait for an answer` : "Every lead has its answer"}</p>
+      <p class="small">Answered by this worker so far: ${I.answered}, of which already known: ${I.named} · last look ${ago(I.at)}</p>
+      ${I.late.length ? `<details class="small"><summary>${I.late.length} searches got no answer yet, tried again later</summary>${I.late.map(l =>
+        `<div><a href="#/run/${encodeURIComponent(l.run)}">${esc(l.run)}</a>: ${esc(l.error)}, ${l.tries} tries${l.next > now ? `, again in ${dur(l.next - now)}` : ""}</div>`).join("")}</details>` : ""}
+      <p class="small mute">Asks JPL and the MPC a little at a time and keeps trying. It only looks things up.</p>`);
     const X = A.exam;
     $("#exam").hidden = !X;
     if (X) setHTML($("#exam"), `<div class="k">Exam for the junk checker</div>
@@ -740,7 +748,7 @@ pages.reports = async (app) => {
     </div>`).join("") || `<p class="mute">No drafts yet. They appear automatically for objects seen on two or more nights.</p>`;
   app.innerHTML = `<h2>MPC reports</h2>
     <p class="mute">Drafts are never sent anywhere by this program: copy one, check it, and submit it yourself
-    (archival DECam data: SARC approval first). The MPC status of registered submissions is looked up once a day
+    (archival DECam data: the MPC verifies the submitter first). The MPC status of registered submissions is looked up once a day
     (WAMO, read-only); last lookup ${R.checked ? ago(R.checked) : "never"}. <button id="chk">look up now</button></p>
     <h3>Submitted</h3>${subs}<h3>Drafts</h3>${drafts}`;
   app.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copyText(R.drafts[+b.dataset.copy].psv, b));
@@ -756,16 +764,18 @@ pages.review = async (app) => {
   const pile = location.hash.includes("pile=unsure") ? "unsure" : "";
   const q = await api("/api/review" + (pile ? "?pile=unsure" : ""));
   const file = (run, f) => `/files/${["runs", run, f].map(encodeURIComponent).join("/")}`;
+  const o = q.order || {};
   let i = 0, done = [], msg = "";
   const draw = () => {
     const c = q.leads[i];
     app.innerHTML = `<div class="panel"><h2>${pile ? "Leads you couldn't tell" : "Review leads"}</h2>
       <p class="small">${pile ? `<a href="#/review">Back to the review list</a>` : `<a href="#/review?pile=unsure">Your "can't tell" pile (${q.unsure})</a>`}</p>
       <p class="small mute">${q.total} ${pile ? `leads marked "can't tell"` : "unknown leads not looked at yet"}${q.total > q.leads.length ? ` (showing the first ${q.leads.length}: newest night, strongest first)` : ""}.
+      ${o.error ? "The checker that puts likely junk last isn't working, so the list has its normal order." : o.junk ? `${o.junk} of them look like junk to the checker and come last. It is sometimes wrong, also about bright asteroids, so judge by the picture.` : ""}
       Keys: <b>J</b> junk (leaves the public site and the follow-up; nothing is deleted, and if it later links up with
       another night you are told), <b>K</b> keep, <b>T</b> can't tell (goes to its own pile and doesn't come back here; nothing else changes), <b>S</b> skip for now (comes back), <b>U</b> undo the last one. ${done.length} marked this visit.</p>
       ${c ? `<p><b>${esc(c.night)}</b> · CCD ${esc(c.ccd)} · ${esc(c.mode || "")} · lead <a href="#/run/${encodeURIComponent(c.run)}?c=${c.id}">#${c.id}</a> ·
-        score ${fmt(c.lh,1)} · mag ${fmt(c.mag,1)} · ${fmt(c.rate,1)} ″/h · ${i + 1} of ${q.leads.length}</p>
+        score ${fmt(c.lh,1)} · mag ${fmt(c.mag,1)} · ${fmt(c.rate,1)} ″/h · ${i + 1} of ${q.leads.length}${c.junk ? ` · <span class="mute">checker: likely junk</span>` : ""}</p>
         <img src="/api/review/picture.png?run=${encodeURIComponent(c.run)}&id=${c.id}" alt="average, median and four quarters of the night" style="max-width:100%"
           onerror="this.replaceWith('No large picture for this lead; see the single images below.')">
         <p class="small mute">All images are lined up on the lead's own motion, so a real one stays in the centre (orange marks). <b>Real:</b> a small

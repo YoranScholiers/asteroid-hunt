@@ -23,6 +23,8 @@ from astropy.coordinates import SkyCoord
 from astropy.table import Table, vstack
 from astropy.time import Time
 
+from .provenance import generation
+
 RUNS = Path("/data/runs")
 UA = {"User-Agent": "asteroid-hunt/0.1 (python-requests)"}
 SB_IDENT = "https://ssd-api.jpl.nasa.gov/sb_ident.api"
@@ -33,10 +35,13 @@ CND_CHUNK = 100
 CACHE_DAYS = 7          # identical queries (e.g. revets) reuse the answer; the catalogues change slowly
 
 
+def _cache_file(kind, request):
+    return CACHE / f"{kind}_{hashlib.sha1(json.dumps([kind, request], sort_keys=True).encode()).hexdigest()}.json"
+
+
 def _cached(kind, request, fetch):
     """JSON answer of an identical request made in the last CACHE_DAYS days, else fetch() and store it."""
-    key = hashlib.sha1(json.dumps([kind, request], sort_keys=True).encode()).hexdigest()
-    f = CACHE / f"{kind}_{key}.json"
+    f = _cache_file(kind, request)
     if f.exists() and time.time() - f.stat().st_mtime < CACHE_DAYS * 86400:
         return json.loads(f.read_text()), True
     j = fetch()
@@ -86,42 +91,75 @@ def _sex(v, ra):
     return f"{'M' if v < 0 else ''}{dd:02d}-{mm:02d}-{ss}"
 
 
+# JPL (sb_ident documentation): dates more than ten years back can time out; split such a request with filters and put
+# the answers together. The parts leave nothing out: comets + numbered + unnumbered asteroids, then by orbit size.
+OLD_DAYS = 3650
+_KINDS = ({"sb-kind": "a", "sb-ns": "n"}, {"sb-kind": "a", "sb-ns": "u"}, {"sb-kind": "c"})
+_SIZES = ('{"OR":["a|LT|2.5","a|ND"]}', '{"AND":["a|GE|2.5","a|LT|2.8"]}', '{"AND":["a|GE|2.8"]}')
+
+
+def _narrower(params):
+    """The same question in smaller parts, or [] when it can't be split further."""
+    if "sb-kind" not in params:
+        return [dict(params, **k) for k in _KINDS]
+    if params["sb-kind"] == "a" and "sb-cdata" not in params:
+        return [dict(params, **{"sb-cdata": c}) for c in _SIZES]
+    return []
+
+
+def _ask_jpl(params, split=False):
+    """List of sb_ident answers that together cover the question. A question that timed out before is asked in smaller
+    parts the next time; parts that were answered come from the cache, so every try gets further."""
+    f, parts = _cache_file("sb_ident", params), _narrower(params)
+    fresh = f.exists() and time.time() - f.stat().st_mtime < CACHE_DAYS * 86400
+    slow = f.with_name("slow_" + f.name)
+    if parts and not fresh and (split or slow.exists()):
+        return [j for p in parts for j in _ask_jpl(p)]
+    try:
+        return [_cached("sb_ident", params, lambda: _get(SB_IDENT, params=params).json())[0]]
+    except requests.Timeout:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        slow.touch()
+        raise
+
+
 def sb_ident(ra_c, dec_c, hw_ra, hw_dec, mjd, mpc_code):
     t = Time(mjd, format="mjd").utc.strftime("%Y-%m-%d_%H:%M:%S")
     params = {"mpc-code": mpc_code, "obs-time": t, "fov-ra-center": _sex(ra_c, True),
               "fov-dec-center": _sex(dec_c, False), "fov-ra-hwidth": f"{hw_ra:.4f}",
               "fov-dec-hwidth": f"{hw_dec:.4f}", "two-pass": "true", "suppress-first-pass": "false",
               "mag-required": "false"}
-    j, _ = _cached("sb_ident", params, lambda: _get(SB_IDENT, params=params).json())
+    answers = _ask_jpl(params, split=Time.now().mjd - mjd > OLD_DAYS)
+    rows = {r["name"]: r for j in answers for r in _objects(j)}
+    return list(rows.values()), answers[0].get("summary")
+
+
+def _objects(j):
+    """The catalogued objects in one sb_ident answer."""
     if "signature" in j and j["signature"].get("version") not in ("1.1", "1.2"):
         print(f"note: sb_ident API version {j['signature'].get('version')} (written for 1.1)")
+    # Only the second pass has real positions. The first pass is a rough pick of a few thousand objects, good to a few
+    # DEGREES (its 'Est. error' columns, ~15000"); 'n_second_pass': 0 = no catalogued object in this field.
+    second = j.get("data_second_pass") or []
+    if not second and j.get("data_first_pass") and int(j.get("n_second_pass", -1)) != 0:
+        raise ValueError("JPL sb_ident gave only its rough first pass: not usable to identify anything")
     rows = []
-    first = {r[0]: r for r in (j.get("data_first_pass") or [])}
-    ff = j.get("fields_first") or []
-    for r in (j.get("data_second_pass") or j.get("data_first_pass") or []):
+    for r in second:
         name = r[0]
         c = SkyCoord(r[1], r[2].replace("'", " ").replace('"', ""), unit=("hourangle", "deg"))
-        err = np.nan
-        if name in first and "Est. error RA (\")" in ff:
-            fr = first[name]
-            try:
-                err = float(np.hypot(float(fr[ff.index("Est. error RA (\")")]),
-                                     float(fr[ff.index("Est. error Dec (\")")])))
-            except (ValueError, TypeError):
-                pass
         try:
             v = float(r[6])
         except (ValueError, TypeError):
             v = np.nan
-        fs = j.get("fields_second") or ff
+        fs = j.get("fields_second") or j.get("fields_first") or []
         try:   # rates in arcsec/h (v1.1 labels them '"/h'); older docs said deg/s
             k = [i for i, f in enumerate(fs) if f.startswith("RA rate")][0]
             unit = 3600.0 * 3600.0 if "deg/s" in fs[k] else 1.0
             vra, vde = float(r[k]) * unit, float(r[k + 1]) * unit
         except (ValueError, TypeError, IndexError):
             vra = vde = np.nan
-        rows.append(dict(name=name.strip(), ra=c.ra.deg, dec=c.dec.deg, V=v, err_arcsec=err, ra_rate=vra, dec_rate=vde))
-    return rows, j.get("summary")
+        rows.append(dict(name=name.strip(), ra=c.ra.deg, dec=c.dec.deg, V=v, ra_rate=vra, dec_rate=vde))
+    return rows
 
 
 def obs80(desig, mjd, ra, dec, mag, band, code):
@@ -167,13 +205,52 @@ def cnd_lines(lines, time_separation_s=60, angle_arcsec=5, log=print):
     return out
 
 
-def _merge_partial(run, info, cands, out, jpl_ok, cnd_ok, log):
+def unanswered(cands, checks):
+    """Ids of the leads (PASS/UNCHECKED) that don't have an answer from both JPL and the MPC yet, strongest first.
+    cands: candidates.ecsv; checks: mpc_check.ecsv, or None."""
+    done = answered(checks)
+    dup = cands["mpc_dup"] if "mpc_dup" in cands.colnames else None
+    out = []
+    for i in np.argsort(-np.asarray(cands["lh"], float), kind="stable"):
+        if cands["status"][i] not in ("PASS", "UNCHECKED"):
+            continue
+        cid = int(cands["id"][i])
+        # a new search or revet rewrites candidates.ecsv without this column: an older mpc_check.ecsv says nothing then
+        never = dup is None or np.ma.is_masked(dup[i]) or str(dup[i]) in ("", "--", "-1")
+        if never or cid not in done:
+            out.append(cid)
+    return out
+
+
+def answered(checks):
+    """Ids in mpc_check.ecsv that got an answer from both services: every row when the check of the whole run
+    succeeded (tables from before that was recorded count as such), else only those checked by name later."""
+    if checks is None:
+        return set()
+    if checks.meta.get("jpl_ok", True) and checks.meta.get("cnd_ok", True) and checks.meta.get("whole_run", True):
+        return {int(i) for i in checks["id"]}
+    return {int(i) for p in checks.meta.get("partial_checks", []) for i in p["ids"]}
+
+
+def _replace(table, path):
+    """Write a table so that nobody ever reads half of it."""
+    tmp = path.with_name(path.name + ".part")
+    table.write(tmp, format="ascii.ecsv", overwrite=True)
+    tmp.replace(path)
+
+
+def _merge_partial(run, gen, out, jpl_ok, cnd_ok, log):
     """Write a check of chosen candidates into the run without touching any other row. Nothing is written unless
     both JPL and the MPC answered: a failed lookup leaves the candidates unchecked."""
     if not (jpl_ok and cnd_ok):
         log("!! JPL or the MPC did not answer: nothing written, the chosen candidates stay unchecked")
         return None
     cf, mf = run / "candidates.ecsv", run / "mpc_check.ecsv"
+    # the lookups can take minutes: write into the run as it is NOW, and not at all if it was searched again meanwhile
+    if generation(run) != gen:
+        log("!! the run was searched again meanwhile: nothing written")
+        return None
+    info, cands = json.loads((run / "run.json").read_text()), Table.read(cf)
     mine = {int(r["id"]) for r in out}
     if mf.exists():
         old = Table.read(mf)
@@ -182,7 +259,7 @@ def _merge_partial(run, info, cands, out, jpl_ok, cnd_ok, log):
         merged.meta = dict(old.meta)                 # the whole run's record stays as it was
     else:
         merged = out.copy()
-        merged.meta = {}
+        merged.meta = dict(whole_run=False)          # only the ids under partial_checks were checked
     merged.meta.setdefault("partial_checks", [])
     merged.meta["partial_checks"] = list(merged.meta["partial_checks"]) + [
         dict(time=time.time(), ids=sorted(mine), tmid=out.meta["tmid"], n_jpl=out.meta["n_jpl"])]
@@ -190,7 +267,7 @@ def _merge_partial(run, info, cands, out, jpl_ok, cnd_ok, log):
     newly = []
     for col, dflt, dt in (("jpl_match", "", "U60"), ("jpl_possible", "", "U80"), ("mpc_dup", -1, None)):
         if col not in cands.colnames:
-            cands[col] = [dflt] * len(cands)
+            cands[col] = np.full(len(cands), dflt, dtype=dt)       # wide enough: a list of "" keeps one letter
         elif dt and cands[col].dtype.kind == "U" and cands[col].dtype.itemsize < np.dtype(dt).itemsize:
             cands[col] = cands[col].astype(dt)
     for col, dt in (("status", "U12"), ("known", "U60")):
@@ -212,10 +289,15 @@ def _merge_partial(run, info, cands, out, jpl_ok, cnd_ok, log):
             elif r["mpc_dup"]:
                 cands["status"][i] = "REPORTED"
                 newly.append(f"#{r['id']} already reported ({r['mpc_dup_desig'] or 'MPC obs'})")
-    merged.write(mf, overwrite=True)
-    cands.write(cf, overwrite=True)
+    _replace(merged, mf)
+    _replace(cands, cf)
     info.setdefault("mpc_check_partial", []).append(dict(time=time.time(), ids=sorted(mine), jpl_ok=True,
                                                          cnd_ok=True, changed=newly))
+    mc = info.get("mpc_check")
+    if not (mc or {}).get("jpl_ok") or not mc.get("cnd_ok"):
+        if not unanswered(cands, merged):             # the last open lead of a run whose own check had failed
+            info["mpc_check"] = dict(mc or {}, time=time.time(), jpl_ok=True, cnd_ok=True, completed_later=True,
+                                     n_jpl=out.meta["n_jpl"], changed=(mc or {}).get("changed", []) + newly)
     info["n_pass"] = int(sum(1 for s in cands["status"] if s in ("PASS", "UNCHECKED")))
     info["known_recovered"] = sorted({str(k) for k, s in zip(cands["known"], cands["status"])
                                       if s == "KNOWN" and str(k) not in ("", "--", "None")})
@@ -230,12 +312,12 @@ def _merge_partial(run, info, cands, out, jpl_ok, cnd_ok, log):
     return out
 
 
-def check_run(run, max_cands=200, log=print, ids=None):
+def check_run(run, max_cands=200, log=print, ids=None, outcome=None):
     """JPL + MPC identity check of a run's candidates (the max_cands strongest). ids: check ONLY these candidates
     (e.g. leads beyond the strongest 200, 2026-12-22): every other row of candidates.ecsv and mpc_check.ecsv stays
     as it is, run.json's 'mpc_check' record of the whole run is kept (the partial check is added under
     'mpc_check_partial'), and if JPL or the MPC does not answer nothing is written. Raises ValueError on an unknown
-    id or one whose status can't be checked."""
+    id or one whose status can't be checked. outcome: a dict that gets jpl_ok and cnd_ok (which service answered)."""
     run = Path(run if str(run).startswith("/") else RUNS / run)
     info = json.loads((run / "run.json").read_text())
     st = info.get("settings", {})
@@ -252,7 +334,8 @@ def check_run(run, max_cands=200, log=print, ids=None):
         bad = [int(c) for c in ids if cands["status"][pos[int(c)]] not in CHECK]
         if bad:
             raise ValueError(f"candidate(s) {bad} have a status that is not checked ({', '.join(CHECK)} only)")
-        return _check_selected(run, info, cands, sorted({pos[int(c)] for c in ids}), log, partial=True)
+        return _check_selected(run, info, cands, sorted({pos[int(c)] for c in ids}), log, partial=True,
+                               outcome=outcome)
     sel, seen = [], set()
     for i in np.argsort(-np.asarray(cands["lh"], float)):     # strongest first
         if cands["status"][i] not in CHECK:
@@ -264,10 +347,11 @@ def check_run(run, max_cands=200, log=print, ids=None):
             seen.add(kn)
         sel.append(int(i))
     sel = sorted(sel[:max_cands])
-    return _check_selected(run, info, cands, sel, log)
+    return _check_selected(run, info, cands, sel, log, outcome=outcome)
 
 
-def _check_selected(run, info, cands, sel, log, partial=False):
+def _check_selected(run, info, cands, sel, log, partial=False, outcome=None):
+    gen = generation(run)
     cf = run / "candidates.ecsv"
     if not sel:
         log("no passing/known candidates to check")
@@ -283,6 +367,11 @@ def _check_selected(run, info, cands, sel, log, partial=False):
     tmid = float(np.median([r["mjd"] for r in mid.values()]))
     ras = np.array([r["ra"] for r in mid.values()])
     decs = np.array([r["dec"] for r in mid.values()])
+    if partial and all(k in cands.colnames for k in ("mjd_mid", "ra_mid", "dec_mid")):
+        # ask about the whole run's field, so that every batch of its leads uses one and the same JPL answer
+        every = cands[np.isin(np.asarray(cands["status"]).astype(str), CHECK)]
+        tmid = float(np.median(every["mjd_mid"]))
+        ras, decs = np.asarray(every["ra_mid"], float), np.asarray(every["dec_mid"], float)
     ra_c = float(np.degrees(np.arctan2(np.mean(np.sin(np.radians(ras))), np.mean(np.cos(np.radians(ras))))) % 360)
     dec_c = float(np.mean(decs))
     hw_ra = max(0.1, float(np.max(np.abs(((ras - ra_c + 180) % 360 - 180)))) + 0.05)
@@ -329,6 +418,8 @@ def _check_selected(run, info, cands, sel, log, partial=False):
     except Exception as e:
         cnd_ok = False
         log(f"MPC CND failed: {e!r}")
+    if outcome is not None:
+        outcome.update(jpl_ok=jpl_ok, cnd_ok=cnd_ok)
     # ---- match
     rows = []
     for k, i in enumerate(sel):
@@ -342,8 +433,8 @@ def _check_selected(run, info, cands, sel, log, partial=False):
         pra = t["ra"][j] + rr * dt_h / 3600 / np.cos(np.radians(t["dec"][j]))
         pde = t["dec"][j] + dd * dt_h / 3600
         # identity needs position AND motion: main-belt asteroids near opposition all move alike. Positions are
-        # sb_ident's numerically integrated second pass (its 'Est. error' columns describe the rough first pass,
-        # not the orbit). Confident: <= 15"; 'possible': 15-60" with matching motion (no status change).
+        # sb_ident's numerically integrated second pass. Confident: <= 15";
+        # 'possible': 15-60" with matching motion (no status change).
         best, poss = None, None
         crate = np.hypot(rr, dd)
         for o in jpl:
@@ -368,7 +459,7 @@ def _check_selected(run, info, cands, sel, log, partial=False):
     out = Table(rows=rows)
     out.meta.update(jpl_ok=jpl_ok, cnd_ok=cnd_ok, tmid=tmid, n_jpl=len(jpl), station=code)
     if partial:
-        return _merge_partial(run, info, cands, out, jpl_ok, cnd_ok, log)
+        return _merge_partial(run, gen, out, jpl_ok, cnd_ok, log)
     out.write(run / "mpc_check.ecsv", overwrite=True)
     # annotate candidates.ecsv
     for col, dflt in (("jpl_match", ""), ("jpl_possible", ""), ("mpc_dup", -1)):   # -1 = not checked

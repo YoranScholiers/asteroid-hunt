@@ -385,11 +385,13 @@ def helpers_cached(max_age=60):
 def eye_review(limit=200, pile=""):
     """Leads still to look at by eye (user, 2026-12-16; dashboard Review page): unknown leads (PASS/UNCHECKED, no known
     match) of non-archived runs (no test searches, user, 2026-12-22) that have a picture and no label yet; newest night first, strongest first. Positions
-    are not sent (the page only shows the picture and a few numbers).
+    are not sent (the page only shows the picture and a few numbers). What the checker calls likely junk comes last
+    (user, 2026-12-29, hunt/leadsort.py): all of it stays in the list.
     pile "unsure": the leads marked "can't tell" instead (user, 2026-12-22). That mark only takes a lead off the list:
     it still counts for the site, the follow-up and the links, and never as an example of real or junk."""
+    from . import leadsort
     from .tablecache import table
-    todo, n, n_unsure = [], 0, 0
+    todo, n, n_unsure, items = [], 0, 0, []
     for d in sorted(RUNS.iterdir(), key=lambda p: p.name):
         f = d / "candidates.ecsv"
         if not f.exists() or (d / "ARCHIVED").exists():
@@ -417,13 +419,17 @@ def eye_review(limit=200, pile=""):
             if unsure != (pile == "unsure"):
                 continue
             n += 1
+            if not pile and leadsort.applies(info, t.colnames):
+                items.append((d.name, cid, d / "cands" / f"{cid:04d}.png", f.stat().st_mtime_ns,
+                              leadsort.numbers(r, t.colnames, info)))
             todo.append(dict(run=d.name, id=cid, night=str(info.get("night", "")), ccd=info.get("ccdnum"),
                              mode=info.get("mode"), lh=float(r["lh"]),
                              mag=float(r["mag"]) if "mag" in t.colnames else None,
                              rate=float(r["rate_arcsec_h"]) if "rate_arcsec_h" in t.colnames else None,
                              text=str((nts.get(str(cid)) or {}).get("text") or "")))    # kept when marking
     todo.sort(key=lambda x: (x["night"], x["lh"]), reverse=True)
-    return clean(dict(total=n, unsure=n_unsure, leads=todo[:limit]))
+    order = None if pile else leadsort.sort(todo, items)
+    return clean(dict(total=n, unsure=n_unsure, order=order, leads=todo[:limit]))
 
 
 def archive_reason(d):
@@ -736,7 +742,7 @@ def gpu_state():
 
 def automation():
     """What the autopilot and the follow-up worker are doing (read-only)."""
-    from . import autopilot as A, budget, fuqueue as Q
+    from . import autopilot as A, budget, fuqueue as Q, idcheck
     cfg = A.config()
     st = A._load(A.STATE, {})
     today = time.strftime("%Y-%m-%d", time.gmtime())
@@ -758,6 +764,7 @@ def automation():
         autopilot=dict({k: cfg.get(k) for k in AUTOPILOT_SHOWN}, paused=paused, pause_until=pause if paused else None,
                        nights_today=st.get("nights_queued", {}).get(today, 0), last_tick=st.get("last_tick")),
         exam=st.get("exam"),               # new nights for the junk checker's exam (hunt/newnights.py)
+        idcheck=idcheck.shown(),           # leads still to compare with the known asteroids (hunt/idcheck.py)
         followup=dict(counts=counts, items=[dict({k: i.get(k) for k in fields if k in i}, current=Q._current(q, i))
                                             for i in shown],
                       runs={r: v.get("state") for r, v in q.get("runs", {}).items()},

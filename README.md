@@ -5,12 +5,15 @@ A GPU search for faint asteroids and trans-Neptunian objects (TNOs) in public ar
 
 Objects too faint to see in any single image can still be found by **shift-and-stack**: add up dozens of exposures
 along every possible direction and speed of motion, so a moving object's light piles up while noise averages out.
-The search uses [KBMOD](https://github.com/dirac-institute/kbmod) and runs on one consumer GPU (RTX 3080).
+The search uses [KBMOD](https://github.com/dirac-institute/kbmod) and runs on ordinary
+consumer graphics cards. Several computers can [share the work](#several-computers-at-the-same-time).
 
 This is a one-person hobby project.
 
 - **Results:** [asteroids.yoran-scholiers.be](https://asteroids.yoran-scholiers.be) (read-only; positions of unconfirmed
   objects are left out)
+- **Want to check our work?** One command [repeats one of our searches](docs/reproduce.md) from the public images, on
+  known asteroids, and compares the answer with ours and with JPL. No graphics card needed.
 - **Do you run an archive we download from?** See [how we download](#being-polite-to-the-archives). To ask us to slow
   down, change something or stop, please [open an issue](https://github.com/YoranScholiers/asteroid-hunt/issues).
 
@@ -21,7 +24,8 @@ This is a one-person hobby project.
    cache everything.
 3. **Subtract** the static sky: each exposure minus the night's median, so only things that move or change remain.
 4. **Search** millions of straight-line tracks on the GPU, at asteroid speeds (6–60″/h) and TNO speeds (1–6″/h).
-5. **Vet** the candidates: PSF shape, consistent brightness, a split-half test, masks and duplicate tracks.
+5. **Vet** the candidates: PSF shape, consistent brightness, a split-half test, masks, duplicate tracks, and light
+   beside the track that shows it is not a point source.
 6. **Calibrate** the brightness against Pan-STARRS stars (the archive's zero points are not always right).
 7. **Identify** them against known objects (JPL, SkyBoT) and reports by other observers (MPC near-duplicate check).
 8. **Follow up** every unknown candidate on the other nights of the field, on whichever CCD it moved to, and in other
@@ -84,7 +88,25 @@ colour-image <run> <id>                         # colour picture of a candidate 
 autopilot status                                # what the unattended search will do next
 ```
 
-## Images and machines
+## Several computers at the same time
+
+Jobs can run on several computers at once. A small **work server** keeps the list of work; each computer with a
+graphics card (a **worker**) fetches jobs from it.
+
+- **One job = one night of images:** 8 CCDs, each searched at asteroid and at TNO speeds. Every worker takes a different
+  night, downloads the images, searches them on its own graphics card and sends the results back.
+- **One shared download limit.** The server hands out one NOIRLab download permit at a time, so one computer downloads
+  while others search images they already have. More computers never means more load on the archive.
+- **Lost work is repeated.** If a worker crashes or goes to sleep, its job goes back on the list. After two failed tries
+  a person has to look.
+- **One place for results.** Linking detections between nights, follow-up and draft reports happen on one main computer,
+  with the results of all workers together. Workers send back tables and small pictures, never the full images.
+- **Two jobs per computer:** on each computer, one job can download while another uses the graphics card.
+
+So far two computers with different graphics cards have done searches this way. As a check, both searched the same CCD of
+one night: they gave the same candidates with the same scores, and the same four known asteroids.
+
+### Setting it up
 
 One Dockerfile builds two images, tagged with the same version by `scripts/build_images.sh`:
 
@@ -130,6 +152,7 @@ archive before running anything large.
 
 ## Documentation
 
+- [docs/reproduce.md](docs/reproduce.md): repeat one of our results on your own computer
 - [docs/setup.md](docs/setup.md): GPU access, dashboard, folders, self-test
 - [docs/pipeline.md](docs/pipeline.md): the `hunt` package, commands and pipeline stages
 - [docs/decam.md](docs/decam.md): DECam processing, calibration, identity checks, recovery, sanity flags
@@ -140,7 +163,7 @@ archive before running anything large.
 ## Roadmap
 
 - **Now:** fewer false alarms, by handling cloudy images and noise near bright stars better.
-- **Next:** a public track record of every submission and the MPC's verdict, and more objects seen on three nights.
+- **Next:** more examples that others can repeat, a public track record of every submission and the MPC's verdict, and more objects seen on three nights.
 - **Later:** new search methods (difference imaging, multi-night stacking for TNOs, faster-moving objects), each tested
   against known objects, planted fakes and shuffled image times before it is trusted.
 - **Someday:** letting other people's computers join in.

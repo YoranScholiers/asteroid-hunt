@@ -337,11 +337,16 @@ class LinkIdentity(TempCase):
         self.assertIn("2000 AA1", nd["identified"][0]["identity"])
 
     def test_site_label_uses_current_identity(self):
-        self.assertEqual(export._links_data([])[0][0], "unconfirmed")
+        real = [dict(_dir=self.runs / r) for r in (RUN1, RUN2)]
+        label = lambda: [r[0] for r in export._links_data(export._linked(real, {}), [])]
+        self.assertEqual(label(), ["checks incomplete"])                  # no JPL/MPC answers in these runs
         self.write_cands(RUN2, "KNOWN", known="2000 AA1")
-        self.assertEqual(export._links_data([])[0][0], "2000 AA1")
+        self.assertEqual(label(), [])            # an asteroid's name on one of two nights is mostly chance: not counted
+        self.write_cands(RUN1, "PASS", jpl_match="12345 (2000 AA1)")
+        self.assertEqual(label(), ["2000 AA1"])                           # both nights, both ways of writing it
+        self.write_cands(RUN1, "PASS")
         self.write_cands(RUN2, "REPORTED", mpc_dup=2)
-        self.assertEqual(export._links_data([])[0][0], "reported earlier by others")
+        self.assertEqual(label(), ["reported by others"])
 
 
 if __name__ == "__main__":

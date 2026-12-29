@@ -5,7 +5,7 @@ Each tick:
   1. notifies (ntfy, optional) about new multi-night links of unknown objects and about failed jobs;
   2. does nothing else while a job is queued or a DECam download/search job is running (the queue runs two
      jobs side by side, so e.g. a manual recovery or a ZTF job doesn't hold the autopilot up);
-  3. re-runs mpc-check once for runs whose JPL/MPC check failed (>= 6 h later);
+  3. (identity checks that got no answer are repeated by notify_tick: hunt/idcheck.py);
   3b. puts finished searches with unknown leads into the follow-up FIFO (hunt/fuqueue.py: every lead, one small
      item at a time, paced by notify_tick: followup_gap_min, followup_items_per_day);
   4. queues the next field(s) of the ranked plan as a decam-batch job, up to `nights_per_day` nights per day.
@@ -41,6 +41,7 @@ API = "http://127.0.0.1:8890/api"
 DEFAULTS = dict(enabled=False, nights_per_day=3, max_nights_per_field=3, ccds="28", ntfy_url="", ntfy_token="",
                 min_n=30, max_beta=15.0, min_gal_b=15.0, max_gap_days=4, min_free_gb=50, followups_per_day=6,
                 followup_gap_min=10, followup_items_per_day=48, followup_chain_min=20, idle_work=True, idle_per_day=48,
+                idcheck=True, idcheck_gap_min=30, idcheck_per_day=40,       # hunt/idcheck.py
                 tests_first=False)   # user 2026-12-14: tests before follow-up pieces while tests are left (config)
 # max_gap_days 4: with one CCD (9x18 arcmin) a TNO at ~3"/h drifts ~5 arcmin in 4 days and stays on the chip;
 # main-belt asteroids (~30"/h) leave it within a day, so only consecutive nights can link those.
@@ -833,6 +834,13 @@ def _notify_tick(log):
                 fuqueue.kick(cfg, state, jobs, submit, log)
             except Exception as e:
                 log(f"follow-up queue: {e!r}")
+        try:                                  # leads that JPL or the MPC gave no answer about yet (hunt/idcheck.py)
+            from . import idcheck
+            pause = state.get("pause_until")  # the user's pause; an outage of the image archive doesn't matter here
+            if not (pause and datetime.now(timezone.utc) < datetime.fromisoformat(pause)):
+                idcheck.kick(cfg, state, jobs, submit, log)
+        except Exception as e:
+            log(f"identity checks: {e!r}")
         try:                                  # free GPU time: one validation test on cached images (hunt/idle.py)
             jobs = _api("/jobs")              # again: the follow-up kick may just have queued a piece
             idle.kick(cfg, state, jobs, submit, log, ignore_followup=bool(tests_first))
@@ -904,23 +912,6 @@ def _tick(log, dry):
         push_once(cfg, state, "disk almost full", "asteroid-hunt: disk almost full",
                   f"Less than {cfg['min_free_gb']} GB is free on the data drive, so no new nights are searched. Please free "
                   "some space; it goes on by itself after that.", log, HIGH)
-        _save(STATE, state)
-        return
-
-    # 3. one retry of failed identity checks (JPL busy etc.), >= 6 h after the run
-    retried = set(state.setdefault("mpc_retried", []))
-    todo = []
-    for rj in sorted((DATA / "runs").glob("decam_*/run.json")):
-        info = _load(rj, {})
-        flags = [f.get("code") for f in info.get("flags", [])]
-        if "identity_check_incomplete" in flags and rj.parent.name not in retried \
-                and time.time() - rj.stat().st_mtime > 6 * 3600:
-            todo.append(rj.parent.name)
-    if todo:
-        if not dry:
-            submit("mpc-check", todo[:10], f"retry identity check of {len(todo[:10])} run(s)")
-        state["mpc_retried"] = sorted(retried | set(todo[:10]))
-        log(f"queued mpc-check retry: {todo[:10]}")
         _save(STATE, state)
         return
 

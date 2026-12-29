@@ -18,7 +18,9 @@ from .status import WHAT
 
 # options of decam-run / cfht-run / decam-night and what they mean
 OPTION_WORDS = {
+    "--exposures": "uses a fixed list of images (to repeat an earlier search)",
     "--offline": "uses images already saved on this PC (no downloads)",
+    "--next": "takes the next few leads that still lack an answer",
     "--no-mpc-check": "skips the comparison with known asteroids (not needed for a test)",
     "--prototype": "test version: kept apart and never mixed into the real results",
     "--scramble": "the exposure times are shuffled, so a real object cannot line up: everything it finds is a false alarm",
@@ -324,6 +326,8 @@ def describe(job, log_head=""):
         title, detail = _followup(job, log_head or "")
     elif cmd == "mpc-check":
         runs = _values(args)
+        if "--next" in args:
+            title = "Compare open leads with known objects (keeps trying)"
         if "retry identity check" in label:
             title = "Second try: compare candidates with known objects"
             detail = f"{len(runs)} search{'es' if len(runs) != 1 else ''}: "

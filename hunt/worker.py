@@ -45,7 +45,7 @@ from pathlib import Path
 from .ledger import DOWNLOAD_ARCHIVE, KINDS, PERMIT_S
 
 SAFE_ARG = re.compile(r"^[A-Za-z0-9_.+:=,-]{1,120}$")
-REFUSED_FLAGS = {"--out", "--save", "--header", "--table", "--sequences"}     # flags that name files
+REFUSED_FLAGS = {"--exposures", "--out", "--save", "--header", "--table", "--sequences"}     # flags that name files
 # kinds whose job writes a run folder (named by --name): its results go back to the server as a bundle
 RESULT_KINDS = {"decam-run", "cfht-run", "decam-night"}
 MAX_ARGS = 60
