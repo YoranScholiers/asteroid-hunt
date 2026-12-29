@@ -303,7 +303,8 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
                              + opts.vfac * S.EARTH_RATE * opts.dmin ** -1.5 / st.pixscale))
         else:   # mba / night: no parallax, velocities straight from the options (native px/day)
             vr = (opts.vmin_mba, opts.vmax_mba)
-        comp = V.known_completeness(st, known, tmid, cands, vr, log=log)
+        comp = V.known_completeness(st, known, tmid, cands, vr, log=log,
+                                    orbit=None if truth or opts.scramble else V.orbit_uncertainty)
         Table(rows=comp).write(outdir / "known_objects.ecsv", overwrite=True) if comp else None
         info["known_in_field"] = int(len(known))
         info["known_expected"] = [r["name"] for r in comp if r["expected"]]

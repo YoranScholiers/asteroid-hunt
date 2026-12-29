@@ -179,6 +179,29 @@ class TestVet(unittest.TestCase):
         with mock.patch.object(V, "known_objects", side_effect=ValueError("bad")), self.assertRaises(ValueError):
             V.KnownLookup(st).result()
 
+    def test_a_miss_says_why(self):
+        """2005 GW210, 2019 PS99: nobody knows where they were, so no fair test; 2017 HJ27: its whole path was masked."""
+        from astropy.table import QTable
+        w = WCS(naxis=2)
+        w.wcs.ctype, w.wcs.crval, w.wcs.crpix, w.wcs.cdelt = ["RA---TAN", "DEC--TAN"], [10, 0], [201, 201], [-1 / 3600, 1 / 3600]
+        sci = np.zeros((5, 400, 400), np.float32)
+        sci[:, 230:, :] = np.nan
+        st = S.Stack(sci, sci, [], np.ones(5), 60000 + np.arange(5) / 240, w, [], np.full(5, 24.0), pixscale=1.0)
+        n = 3
+        t = QTable(dict(Name=["masked", "vague", "clear"], Number=[1, 2, 3], Type=["MB"] * n, RA=[10.0] * n * u.deg,
+                        DEC=[50 / 3600, -20 / 3600, -40 / 3600] * u.deg, RA_rate=[3.0] * n * u.arcsec / u.h,
+                        DEC_rate=[0.0] * n * u.arcsec / u.h, V=[21.0] * n))
+        orbit = lambda name, tmid, station: {"vague": 5e6, "masked": 0.2}[name]              # noqa: E731
+        lines = []
+        for freed in (False, True):
+            if freed:
+                V.free_images(st)
+            rows = V.known_completeness(st, t, 60000.01, [dict(known="clear")], (10, 500), log=lines.append, orbit=orbit)
+            self.assertEqual([(r["expected"], r["usable"], r["orbit_poor"]) for r in rows],
+                             [(True, 0.0, False), (False, 1.0, True), (True, 1.0, False)])
+        self.assertIn("1/2 expected", lines[0])
+        self.assertIn("0% of its path usable", lines[1])
+
     def test_skybot_speeds_get_the_earths_rotation(self):
         """2017 HJ27, 2021-09-09 01:00 UT from CTIO: SkyBoT 1.50"/h, JPL Horizons 3.09"/h (-3.064, +0.391). Its lead did
         not get its name."""

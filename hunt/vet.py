@@ -344,6 +344,7 @@ class KnownLookup:
 
 def free_images(stack):
     """Drop the images of a searched stack (up to 14 GB) but keep its size, times and sky positions for the report."""
+    stack.usable = np.isfinite(stack.sci).mean(0, dtype=np.float32)       # share of the epochs with data, per pixel
     blank = np.broadcast_to(np.float32(np.nan), stack.sci.shape)
     stack.sci = stack.var = blank
     stack.__dict__.pop("_binned_by", None)
@@ -451,10 +452,28 @@ def discovered_after(name, number, mjd_obs):
     return start > float(mjd_obs)
 
 
-def known_completeness(stack, known, tmid, cands, vel_range_pxday, mag_margin=0.5, log=print):
+ORBIT_UNC_MAX = 60.0        # arcsec (3 sigma, JPL): a worse position is no fair test of the search
+
+
+def orbit_uncertainty(name, tmid, station):
+    """JPL Horizons' 3-sigma position error of a known asteroid at that moment, in arcsec (kept like the other answers).
+    SkyBoT's own error is no use for this: 0.001" for 2005 GW210 on 2016-04-25, whose place JPL can't tell at all."""
+    from . import mpc
+
+    def ask():
+        from astroquery.jplhorizons import Horizons
+        with locks.named("jpl", "horizons"):
+            e = Horizons(id=name, location=station, epochs=[float(tmid) + 2400000.5], id_type="smallbody").ephemerides()
+        return dict(unc=float(np.hypot(float(e["RA_3sigma"][0]), float(e["DEC_3sigma"][0]))))
+    j, _ = mpc._cached("horizons_unc", [str(name), round(float(tmid), 4), station], ask)
+    return j["unc"]
+
+
+def known_completeness(stack, known, tmid, cands, vel_range_pxday, mag_margin=0.5, log=print, orbit=None):
     """Which known objects SHOULD this search have found, and did it? A free self-test on real data.
     Expected = inside the grid at tmid, V < median maglim + 1.25 log10(N) - mag_margin (stack depth),
-    apparent rate within the searched range."""
+    apparent rate within the searched range. `usable`: how much of its path has data (0 = hidden by a mask or a gap).
+    orbit: orbit_uncertainty, asked once for each miss; one with a position error > ORBIT_UNC_MAX is not counted."""
     if known is None or len(known) == 0:
         return []
     H, W = stack.shape
@@ -483,16 +502,34 @@ def known_completeness(stack, known, tmid, cands, vel_range_pxday, mag_margin=0.
         name = str(known["Name"][k])
         later = discovered_after(name, known["Number"][k] if "Number" in known.colnames else None, tmid)
         expected = bool(inside and np.isfinite(v) and v < depth and in_rate and not later)
+        usable = 0.0
+        if inside:
+            seen = getattr(stack, "usable", None)
+            ix = np.clip(np.round(xt).astype(int), 0, W - 1)
+            iy = np.clip(np.round(yt).astype(int), 0, H - 1)
+            usable = float(np.mean(seen[iy, ix] * on if seen is not None else
+                                   np.isfinite(stack.sci[np.arange(len(ix)), iy, ix]) & on))
+        poor = False
+        if expected and name not in found and orbit is not None:
+            try:
+                poor = orbit(name, tmid, stack.mpc_code) > ORBIT_UNC_MAX
+            except Exception as e:      # noqa: BLE001 - no answer: it stays a miss
+                log(f"   JPL gave no position error for {name}: {e.__class__.__name__}")
+            expected = not poor
         rows.append(dict(name=name, type=str(known["Type"][k]), V=v, rate_pxday=float(rate_pxday[k]),
                          inside=bool(inside), in_rate=bool(in_rate), expected=expected, found=name in found,
-                         discovered_later=bool(later)))
+                         discovered_later=bool(later), usable=round(usable, 2), orbit_poor=bool(poor)))
     exp = [r for r in rows if r["expected"]]
     hit = [r for r in exp if r["found"]]
     log(f"known-object completeness: {len(hit)}/{len(exp)} expected known objects recovered "
         f"(stack depth ~{depth:.1f} mag, rates {vel_range_pxday[0]:.0f}-{vel_range_pxday[1]:.0f} px/day)")
     for r in exp:
         if not r["found"]:
-            log(f"   MISSED known: {r['name']} ({r['type']}) V={r['V']:.1f} rate={r['rate_pxday']:.0f} px/day")
+            log(f"   MISSED known: {r['name']} ({r['type']}) V={r['V']:.1f} rate={r['rate_pxday']:.0f} px/day, "
+                f"{r['usable']:.0%} of its path usable")
+    poor = [r["name"] for r in rows if r["orbit_poor"]]
+    if poor:
+        log(f"   not counted (JPL: orbit too uncertain to say where it was): {', '.join(poor)}")
     later = [r["name"] for r in rows if r["discovered_later"] and r["inside"] and r["in_rate"] and not r["found"]]
     if later:
         log(f"   not counted (discovered after this night, position unreliable): {', '.join(later)}")
