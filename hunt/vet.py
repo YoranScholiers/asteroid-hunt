@@ -264,7 +264,7 @@ def _skybot(cen, radius, tmid, station):
     tmp = f.with_suffix(f".part{os.getpid()}")
     (t if t is not None else QTable(names=["Name"], dtype=[str])).write(tmp, format="ascii.ecsv", overwrite=True)
     tmp.replace(f)
-    return t
+    return t if t is not None and len(t) else None      # an empty table = nothing there; a failure raises
 
 
 def _with_rotation(t, tmid, location):

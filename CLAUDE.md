@@ -62,6 +62,11 @@ to operate the project and the rules that are not in the README. Private/infra n
   Folder sizes (`du`) hourly in the background. First load after a restart ~6 s, then ~0.4 s.
 - GPU lock: fcntl flock on `/data/.gpu.lock` (JSON holder info). Searches, revets and recover take it
   (recover downloads first, then locks). ZTF `run_unit` still downloads inside the GPU lock (todo if ZTF is used more).
+- A search gives the GPU back (and frees its images, `vet.free_images`) before the lookups, the report and the JPL/MPC check
+  (2026-12-29; not with `--views`, which needs the images). SkyBoT is asked in the background while the search runs
+  (`vet.KnownLookup`). Checked on 4 real searches: candidates, fakes and 1726
+  pictures identical. Because reports can now overlap: named locks 'skybot', 'mpc', 'coverage' next to 'jpl'. SkyBoT
+  answers are kept 7 days in mpc_cache; a service failure raises, an empty table really means "nothing there".
 - Orbit fit: Find_Orb is built into the image (offline, DE440). Automatic: `link` (also at the end of every
   `decam-batch`) gives each object seen on >= 2 nights a PRELIMINARY orbit from its track fits (hunt/orbit.py;
   links.ecsv orbit_* columns, /data/links/orbits/). Class ends in "?" when Find_Orb's U >= 9 (barely constrained).
@@ -168,6 +173,10 @@ to operate the project and the rules that are not in the README. Private/infra n
   ("image cleaning: ..."), so runs can be found and redone with another method. Checked: a default run of 2019-07-08
   c27_mba is identical to the A/B drop run. Rule (user): an A/B option becomes the default only after MANY tests with
   consistently fewer false alarms and the same or more finds, not after one win.
+- **Keep movers** (`--keep-movers`, `decam.moving_pixels`, 2026-12-29): OFF by default, recorded in `cleaning`. A slow bright
+  asteroid leaves a smear in the night's median; the star mask then hides the asteroid itself (2017 HJ27, 2008 UK208 on
+  2021-09-09: 100% of the path). The option spares smears that move between parts of the night. Fakes added after the cleaning
+  never see this: test it with `--inject-raw` (fakes go in before it). A/B: `scripts/movers_ab.py pick|run|table`.
 - **Cloud check** (`--cloud-check`, `hunt/clouds.py`, 2026-12-22): OFF by default, recorded in run.json `cleaning`
   (`cloud-check v3`). Leaves out cloudy exposures on nights where >= 1/3 look cloudy, at most 5% of the signal. A/B v3 on 4
   cloudy nights (21 searches, `scripts/cloud_ab.py`, runs `*_ab-now*` / `*_ab-cloud3*`; `*_ab-cloud_*`/`*_ab-cloud` = v2):
@@ -320,6 +329,12 @@ to operate the project and the rules that are not in the README. Private/infra n
   2025-10-11/13 VR pair (depth ~26.8): one weak TNO-speed candidate per night (lh ~10.8), not the same object;
   night-1 #26 absent on night 2 -> noise. No asteroid common to both nights (expected, see above).
 
+- **SkyBoT's speeds** (bug fixed 2026-12-29): its positions are for the station but its speeds for the Earth's CENTRE, up to
+  ~2"/h off, so slow asteroids that were found did not get their name (rule: max(30%, 1"/h)). `vet._with_rotation` adds the
+  Earth's rotation; within 0.07"/h of JPL Horizons on 6 objects. JPL's own speeds (sb_ident, `mpc-check`) were always right.
+- **Fair tests:** SkyBoT's `posunc` says nothing about a bad orbit (0.001" for 2005 GW210, whose place JPL can't tell at all).
+  An asteroid that was missed is looked up in Horizons (`vet.orbit_uncertainty`, kept): 3-sigma error > 60" = not counted as missed.
+  known_objects.ecsv: `orbit_poor`, and `usable` = share of its path that had data (low = hidden by a mask or a gap).
 - Validation with known objects (2026-12-13, all non-archived, non-calibration runs; local data only, summary in
   /data/validation_known.json): 48 known objects inside the image and searched speed range, 16 runs. Fair tests
   (discovered before the night): 41, found 40. The one miss (2008 VJ104, 2015-06-01) is fainter than its catalogue V:

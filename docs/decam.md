@@ -190,6 +190,8 @@ nothing is submitted, no personal data sent):
 - **SkyBoT fallback:** when SkyBoT fails (it errors server-side for some epochs, e.g. October 2025), the
   known-object list for the completeness check and the KNOWN labels comes from JPL `sb_ident` instead
   (`vet.known_from_jpl`, same cache as `mpc-check`). Only if both fail are candidates marked UNCHECKED.
+- **SkyBoT's speeds** leave out the Earth's rotation (up to ~2″/h). Since 2026-12-29 we add it ourselves; before that,
+  asteroids slower than about 6″/h could be found without getting their name.
 
 ## Recovery on other nights
 
