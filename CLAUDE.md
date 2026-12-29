@@ -207,6 +207,12 @@ to operate the project and the rules that are not in the README. Private/infra n
   night.html?d=#key-id, index.html#q=&n=&g=&s=, method.html#evidence, nights/*.html, objects/*.html, testing/status. Leads in
   submissions.json keep their page whatever their mark (`_own_keys`): the MPC has those addresses. The automatic "Finds"
   texts are gone; finds.json only feeds the reported asteroid (top row + "What we know" on its page) and one-night candidates.
+- **Likely junk last on the Review list** (user, 2026-12-29, `hunt/leadsort.py`): the trained checker only ORDERS the list
+  (stable sort, note on the lead); it never hides, marks or feeds anything else. It failed its exam on ten unseen nights
+  (28 Dec: 5 of 307 known asteroids called junk, limit 1%; 17 of 21 certain false leads caught): don't let it hide leads
+  without a new exam on new nights. Files in $DATA_DIR/leadcheck/sorter/ (private; made with the versions in
+  requirements-worker.lock). Missing or unreadable after a library update: normal order, and the page says so.
+  Marks made since then are not independent of the checker (its opinion is shown): never score it on them.
 - **Phone alerts for two-night leads** (user, 2026-12-16): one ntfy push per lead (`followup._lead_alert`): plain title,
   no run names, text with date/detector/mag/speed, and a tap link (ntfy `Click` header) to the lead's public object
   page, built from config `site_url` (private, in config.json) + the salted run key. No `site_url` = no link.

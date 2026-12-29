@@ -3,6 +3,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -40,6 +41,39 @@ class TestReviewPicture(unittest.TestCase):
             q = [z[16, 12] for _, z in P.panels(Path(t) / "a.png")[2:]]
             self.assertGreater(q[1], 5)
             self.assertLess(max(q[0], q[2], q[3]), 4)
+
+    def test_checker_reads_its_files_and_the_stacks(self):
+        """hunt/leadsort.py: the real way in, with a small checker trained here and saved like the real one."""
+        import json
+        import pickle
+        import torch
+        from sklearn.ensemble import HistGradientBoostingClassifier
+        from hunt import leadsort as S
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            _sheet(t / "a.png", 32, (0, 1, 0, 0))
+            x = S.stacks(t / "a.png")
+            self.assertEqual((x.shape, bool(np.isfinite(x).all())), ((7, 25, 25), True))
+            self.assertEqual(int(np.argmax(x[2:6, 16, 12])), 1)
+            self.assertEqual((x[6, 5, 1], x[6, 5, 9]), (0, 10))              # share of usable images: blanked / all
+            num = S.numbers(dict(lh=20.0, lh_half1=6.0, exp_half1=3.0, mag=24.0), {"lh", "lh_half1", "exp_half1", "mag"},
+                            dict(maglim_median=25.0))
+            self.assertEqual((len(num), num[0], num[-3], num[-1]), (14, 20.0, 2.0, -1.0))
+            F = np.random.default_rng(0).normal(size=(80, 14))
+            trees = HistGradientBoostingClassifier(max_iter=5).fit(F, F[:, 0] > 0)
+            net = torch.nn.Sequential(torch.nn.Flatten(), torch.nn.Linear(7 * 625, 1))
+            torch.nn.init.zeros_(net[1].weight)
+            torch.nn.init.zeros_(net[1].bias)                                 # always answers 0.5
+            with mock.patch.object(S, "FOLDER", t):
+                self.assertEqual(S.likely_junk([("r", 1, t / "a.png", 0, num)]), (set(), "not installed"))
+                (t / "models.pkl").write_bytes(pickle.dumps(dict(numbers=trees)))
+                torch.save([net, net], t / "image_nets.pt")
+                (t / "cuts.json").write_text(json.dumps(dict(cuts=dict(both=[0, 0, 0, 1.1]))))
+                want = (trees.predict_proba([num])[0, 1] + 0.5) / 2
+                self.assertAlmostEqual(float(S.scores([num], x[None])[0]), want, places=6)
+                (t / "b.png").write_bytes(b"broken")
+                bad, err = S.likely_junk([("r", 1, t / "a.png", 0, num), ("r", 2, t / "b.png", 0, num)])
+                self.assertEqual((bad, err), ({("r", 1)}, None))              # the unreadable one: no opinion
 
     def test_same_way_up_as_the_sheet(self):
         from PIL import Image

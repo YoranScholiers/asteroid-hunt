@@ -764,16 +764,18 @@ pages.review = async (app) => {
   const pile = location.hash.includes("pile=unsure") ? "unsure" : "";
   const q = await api("/api/review" + (pile ? "?pile=unsure" : ""));
   const file = (run, f) => `/files/${["runs", run, f].map(encodeURIComponent).join("/")}`;
+  const o = q.order || {};
   let i = 0, done = [], msg = "";
   const draw = () => {
     const c = q.leads[i];
     app.innerHTML = `<div class="panel"><h2>${pile ? "Leads you couldn't tell" : "Review leads"}</h2>
       <p class="small">${pile ? `<a href="#/review">Back to the review list</a>` : `<a href="#/review?pile=unsure">Your "can't tell" pile (${q.unsure})</a>`}</p>
       <p class="small mute">${q.total} ${pile ? `leads marked "can't tell"` : "unknown leads not looked at yet"}${q.total > q.leads.length ? ` (showing the first ${q.leads.length}: newest night, strongest first)` : ""}.
+      ${o.error ? "The checker that puts likely junk last isn't working, so the list has its normal order." : o.junk ? `${o.junk} of them look like junk to the checker and come last. It is sometimes wrong, also about bright asteroids, so judge by the picture.` : ""}
       Keys: <b>J</b> junk (leaves the public site and the follow-up; nothing is deleted, and if it later links up with
       another night you are told), <b>K</b> keep, <b>T</b> can't tell (goes to its own pile and doesn't come back here; nothing else changes), <b>S</b> skip for now (comes back), <b>U</b> undo the last one. ${done.length} marked this visit.</p>
       ${c ? `<p><b>${esc(c.night)}</b> · CCD ${esc(c.ccd)} · ${esc(c.mode || "")} · lead <a href="#/run/${encodeURIComponent(c.run)}?c=${c.id}">#${c.id}</a> ·
-        score ${fmt(c.lh,1)} · mag ${fmt(c.mag,1)} · ${fmt(c.rate,1)} ″/h · ${i + 1} of ${q.leads.length}</p>
+        score ${fmt(c.lh,1)} · mag ${fmt(c.mag,1)} · ${fmt(c.rate,1)} ″/h · ${i + 1} of ${q.leads.length}${c.junk ? ` · <span class="mute">checker: likely junk</span>` : ""}</p>
         <img src="/api/review/picture.png?run=${encodeURIComponent(c.run)}&id=${c.id}" alt="average, median and four quarters of the night" style="max-width:100%"
           onerror="this.replaceWith('No large picture for this lead; see the single images below.')">
         <p class="small mute">All images are lined up on the lead's own motion, so a real one stays in the centre (orange marks). <b>Real:</b> a small
