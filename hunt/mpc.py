@@ -8,7 +8,7 @@
    observations (<= 60 s, <= 5"). For archival data this answers "did someone already report detections
    from these same exposures?" - e.g. the survey team itself.
 
-One request per service per run; no personal data in the requests (generic User-Agent). Results go to
+One request per service per run; no personal data in the requests (JPL gets the project page as contact). Results go to
 mpc_check.ecsv and new columns in candidates.ecsv; passing candidates that match become KNOWN (sb_ident)
 or REPORTED (CND).
 """
@@ -23,10 +23,13 @@ from astropy.coordinates import SkyCoord
 from astropy.table import Table, vstack
 from astropy.time import Time
 
+from . import locks
 from .provenance import generation
 
 RUNS = Path("/data/runs")
 UA = {"User-Agent": "asteroid-hunt/0.1 (python-requests)"}
+# JPL asks automated programs for a contact (user, 2026-12-29: the project's public page, for JPL only)
+UA_JPL = {"User-Agent": "asteroid-hunt/0.1 (+https://github.com/YoranScholiers/asteroid-hunt)"}
 SB_IDENT = "https://ssd-api.jpl.nasa.gov/sb_ident.api"
 CND = "https://data.minorplanetcenter.net/api/cnd"
 CHECK = ("PASS", "UNCHECKED", "KNOWN", "REPORTED")
@@ -52,12 +55,12 @@ def _cached(kind, request, fetch):
     return j, False
 
 
-def _get(url, tries=3, **kw):
+def _get(url, tries=3, headers=UA, **kw):
     """GET with retries on 5xx / connection errors only. A read timeout means the server is still busy
     computing our answer: retrying would just add load, so it is not retried (run mpc-check later)."""
     for k in range(tries):
         try:
-            r = requests.get(url, headers=UA, timeout=(30, 400), **kw)
+            r = requests.get(url, headers=headers, timeout=(30, 400), **kw)
             if r.status_code in (500, 502, 503, 504) and k < tries - 1:
                 time.sleep(20 * (k + 1))
                 continue
@@ -69,6 +72,12 @@ def _get(url, tries=3, **kw):
             if k == tries - 1:
                 raise
             time.sleep(20 * (k + 1))
+
+
+def _get_jpl(params):
+    """One sb_ident request. JPL's fair-use rules: one request at a time (over all our jobs) and no repeated retries."""
+    with locks.named("jpl", "sb_ident"):
+        return _get(SB_IDENT, tries=2, headers=UA_JPL, params=params)
 
 
 def _hms(x, decimals, wrap=None):
@@ -93,30 +102,38 @@ def _sex(v, ra):
 
 # JPL (sb_ident documentation): dates more than ten years back can time out; split such a request with filters and put
 # the answers together. The parts leave nothing out: comets + numbered + unnumbered asteroids, then by orbit size.
+# Measured on our 2013-2016 nights (2026-12-29): ~10 s per 1000 objects of JPL's first pass, no answer ever after 300 s;
+# all (un)numbered asteroids (~30,000) timed out in 33 of 59 tries, one of three sizes (~10,000) in 6 of 75.
 OLD_DAYS = 3650
 _KINDS = ({"sb-kind": "a", "sb-ns": "n"}, {"sb-kind": "a", "sb-ns": "u"}, {"sb-kind": "c"})
-_SIZES = ('{"OR":["a|LT|2.5","a|ND"]}', '{"AND":["a|GE|2.5","a|LT|2.8"]}', '{"AND":["a|GE|2.8"]}')
+_between = lambda lo, hi: '{"AND":["a|GE|%s","a|LT|%s"]}' % (lo, hi)                       # noqa: E731
+_SIZES = ('{"OR":["a|LT|2.5","a|ND"]}', _between(2.5, 2.8), '{"AND":["a|GE|2.8"]}')
+_FINER = {_SIZES[0]: ('{"OR":["a|LT|2.3","a|ND"]}', _between(2.3, 2.4), _between(2.4, 2.5)),
+          _SIZES[1]: (_between(2.5, 2.6), _between(2.6, 2.7), _between(2.7, 2.8)),
+          _SIZES[2]: (_between(2.8, 3.0), _between(3.0, 3.13), '{"AND":["a|GE|3.13"]}')}
 
 
 def _narrower(params):
     """The same question in smaller parts, or [] when it can't be split further."""
     if "sb-kind" not in params:
         return [dict(params, **k) for k in _KINDS]
-    if params["sb-kind"] == "a" and "sb-cdata" not in params:
-        return [dict(params, **{"sb-cdata": c}) for c in _SIZES]
+    if params["sb-kind"] == "a":
+        sizes = _FINER.get(params["sb-cdata"], ()) if "sb-cdata" in params else _SIZES
+        return [dict(params, **{"sb-cdata": c}) for c in sizes]
     return []
 
 
 def _ask_jpl(params, split=False):
     """List of sb_ident answers that together cover the question. A question that timed out before is asked in smaller
-    parts the next time; parts that were answered come from the cache, so every try gets further."""
+    parts the next time; parts that were answered come from the cache, so every try gets further. split (old dates):
+    start with the three sizes."""
     f, parts = _cache_file("sb_ident", params), _narrower(params)
     fresh = f.exists() and time.time() - f.stat().st_mtime < CACHE_DAYS * 86400
     slow = f.with_name("slow_" + f.name)
     if parts and not fresh and (split or slow.exists()):
-        return [j for p in parts for j in _ask_jpl(p)]
+        return [j for p in parts for j in _ask_jpl(p, split and "sb-cdata" not in p)]
     try:
-        return [_cached("sb_ident", params, lambda: _get(SB_IDENT, params=params).json())[0]]
+        return [_cached("sb_ident", params, lambda: _get_jpl(params).json())[0]]
     except requests.Timeout:
         CACHE.mkdir(parents=True, exist_ok=True)
         slow.touch()
