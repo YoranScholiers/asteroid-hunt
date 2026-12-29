@@ -187,9 +187,9 @@ class TestVet(unittest.TestCase):
         sci = np.zeros((5, 400, 400), np.float32)
         sci[:, 230:, :] = np.nan
         st = S.Stack(sci, sci, [], np.ones(5), 60000 + np.arange(5) / 240, w, [], np.full(5, 24.0), pixscale=1.0)
-        n = 3
-        t = QTable(dict(Name=["masked", "vague", "clear"], Number=[1, 2, 3], Type=["MB"] * n, RA=[10.0] * n * u.deg,
-                        DEC=[50 / 3600, -20 / 3600, -40 / 3600] * u.deg, RA_rate=[3.0] * n * u.arcsec / u.h,
+        n = 4
+        t = QTable(dict(Name=["masked", "vague", "clear", "Triton"], Number=[1, 2, 3, 0], Type=["MB"] * 3 + ["Satellite"], RA=[10.0] * n * u.deg,
+                        DEC=[50 / 3600, -20 / 3600, -40 / 3600, -40 / 3600] * u.deg, RA_rate=[3.0] * n * u.arcsec / u.h,
                         DEC_rate=[0.0] * n * u.arcsec / u.h, V=[21.0] * n))
         orbit = lambda name, tmid, station: {"vague": 5e6, "masked": 0.2}[name]              # noqa: E731
         lines = []
@@ -198,7 +198,7 @@ class TestVet(unittest.TestCase):
                 V.free_images(st)
             rows = V.known_completeness(st, t, 60000.01, [dict(known="clear")], (10, 500), log=lines.append, orbit=orbit)
             self.assertEqual([(r["expected"], r["usable"], r["orbit_poor"]) for r in rows],
-                             [(True, 0.0, False), (False, 1.0, True), (True, 1.0, False)])
+                             [(True, 0.0, False), (False, 1.0, True), (True, 1.0, False), (False, 1.0, False)])
         self.assertIn("1/2 expected", lines[0])
         self.assertIn("0% of its path usable", lines[1])
 

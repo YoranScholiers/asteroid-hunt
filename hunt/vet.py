@@ -501,7 +501,8 @@ def known_completeness(stack, known, tmid, cands, vel_range_pxday, mag_margin=0.
         in_rate = vel_range_pxday[0] <= rate_pxday[k] <= vel_range_pxday[1]
         name = str(known["Name"][k])
         later = discovered_after(name, known["Number"][k] if "Number" in known.colnames else None, tmid)
-        expected = bool(inside and np.isfinite(v) and v < depth and in_rate and not later)
+        planet = str(known["Type"][k]).split(">")[0] in ("Planet", "Satellite")     # its glare is masked: no fair test
+        expected = bool(inside and np.isfinite(v) and v < depth and in_rate and not later and not planet)
         usable = 0.0
         if inside:
             seen = getattr(stack, "usable", None)
