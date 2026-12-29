@@ -125,6 +125,24 @@ class TestVet(unittest.TestCase):
         V.match_known(st, leads, t, 60000.0)
         self.assertEqual([c.get("known") for c in leads], ["Eros", None])
 
+    def test_skybot_down_tries_three_times_then_asks_jpl_at_once(self):
+        """2026-12-29: it also waited 90 s after the last failed try, with the GPU held (32 of 200 searches)."""
+        from types import SimpleNamespace
+        from unittest import mock
+        from astroquery.imcce import Skybot
+        w = WCS(naxis=2)
+        w.wcs.ctype, w.wcs.crval, w.wcs.crpix, w.wcs.cdelt = ["RA---TAN", "DEC--TAN"], [10, -1], [50, 50], [-1 / 3600, 1 / 3600]
+        st = SimpleNamespace(shape=(100, 100), wcs=w, times=np.array([60000.0]), mpc_code="W84")
+        steps = []
+        def ask(*a, **k):
+            steps.append("skybot")
+            raise OSError("down")
+        jpl = mock.Mock(side_effect=lambda *a: steps.append("jpl") or [1])
+        with mock.patch.object(Skybot, "cone_search", ask), mock.patch.object(V, "known_from_jpl", jpl), \
+                mock.patch.object(V.time, "sleep", steps.append):
+            self.assertEqual(V.known_objects(st, log=lambda *a: None), ([1], 60000.0, True))
+        self.assertEqual(steps, ["skybot", 30, "skybot", 60, "skybot", "jpl"])
+
     def test_jpl_rough_first_pass_names_nothing(self):
         """sb_ident lists thousands of objects with positions good to degrees first; only its second pass counts."""
         from unittest import mock

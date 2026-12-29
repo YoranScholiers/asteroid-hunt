@@ -1,6 +1,7 @@
 """Merge candidates across hypotheses, compute quality metrics, match known objects, write a report."""
 import html
 import json
+import time
 import warnings
 from pathlib import Path
 
@@ -260,8 +261,8 @@ def known_objects(stack, log=print):
             err = e
         except Exception as e:
             err = e
-        import time as _t
-        _t.sleep(30 * (attempt + 1))
+        if attempt < 2:          # no wait after the last try: the GPU is held meanwhile (2026-12-29)
+            time.sleep(30 * (attempt + 1))
     log(f"SkyBoT FAILED ({err.__class__.__name__}: {str(err)[:120]}); trying JPL sb_ident instead")
     try:
         t = known_from_jpl(stack, cen, corners, tmid)
