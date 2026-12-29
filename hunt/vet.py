@@ -1,6 +1,7 @@
 """Merge candidates across hypotheses, compute quality metrics, match known objects, write a report."""
 import html
 import json
+import os
 import time
 import warnings
 from pathlib import Path
@@ -239,11 +240,34 @@ def sky_positions(stack, c):
     return stack.wcs.pixel_to_world(c["track"][:, 0], c["track"][:, 1])
 
 
+def _skybot(cen, radius, tmid, station):
+    """SkyBoT's known objects (QTable) or None = nothing there. Answers are kept for mpc.CACHE_DAYS days: tests and
+    repeats of a search ask the same question again."""
+    from astropy.table import QTable
+    from astroquery.imcce import Skybot
+    from . import mpc
+    f = mpc._cache_file("skybot", [round(float(cen.ra.deg), 5), round(float(cen.dec.deg), 5), round(radius, 5),
+                                   round(float(tmid), 6), station]).with_suffix(".ecsv")
+    if f.exists() and time.time() - f.stat().st_mtime < mpc.CACHE_DAYS * 86400:
+        t = QTable.read(f)
+        return t if len(t) else None
+    try:
+        t = Skybot.cone_search(cen, radius * u.deg, Time(tmid, format="mjd"), location=station)
+    except RuntimeError as e:
+        if "no solar system object" not in str(e).lower() and "no object" not in str(e).lower():
+            raise
+        t = None
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(f".part{os.getpid()}")
+    (t if t is not None else QTable(names=["Name"], dtype=[str])).write(tmp, format="ascii.ecsv", overwrite=True)
+    tmp.replace(f)
+    return t
+
+
 def known_objects(stack, log=print):
     """SkyBoT cone search covering the quadrant at the middle epoch.
     Returns (table or None, tmid, ok). ok=False means the check could not be done (service error):
     candidates must then be treated as UNCHECKED, never as new."""
-    from astroquery.imcce import Skybot
     H, W = stack.shape
     cen = stack.wcs.pixel_to_world(W / 2, H / 2)
     tmid = stack.times[len(stack.times) // 2]
@@ -251,15 +275,13 @@ def known_objects(stack, log=print):
     radius = float(max(cen.separation(corners).deg)) + 0.05      # whole image + margin
     for attempt in range(3):
         try:
-            t = Skybot.cone_search(cen, radius * u.deg, Time(tmid, format="mjd"), location=stack.mpc_code)
-            log(f"SkyBoT: {len(t)} known objects within {radius:.2f} deg at MJD {tmid:.3f} (station {stack.mpc_code})")
-            return t, tmid, True
-        except RuntimeError as e:
-            if "No solar system object" in str(e) or "no object" in str(e).lower():
+            t = _skybot(cen, radius, tmid, stack.mpc_code)
+            if t is None:
                 log("SkyBoT: no known objects in the field")
                 return None, tmid, True
-            err = e
-        except Exception as e:
+            log(f"SkyBoT: {len(t)} known objects within {radius:.2f} deg at MJD {tmid:.3f} (station {stack.mpc_code})")
+            return t, tmid, True
+        except Exception as e:      # noqa: BLE001 - whatever is wrong with the service
             err = e
         if attempt < 2:          # no wait after the last try: the GPU is held meanwhile (2026-12-29)
             time.sleep(30 * (attempt + 1))

@@ -76,6 +76,18 @@ def inject(stack, n, mode, mag_range=(19.0, 22.5), dist_range=(30.0, 120.0), vma
     return truth
 
 
+def raw(n, **kw):
+    """For decam.stack_from_res(fakes=): plants the fakes in the aligned images, before the night's median and the star
+    mask are made from them (inject() alone adds them afterwards and cannot see what those steps do to an object)."""
+    from types import SimpleNamespace
+
+    def plant(cube, mjd, fwhm, expt, pixscale):
+        view = SimpleNamespace(sci=cube, shape=cube.shape[1:], zt=mjd - mjd[0], sigma_psf=fwhm / 2.355, pixscale=pixscale,
+                               exptime=float(np.median(expt)))
+        return inject(view, n, "night", **kw)
+    return plant
+
+
 def evaluate(truth, final, tol_px=3.0):
     """Match injected objects to final candidates (median track offset). Returns table rows."""
     rows = []

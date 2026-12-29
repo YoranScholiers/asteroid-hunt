@@ -546,10 +546,58 @@ def _nanmedian_rows(cube, rows=128):
     return out
 
 
-def template_source_mask(tmpl, fwhm_px, nsig=3.0, grow=0):
+GHOST_RATIO = 3.0       # a moving object is at least this many times brighter, while it is there, than its smear in the median
+GHOST_NSIG = 8.0        # and at least this many sigma in a few consecutive exposures together
+GHOST_SHARE = 0.5       # share of a source's pixels that must say so
+GHOST_AREA = 40.0       # largest smear, in seeing widths squared (bigger = uneven sky at an edge, not an object)
+
+
+def _smooth(a, sig):
+    """PSF-smoothed image; NaN where the pixel, or more than 30% of the light around it, is missing."""
+    ok = np.isfinite(a)
+    w = gaussian_filter(ok.astype(np.float32), sig)
+    v = gaussian_filter(np.where(ok, a, 0).astype(np.float32), sig)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        v /= w
+    v[~ok | (w < 0.7)] = np.nan
+    return v
+
+
+def moving_pixels(cube, tmpl, fwhm_px):
+    """Pixels whose light in the night's median comes from something that passed by (2026-12-29). A slow, bright object
+    stays long enough on each pixel to leave a faint smear in the median; masked as a 'star', it hid the object itself
+    (2008 UK208 and 2017 HJ27, V 21 and 22, 2021-09-09). A star is as bright in a few consecutive exposures as in the
+    median, whatever the time of the night; a passing object is far brighter for a short while. Compared in medians of 3
+    exposures (bright ones) and of a third of the night (fainter ones), so one cosmic ray or satellite never counts."""
+    T = len(cube)
+    sig = fwhm_px / 2.355
+    ts = _smooth(tmpl, sig)
+    ts -= np.nanmedian(ts[::4, ::4])
+
+    def one(c):
+        if len(c) == 3:                 # median of three; NaN where one of them is missing
+            part = np.maximum(np.minimum(c[0], c[1]), np.minimum(np.maximum(c[0], c[1]), c[2]))
+        else:
+            part = _nanmedian_rows(c)
+            part[np.isfinite(c).sum(0) < 3] = np.nan
+        part = _smooth(part, sig)
+        part -= np.nanmedian(part[::4, ::4])
+        noise = 1.4826 * np.nanmedian(np.abs(part[::4, ::4] - ts[::4, ::4]))
+        with np.errstate(invalid="ignore"):
+            return (part > GHOST_NSIG * noise) & (part > GHOST_RATIO * ts)
+
+    blocks = [cube[k * n:(k + 1) * n] for n in sorted({3, max(3, T // 3)}) for k in range(T // n)]
+    out = np.zeros(tmpl.shape, bool)
+    for m in Parallel(n_jobs=8, prefer="threads", return_as="generator")(delayed(one)(c) for c in blocks):
+        out |= m
+    return out
+
+
+def template_source_mask(tmpl, fwhm_px, nsig=3.0, grow=0, moving=None, log=None):
     """Static sources (stars, galaxies) detected in the deep nightly median. Without PSF matching their
     residuals in single exposures change sign with the seeing and add up along slow tracks, so they are
-    masked in every epoch. A moving object only loses the few epochs in which it crosses one."""
+    masked in every epoch. A moving object only loses the few epochs in which it crosses one.
+    moving (moving_pixels): sources that are mostly the smear of a passing object are not masked."""
     import sep
     t = np.ascontiguousarray(np.nan_to_num(tmpl, nan=0.0), dtype=np.float32)
     bad = ~np.isfinite(tmpl)
@@ -559,6 +607,14 @@ def template_source_mask(tmpl, fwhm_px, nsig=3.0, grow=0):
     sep.set_sub_object_limit(4096)
     _, seg = sep.extract(t, nsig, err=bkg.globalrms, mask=bad, minarea=5, segmentation_map=True)
     m = seg > 0
+    if moving is not None:
+        n = np.bincount(seg.ravel())
+        smear = np.bincount(seg.ravel(), weights=moving.ravel()) >= GHOST_SHARE * np.maximum(n, 1)
+        smear &= n <= GHOST_AREA * fwhm_px ** 2
+        smear[0] = False
+        m &= ~smear[seg]
+        if log:
+            log(f"{int(smear.sum())} of {len(n) - 1} sources in the night's median are smears of moving objects: not masked")
     return binary_dilation(m, iterations=max(2, int(round(fwhm_px))) + int(grow))
 
 
@@ -780,7 +836,7 @@ def subtract_background(d, mesh=BKG_MESH):
     d -= sep.Background(a, mask=bad, bw=mesh, bh=mesh, fw=3, fh=3).back()
 
 
-def cleaning_record(drop_noisy=0.0, mask_grow=0, bkg_mesh=BKG_MESH, dropped=0, cloudy=None):
+def cleaning_record(drop_noisy=0.0, mask_grow=0, bkg_mesh=BKG_MESH, dropped=0, cloudy=None, keep_movers=False):
     """run.json `cleaning`: the image-cleaning options that made a run, with a short method name ('standard',
     'drop-noisy 0.2', 'drop-noisy 0.2 + mask-grow 3', ...). Runs without this key were made before 2026-12-16 with
     'standard' (unless their settings say otherwise)."""
@@ -793,19 +849,25 @@ def cleaning_record(drop_noisy=0.0, mask_grow=0, bkg_mesh=BKG_MESH, dropped=0, c
         parts.append(f"mask-grow {int(mask_grow)}")
     if bkg_mesh != BKG_MESH:
         parts.append(f"bkg-mesh {int(bkg_mesh or 0)}")
+    if keep_movers:
+        parts.append("keep-movers")
     out = dict(method=" + ".join(parts) or "standard", drop_noisy=float(drop_noisy or 0), dropped=int(dropped),
                mask_grow=int(mask_grow or 0), bkg_mesh=int(bkg_mesh or 0))
     if cloudy is not None:            # exposures the cloud check called cloudy (some may be among the noisy ones)
         out.update(cloud_check=clouds.VERSION, cloudy=int(cloudy))
+    if keep_movers:
+        out["keep_movers"] = True
     return out
 
 
 def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_frac=0.5, bkg_mesh=BKG_MESH,
-                   mask_grow=0, drop_noisy=0.0, label="DECam", unit="", pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam",
+                   mask_grow=0, drop_noisy=0.0, keep_movers=False, fakes=None, label="DECam", unit="", pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam",
                    t0=None, info=None, quality=None):
     """Instrument-independent part of a single-night sequence: res = [(img on the reference grid, mjd, fwhm px,
     exptime, zp)], images already scaled to ZP_COMMON. Difference against the night's median, mask static sources,
     group consecutive exposures into epochs, remove a smooth background -> Stack.
+    fakes: function that plants fake objects in the images BEFORE the median is taken (inject.raw), so the test also sees
+    what the median and the star mask do to them; what it returns ends up in Stack.fakes.
     quality: the cloud-check measurements of each exposure (hunt/clouds.py) = cloudy exposures are left out too."""
     t0 = t0 or time.time()
     ok_names = list(ok_names)
@@ -833,7 +895,7 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
         res = [r for r, k in zip(res, keep) if k]
         ok_names = [n for n, k in zip(ok_names, keep) if k]
         dropped = int((~keep).sum())
-    clean = cleaning_record(drop_noisy if applied else 0.0, mask_grow, bkg_mesh, dropped, cloudy)
+    clean = cleaning_record(drop_noisy if applied else 0.0, mask_grow, bkg_mesh, dropped, cloudy, keep_movers)
     log(f"{label}: image cleaning: {clean['method']}")
     cube = np.stack([r[0] for r in res])
     mjd = np.array([r[1] for r in res])
@@ -842,9 +904,13 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
     log(f"{label}: {len(res)} exposures of {unit} aligned ({time.time() - t0:.0f} s); "
         f"seeing median {np.median(fwhm) * pixscale:.2f}\"")
 
+    planted = fakes(cube, mjd, fwhm, expt, pixscale) if fakes else None
     # template = median of the night; difference in place
     tmpl = _nanmedian_rows(cube)
-    srcmask = template_source_mask(tmpl, float(np.median(fwhm)), grow=mask_grow)
+    moving = moving_pixels(cube, tmpl, float(np.median(fwhm))) if keep_movers else None
+    srcmask = template_source_mask(tmpl, float(np.median(fwhm)), grow=mask_grow, moving=moving,
+                                   log=lambda m: log(f"{label}: {m}"))
+    del moving
     cube -= tmpl[None]
     del tmpl
     cube[:, srcmask] = np.nan
@@ -897,6 +963,10 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
     fac = np.asarray(st.info.get("noise_renorm_native", np.ones(T)), float)
     st.maglim = st.maglim - 2.5 * np.log10(np.clip(fac, 1e-3, None))
     st.info.update(exposures_used=N, **(info or {}))
+    if planted is not None:
+        for f in planted:           # positions at the exposures -> at the epochs (straight tracks)
+            f["track"] = np.stack([np.interp(st.times, mjd, f["track"][:, j]) for j in (0, 1)], -1)
+        st.fakes = planted
     st.info["cleaning"] = clean        # which cleaning made this run: to find and redo runs with another one later
     if bkg_mesh:
         st.info["bkg_mesh"] = bkg_mesh
@@ -913,7 +983,7 @@ def reference_grid(img_path):
 
 
 def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, static_frac=0.5, bkg_mesh=BKG_MESH,
-                  ref=None, mask_grow=0, drop_noisy=0.0, cloud_check=False):
+                  ref=None, mask_grow=0, drop_noisy=0.0, cloud_check=False, keep_movers=False, fakes=None):
     """Align, difference against the night's median, group consecutive exposures, mask -> Stack.
     ref: (wcs header, shape) of the grid to align to (multi-night searches: one grid for every night); default
     the night's middle exposure."""
@@ -947,7 +1017,7 @@ def load_sequence(exposures, paths, ccdnum, log=print, max_epochs=40, n_jobs=8, 
         res = [r for k, r in enumerate(res) if k not in set(bad_zp)]
     st = stack_from_res([e["name"] for e, _ in ok], res, ref_hdr, shape, log, max_epochs=max_epochs,
                         static_frac=static_frac, bkg_mesh=bkg_mesh, mask_grow=mask_grow, drop_noisy=drop_noisy, quality=quality,
-                        label="DECam", unit=f"CCD {ccdnum}",
+                        keep_movers=keep_movers, fakes=fakes, label="DECam", unit=f"CCD {ccdnum}",
                         pixscale=PIXSCALE, location=CTIO, mpc_code=MPC_CODE, instrument="DECam", t0=t0,
                         info=dict(exposures_listed=n_listed, exposures_rescued=n_nozp - len(bad_zp)))
     if not np.isfinite(st.maglim).any():

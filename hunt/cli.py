@@ -164,6 +164,11 @@ def dot_check_on(opts, instrument, mode):
     return bool(v) if v is not None else instrument == "DECam" and mode == "night"
 
 
+def _fake_opts(o):
+    return dict(mag_range=tuple(o.inject_mag), vmax_mba=o.vmax_mba, seed=o.seed,
+                vmin_frac=max(0.1, o.vmin_mba / max(o.vmax_mba, 1e-9)), trailed=getattr(o, "inject_trailed", False))
+
+
 def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, jd0, jd1, usage=lambda: {}):
     """Everything after loading: [scramble] [inject] -> search -> vet -> known objects -> outputs.
     Instrument-independent; `ident` describes the unit (survey, field/ccd/... ) for run.json and the ledger."""
@@ -186,10 +191,9 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
 
     truth = []
     if opts.inject:
-        truth = inj.inject(st, opts.inject, mode, mag_range=tuple(opts.inject_mag),
-                           dist_range=(opts.dmin, opts.dmax), vmax_mba=opts.vmax_mba, seed=opts.seed,
-                           vmin_frac=max(0.1, opts.vmin_mba / max(opts.vmax_mba, 1e-9)),
-                           trailed=getattr(opts, "inject_trailed", False))
+        truth = getattr(st, "fakes", None)        # --inject-raw: already in the images
+        if truth is None:
+            truth = inj.inject(st, opts.inject, mode, dist_range=(opts.dmin, opts.dmax), **_fake_opts(opts))
         log(f"injected {len(truth)} synthetic objects, mag {opts.inject_mag[0]}..{opts.inject_mag[1]}")
 
     t = time.time()
@@ -391,7 +395,11 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
         opts.coarse_bin = 4 if opts.vmin_arcsec_h >= 6 else 2   # candidates, depth, 0 FP); TNO rates keep 2
     with gpu_lock(name, log=log):
         t = time.time()
-        st = D.load_sequence(ex, paths, ccdnum, log=log, max_epochs=opts.max_epochs_decam, **_loader_opts(opts))
+        fakes = {}
+        if opts.inject and getattr(opts, "inject_raw", False):
+            from . import inject as inj
+            fakes = dict(fakes=inj.raw(opts.inject, **_fake_opts(opts)))
+        st = D.load_sequence(ex, paths, ccdnum, log=log, max_epochs=opts.max_epochs_decam, **_loader_opts(opts), **fakes)
         timing["stack"] = time.time() - t
         jd = [Time(ex[0]["date"]).jd, Time(ex[-1]["date"]).jd]
         ident = dict(survey="decam", night=night, ra=ra, dec=dec, ccdnum=ccdnum, proposal=ex[0]["proposal"],
@@ -1329,6 +1337,8 @@ def _loader_opts(o):
         out["drop_noisy"] = float(o.drop_noisy)
     if getattr(o, "cloud_check", False):
         out["cloud_check"] = True
+    if getattr(o, "keep_movers", False):
+        out["keep_movers"] = True
     return out
 
 
@@ -1364,6 +1374,9 @@ def _search_opts(p):
     g.add_argument("--cloud-check", action="store_true",
                    help="DECam: also leave out exposures that look cloudy (light or stars lost, bright or patchy sky; "
                         "being A/B tested, off by default)")
+    g.add_argument("--keep-movers", action=argparse.BooleanOptionalAction, default=False,
+                   help="DECam: don't mask the smear a slow, bright moving object leaves in the night's median as if it "
+                        "were a star (being A/B tested, off by default)")
     g.add_argument("--dot-check", action=argparse.BooleanOptionalAction, default=None,
                    help="reject leads without dark sky around them: stripes, edges, uneven sky (default: on for "
                         "single-night DECam searches since 2026-12-27, off for the others, where it is not tested)")
@@ -1372,6 +1385,9 @@ def _search_opts(p):
     g.add_argument("--inject-mag", type=float, nargs=2, default=[18.5, 22.5])
     g.add_argument("--inject-trailed", action="store_true",
                    help="fakes smeared along their motion during each exposure (use for fast searches)")
+    g.add_argument("--inject-raw", action="store_true",
+                   help="DECam: plant the fakes in the images before the night's median and star mask are made (slower "
+                        "objects can get lost there; without this the test does not see it)")
     g.add_argument("--offline", action="store_true", help="cached images only (ZTF: don't contact IRSA; DECam: stop instead of downloading)")
     g.add_argument("--scramble", action="store_true", help="shuffle image order: false-positive calibration run")
     g.add_argument("--no-mpc-check", action="store_true", help="skip the automatic JPL/MPC identity check")

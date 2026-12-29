@@ -30,6 +30,8 @@ OPTION_WORDS = {
     "--dot-check": "rejects leads that are no dot with dark sky around it (stripes, detector edges, uneven sky)",
     "--no-dot-check": "keeps leads that are no dot with dark sky around it (normally these are rejected)",
     "--cloud-check": "leaves out exposures taken through cloud (light or stars lost, bright or patchy sky)",
+    "--keep-movers": "does not hide bright, slow objects that leave a smear in the night's average picture",
+    "--inject-raw": "the fakes go into the images before they are cleaned, so the cleaning is tested too",
     "--mask-grow": "hides a wider ring around bright stars ({} pixels)",
     "--bkg-mesh": "fits the sky background in smaller patches ({} pixels)",
     "--n-refine": "lets the search keep more possible tracks ({})",
