@@ -147,7 +147,7 @@ new nights would typically be about 20 GB, and about 45 GB if all six were as la
 
 Each computer has its own cache, so a night searched on one computer and followed up on another is downloaded twice.
 
-Requests identify themselves as `asteroid-hunt/0.1 (python-requests)`. If you use this software yourself, please ask the
+Requests identify themselves as `asteroid-hunt/0.1 (python-requests)`; JPL also gets this page's address as contact (its rules ask for one). If you use this software yourself, please ask the
 archive before running anything large.
 
 ## Documentation

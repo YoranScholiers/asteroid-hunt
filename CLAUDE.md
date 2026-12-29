@@ -8,7 +8,8 @@ to operate the project and the rules that are not in the README. Private/infra n
   Limits live in `hunt/ztf.py` / `hunt/decam.py` (`_request`: ≥1 s apart for NOIRLab, backoff,
   stop after 5 failures) and `hunt/budget.py` (NOIRLab connections). Don't raise them. The user should email IRSA/NOIRLab before big campaigns.
 - **Never submit anything to the MPC.** ADES files are drafts; the user submits by hand. `mpc-check` only queries.
-- **No personal data in external requests** (User-Agent is `asteroid-hunt/0.1 (python-requests)`).
+- **No personal data in external requests** (User-Agent is `asteroid-hunt/0.1 (python-requests)`). Only JPL's sb_ident also gets the
+  public project page as contact, which its rules ask for (user, 2026-12-29).
 - No passwordless sudo: explain anything that needs sudo and let the user run it.
 - `pip install iau-ades` was refused by the permission classifier: don't work around it.
 - Jupyter (8888) and the dashboard (8890) stay bound to 127.0.0.1.
@@ -84,7 +85,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   tick, until every PASS/UNCHECKED lead of a non-archived run has an answer from JPL AND the MPC (`mpc.unanswered` is the one
   definition). State: /data/autopilot/idcheck.json. Leads with an answer are never asked about again. When a run's last lead is
   answered its run.json `mpc_check` becomes complete, so the autopilot may then start its follow-up (downloads, usual limits).
-  JPL never answered for 2013-2016 nights (400 s limit): `mpc._ask_jpl` splits those questions.
+  JPL never answered for 2013-2016 nights (400 s limit): `mpc._ask_jpl` splits those questions (7 parts at once, a part that
+  still times out into 3 finer ones at the next try). JPL's rules: one request at a time ('jpl' lock), no repeated retries.
+  Old and newer nights take turns.
 - A night without any brightness calibration (`decam.NoCalibration`, 2021-09-07) ends `decam-night` with rc 0 and the line
   "night not searched: ...", so the work server doesn't hand it (and its download) to another computer. A detector whose
   images are empty (`decam.EmptyImages`, depth nan) is left out the same way: "detector N not searched".

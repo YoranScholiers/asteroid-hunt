@@ -115,6 +115,15 @@ class IdCheck(TempCase):
         (d / "notes.json").write_text(json.dumps({"1": dict(label="artefact")}))
         self.assertEqual([(rd.name, ids) for rd, ids in I.waiting()], [(OLD, [3, 2, 1]), (NEW, [1, 2, 3])])
 
+    def test_old_and_newer_nights_take_turns(self):
+        for name in (OLD, OLD + "_mba", NEW, NEW + "_mba"):
+            self.run_dir(name, 1)
+        done, check = [], M.check_run
+        self.patch(M, "check_run", side_effect=lambda rd, **kw: done.append(rd.name[6:10]) or check(rd, **kw))
+        for _ in range(4):
+            self.next()
+        self.assertEqual(sorted(done[:2]) + sorted(done[2:]), ["2015", "2019"] * 2)
+
     def test_searched_again_meanwhile_writes_nothing(self):
         d = self.run_dir(NEW, 1)
 
@@ -148,23 +157,49 @@ class IdCheck(TempCase):
 class AskJpl(TempCase):
     """Old dates time out at JPL: the question is split, and every try gets further."""
 
-    def test_split(self):
-        self.patch(M, "CACHE", self.tmp)
-        asked, slow = [], lambda p: p.get("sb-ns") == "n" and "sb-cdata" not in p
+    def setUp(self):
+        super().setUp()
+        self.patch_all((M, "CACHE", self.tmp), (M.locks, "DIR", self.tmp / "locks"))
+        self.asked, self.slow = [], set()
 
-        def get(url, params):
-            asked.append(params)
-            if slow(params):
+        def get(url, headers, timeout, params):
+            self.asked.append(params)
+            self.assertIn("github.com", headers["User-Agent"])                    # JPL wants a contact
+            self.assertIsNotNone(M.locks.holder("jpl"))                           # and one request at a time
+            part = (params.get("sb-ns", params.get("sb-kind", "all")) + " " + params.get("sb-cdata", "")).strip()
+            if part in self.slow:
                 raise requests.ReadTimeout("400 s")
-            row = [str(params.get("sb-ns", params.get("sb-kind", "all"))), "00:40:00.0", "-01 00'00\"", 0, 0, 0, "20", "1", "2"]
-            return type("R", (), dict(json=lambda s: dict(n_second_pass=1, data_second_pass=[row])))()
-        self.patch(M, "_get", side_effect=get)
-        ask = lambda mjd: {r["name"] for r in M.sb_ident(10, -1, .1, .1, mjd, "W84")[0]}
-        self.assertEqual((ask(61000.), len(asked)), ({"all"}, 1))                 # recent: one question, as before
-        asked.clear()
+            row = [part, "00:40:00.0", "-01 00'00\"", 0, 0, 0, "20", "1", "2"]
+            return type("R", (), dict(json=lambda s: dict(n_second_pass=1, data_second_pass=[row]), status_code=200,
+                                      raise_for_status=lambda s: None))()
+        self.patch(M.requests, "get", side_effect=get)
+
+    def ask(self, mjd):
+        self.asked.clear()
+        return {r["name"] for r in M.sb_ident(10, -1, .1, .1, mjd, "W84")[0]}
+
+    def test_split(self):
+        self.assertEqual((self.ask(61000.), len(self.asked)), ({"all"}, 1))       # recent: one question, as before
+        sizes = [f"{ns} {c}" for ns in "nu" for c in M._SIZES]
+        self.slow = {sizes[1]}
         with self.assertRaises(requests.Timeout):
-            ask(57063.)
-        self.assertEqual(ask(57063.), {"n", "u", "c"})
-        self.assertEqual(len(asked), 1 + 3 + 2)                # timed out once, then three sizes + unnumbered + comets
-        ask(57063.)
-        self.assertEqual(len(asked), 6)                        # all cached
+            self.ask(57063.)
+        self.assertEqual(self.ask(57063.), {"c", *sizes} - {sizes[1]} | {f"n {c}" for c in M._FINER[M._SIZES[1]]})
+        self.assertEqual(len(self.asked), 3 + 4 + 1)          # the finer parts + what was not asked yet; the rest is kept
+        self.ask(57063.)
+        self.assertEqual(self.asked, [])
+
+    def test_sizes_leave_no_gap(self):
+        """Every orbit size (and an unknown one) is in exactly one part, at both levels."""
+        ops = dict(LT=lambda a, v: a is not None and a < float(v), GE=lambda a, v: a is not None and a >= float(v),
+                   ND=lambda a, v=None: a is None)
+
+        def inside(c, a):
+            (how, rules), = json.loads(c).items()
+            hits = [ops[r.split("|")[1]](a, *r.split("|")[2:]) for r in rules]
+            return any(hits) if how == "OR" else all(hits)
+        for a in (None, -5., .7, 2.29, 2.3, 2.45, 2.5, 2.6, 2.75, 2.8, 2.99, 3., 3.13, 40.):
+            self.assertEqual(sum(inside(c, a) for c in M._SIZES), 1, a)
+            self.assertEqual(sum(inside(f, a) for c in M._SIZES for f in M._FINER[c]), 1, a)
+            self.assertEqual([c for c in M._SIZES if inside(c, a)],
+                             [c for c in M._SIZES if any(inside(f, a) for f in M._FINER[c])], a)

@@ -23,8 +23,8 @@ and then every 72 hours, without end. A lead that has its answer is not asked ab
 config turns it off. The Automation page shows what is still open.
 
 JPL can time out for images more than ten years old. Its documentation advises filters: such a question is split into
-numbered asteroids, unnumbered asteroids and comets, and a part that still times out into three orbit sizes the next
-time. Answered parts are kept for a week, so every try gets further.
+comets and numbered and unnumbered asteroids of three orbit sizes each, and a part that still times out into three finer
+sizes the next time. Old nights and newer ones take turns. JPL allows one request at a time. Answered parts are kept for a week, so every try gets further.
 
 ## Idle work (validation tests on saved images)
 

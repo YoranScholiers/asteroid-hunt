@@ -78,7 +78,8 @@ def open_leads(rd):
 
 def waiting():
     """[(run folder, ids)] of every run with open leads: leads of objects seen on several nights first (runs and
-    ids), then the newest runs; leads the user marked as junk come last within their run."""
+    ids), then the newest runs (run_next lets old and newer nights take turns);
+    leads the user marked as junk come last within their run."""
     linked, out = _linked(), []
     for pattern in ("decam_*", "cfht_*"):
         for rd in (DATA / "runs").glob(pattern):
@@ -95,7 +96,7 @@ def _old(rd):
     """Images so old that JPL often needs too long (mpc.OLD_DAYS)."""
     try:
         night = json.loads((rd / "run.json").read_text()).get("night")
-        return time.time() / 86400 + 40587 - Time(night).mjd > mpc.OLD_DAYS
+        return bool(time.time() / 86400 + 40587 - Time(night).mjd > mpc.OLD_DAYS)
     except (OSError, ValueError, TypeError):
         return False
 
@@ -129,6 +130,8 @@ def run_next(log=print, now=None):
     for gone in set(runs) - names:                 # finished, archived or removed
         del runs[gone]
     rec.update(at=now, leads=sum(len(ids) for _, ids in todo), searches=len(todo))
+    if len({_old(rd) for rd, _ in todo}) == 2:     # old nights (JPL is slow) and newer ones take turns
+        todo.sort(key=lambda x: _old(x[0]) == rec.get("last_old", False))
     ready, wake = None, []
     for rd, ids in todo:
         mine = runs.get(rd.name)
@@ -149,6 +152,7 @@ def run_next(log=print, now=None):
             if todo else "identity checks: every lead has its answer")
         return "later" if todo else "nothing"
     rd, ids, batch = ready
+    rec["last_old"] = _old(rd)
     mine = runs.setdefault(rd.name, dict(tries=0))
     log(f"identity checks: {rec['leads']} lead(s) of {rec['searches']} search(es) still open; now {len(batch)} of the "
         f"{len(ids)} in {rd.name}")
