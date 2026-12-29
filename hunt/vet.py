@@ -2,9 +2,11 @@
 import html
 import json
 import os
+import threading
 import time
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import matplotlib
 matplotlib.use("Agg")
@@ -15,6 +17,7 @@ from astropy.coordinates import SkyCoord
 from astropy.table import Table
 from astropy.time import Time
 
+from . import locks
 from .stack import ZP_COMMON
 
 STAMP_R = 12
@@ -292,7 +295,8 @@ def known_objects(stack, log=print):
     radius = float(max(cen.separation(corners).deg)) + 0.05      # whole image + margin
     for attempt in range(3):
         try:
-            t = _skybot(cen, radius, tmid, stack.mpc_code)
+            with locks.named("skybot", "known asteroids"):       # one question at a time over all our jobs
+                t = _skybot(cen, radius, tmid, stack.mpc_code)
             if t is None:
                 log("SkyBoT: no known objects in the field")
                 return None, tmid, True
@@ -310,6 +314,39 @@ def known_objects(stack, log=print):
     except Exception as e:      # noqa: BLE001 - any failure means: not checked
         log(f"JPL sb_ident FAILED too ({e.__class__.__name__}: {str(e)[:120]}): candidates marked UNCHECKED")
     return None, tmid, False
+
+
+class KnownLookup:
+    """known_objects() in the background, so the service answers while the search runs. result() waits for it."""
+
+    def __init__(self, stack):
+        # its own small copy: the search may shuffle or free the images meanwhile
+        view = SimpleNamespace(shape=tuple(stack.shape), wcs=stack.wcs.deepcopy(), times=np.array(stack.times),
+                               mpc_code=stack.mpc_code, location=stack.location)
+        self.lines, self.out, self.err = [], None, None
+
+        def run():
+            try:
+                self.out = known_objects(view, log=self.lines.append)
+            except BaseException as e:      # noqa: BLE001 - raised again in result()
+                self.err = e
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+
+    def result(self, log=print):
+        self.thread.join()
+        for m in self.lines:
+            log(m)
+        if self.err is not None:
+            raise self.err
+        return self.out
+
+
+def free_images(stack):
+    """Drop the images of a searched stack (up to 14 GB) but keep its size, times and sky positions for the report."""
+    blank = np.broadcast_to(np.float32(np.nan), stack.sci.shape)
+    stack.sci = stack.var = blank
+    stack.__dict__.pop("_binned_by", None)
 
 
 def _jpl_name(raw):

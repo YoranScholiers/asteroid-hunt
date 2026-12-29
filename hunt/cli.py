@@ -16,6 +16,7 @@
   flags                         sanity flags: plain-language warnings about suspicious runs (automatic)
 """
 import argparse
+import contextlib
 import json
 import sys
 import time
@@ -169,8 +170,13 @@ def _fake_opts(o):
                 vmin_frac=max(0.1, o.vmin_mba / max(o.vmax_mba, 1e-9)), trailed=getattr(o, "inject_trailed", False))
 
 
-def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, jd0, jd1, usage=lambda: {}):
+STAMP_BYTES = 1e9        # small pictures kept for tracks beyond --max-report (a known asteroid may be among them)
+
+
+def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, jd0, jd1, usage=lambda: {}, release=None):
     """Everything after loading: [scramble] [inject] -> search -> vet -> known objects -> outputs.
+    release: gives the GPU lock back; called once the images are no longer needed, before the waits for SkyBoT, JPL
+    and the MPC (2026-12-29: an outage of SkyBoT held the GPU for minutes per search).
     Instrument-independent; `ident` describes the unit (survey, field/ccd/... ) for run.json and the ledger."""
     from . import inject as inj
     from . import search as S
@@ -179,6 +185,7 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
     T = len(st.times)
     baseline = st.zt[-1]
     min_obs = max(4, int(np.ceil(opts.min_obs_frac * T)))
+    lookup = V.KnownLookup(st)          # the answer is needed only after the search
 
     if opts.scramble:
         # False-positive calibration: shuffle which image belongs to which time. Real motion is
@@ -252,6 +259,7 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
     far_snr_min = 5.0 if st.instrument == "DECam" else None
     cands = [c for c in cands if c["lh"] >= opts.lh_report]
     dot_cut, n_dot = dot_check_on(opts, st.instrument, mode), 0
+    spare = STAMP_BYTES
     opts.dot_check = dot_cut              # run.json `settings` says what was really used
     for k, c in enumerate(cands):
         m, stp, mean, med = V.metrics(st, c)
@@ -259,18 +267,27 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
         V.classify(c, opts.lh_min, min_obs, near_mask_max=near_mask_max, far_snr_min=far_snr_min)
         if c["pass"]:               # always measured (column `beside`), a cut only with --dot-check
             n_dot += not V.dot_check(st, c, cut=dot_cut)["dot_ok"]
-        if c["pass"] or k < opts.max_report:      # only keep stamps for what can end up in the report
+        extra = not (c["pass"] or k < opts.max_report)
+        if not extra or spare > 0:                # only keep stamps for what can end up in the report
             c["_st"], c["_mean"], c["_med"] = stp, mean, med
+            c["_spare"] = extra
+            spare -= stp.nbytes if extra else 0
     if n_dot:
         log(f"dot check: {n_dot} otherwise-passing tracks have light beside them too (no dot): "
             + ("rejected" if dot_cut else "kept (the dot check is off)"))
-    known, tmid, known_ok = V.known_objects(st, log=log)
+    timing["vet"] = time.time() - t
+    pp = None
+    if release and not getattr(opts, "views", False):      # the pictures of --views still need the images
+        V.free_images(st)
+        release()
+    t = time.time()
+    known, tmid, known_ok = lookup.result(log)
     V.match_known(st, cands, known, tmid, ok=known_ok)
     V.mark_aliases(cands, log=log)
     if len(cands) > opts.max_report:
         keep = [c for c in cands if c["pass"] or c.get("known")]
         keep_ids = {id(c) for c in keep}
-        rest = [c for c in cands if id(c) not in keep_ids and "_st" in c]
+        rest = [c for c in cands if id(c) not in keep_ids and "_st" in c and not c["_spare"]]
         n_all = len(cands)
         cands = sorted(keep + rest[: max(0, opts.max_report - len(keep))], key=lambda c: -c["lh"])
         log(f"vetted {n_all} tracks above lh {opts.lh_report}; report keeps all passing/known + the "
@@ -293,7 +310,7 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
         info["known_recovered"] = sorted({c.get("known") for c in cands if c.get("known")})
         info["known_missed"] = [r["name"] for r in comp if r["expected"] and not r["found"]]
     tab = V.write_outputs(outdir, st, cands, info, log=log)
-    timing["vet"] = time.time() - t
+    timing["report"] = time.time() - t
 
     if truth:
         rows = inj.evaluate(truth, cands)
@@ -329,7 +346,6 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
             log(f"MPC/JPL check failed ({e!r}); run 'mpc-check {name}' later")
     from . import sanity
     sanity.update(outdir, log=log)
-    del pp
     if getattr(opts, "views", False) and not truth and not opts.scramble:
         try:        # pictures of what the search saw (off by default; private dashboard only)
             import torch
@@ -393,7 +409,8 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
     opts.vmax_mba = opts.vmax_arcsec_h * 24 / D.PIXSCALE
     if getattr(opts, "coarse_bin", None) is None:   # 4x4 validated for asteroid rates (c28: identical
         opts.coarse_bin = 4 if opts.vmin_arcsec_h >= 6 else 2   # candidates, depth, 0 FP); TNO rates keep 2
-    with gpu_lock(name, log=log):
+    with contextlib.ExitStack() as gpu:
+        gpu.enter_context(gpu_lock(name, log=log))
         t = time.time()
         fakes = {}
         if opts.inject and getattr(opts, "inject_raw", False):
@@ -409,7 +426,7 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
                 name=name, mode="night", status="incomplete", **ident,
                 settings={k: v for k, v in vars(opts).items() if k != "func"}), indent=1, default=str))
         res = process_stack(st, "night", name, outdir, log, opts, reuse, T0, timing, ident, jd[0], jd[1],
-                            usage=D.usage)
+                            usage=D.usage, release=gpu.close)
     del st
     _photcal(outdir, paths, ccdnum, ex[0]["filter"], log)
     return res
@@ -456,7 +473,8 @@ def run_cfht(night, ra, dec, ccd, opts, name=None):
     opts.vmax_mba = opts.vmax_arcsec_h * 24 / C.PIXSCALE
     if getattr(opts, "coarse_bin", None) is None:   # finer pixels than DECam (0.187" vs 0.263"): same rule for now
         opts.coarse_bin = 4 if opts.vmin_arcsec_h >= 6 else 2
-    with gpu_lock(name, log=log):
+    with contextlib.ExitStack() as gpu:
+        gpu.enter_context(gpu_lock(name, log=log))
         t = time.time()
         st = C.load_sequence(ex, paths, ccd, log=log, max_epochs=opts.max_epochs_decam)
         timing["stack"] = time.time() - t
@@ -468,7 +486,7 @@ def run_cfht(night, ra, dec, ccd, opts, name=None):
                 name=name, mode="night", status="incomplete", **ident,
                 settings={k: v for k, v in vars(opts).items() if k != "func"}), indent=1, default=str))
         return process_stack(st, "night", name, outdir, log, opts, reuse, T0, timing, ident, jd[0], jd[1],
-                             usage=C.usage)
+                             usage=C.usage, release=gpu.close)
 
 
 def cmd_cfht_run(a):

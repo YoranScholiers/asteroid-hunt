@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 from astropy.table import Table, vstack
 
+from . import locks
+
 LEDGER = Path("/data/coverage/ledger.ecsv")
 
 
@@ -29,11 +31,12 @@ def record(info, stack, jd0, jd1, kind="search"):
                injection_found=float(inj.get("found", np.nan)))
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     t = Table(rows=[row])
-    if LEDGER.exists():
-        old = Table.read(LEDGER)
-        old = old[old["name"] != row["name"]]          # re-running a unit replaces its entry
-        t = vstack([old, t], metadata_conflicts="silent")
-    t.write(LEDGER, overwrite=True)
+    with locks.named("coverage", row["name"]):         # two searches can finish at the same time
+        if LEDGER.exists():
+            old = Table.read(LEDGER)
+            old = old[old["name"] != row["name"]]          # re-running a unit replaces its entry
+            t = vstack([old, t], metadata_conflicts="silent")
+        t.write(LEDGER, overwrite=True)
 
 
 def load():

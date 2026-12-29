@@ -156,6 +156,29 @@ class TestVet(unittest.TestCase):
             self.assertEqual(len(steps), 6)
             self.assertEqual(ask.call_count, 4)
 
+    def test_lookup_runs_beside_the_search(self):
+        """The images can be freed while SkyBoT still thinks; its log lines and errors come out in result()."""
+        import threading
+        from unittest import mock
+        w = WCS(naxis=2)
+        w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+        st = S.Stack(np.zeros((3, 8, 9), np.float32), np.ones((3, 8, 9), np.float32), [], np.ones(3), np.arange(3.0), w, [], np.zeros(3))
+        go, lines = threading.Event(), []
+
+        def slow(view, log):
+            go.wait(10)
+            log("answer")
+            return view.shape, view.times[1], True
+        with mock.patch.object(V, "known_objects", slow):
+            k = V.KnownLookup(st)
+            V.free_images(st)
+            self.assertEqual((st.shape, st.sci.strides), ((8, 9), (0, 0, 0)))        # same size, no memory
+            go.set()
+            self.assertEqual(k.result(lines.append), ((8, 9), 1.0, True))
+        self.assertEqual(lines, ["answer"])
+        with mock.patch.object(V, "known_objects", side_effect=ValueError("bad")), self.assertRaises(ValueError):
+            V.KnownLookup(st).result()
+
     def test_skybot_speeds_get_the_earths_rotation(self):
         """2017 HJ27, 2021-09-09 01:00 UT from CTIO: SkyBoT 1.50"/h, JPL Horizons 3.09"/h (-3.064, +0.391). Its lead did
         not get its name."""

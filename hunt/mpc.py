@@ -80,6 +80,12 @@ def _get_jpl(params):
         return _get(SB_IDENT, tries=2, headers=UA_JPL, params=params)
 
 
+def _ask_cnd(body):
+    """One question about published observations; one at a time over all our jobs."""
+    with locks.named("mpc", "published observations"):
+        return requests.get(CND, json=body, headers=UA, timeout=300)
+
+
 def _hms(x, decimals, wrap=None):
     """x >= 0 (hours or degrees) -> (a, b, 'ss.s..'), rounded ONCE to the shown precision so the seconds never read
     60 (2026-12-17: the MPC rejected 'Dec -01 24 60.00'). wrap=24 for RA (24h -> 0h)."""
@@ -204,7 +210,7 @@ def cnd_lines(lines, time_separation_s=60, angle_arcsec=5, log=print):
 
         def fetch():
             time.sleep(2 if k else 0)
-            r = requests.get(CND, json=body, headers=UA, timeout=300)
+            r = _ask_cnd(body)
             if not r.ok:
                 raise requests.HTTPError(f"{r.status_code} {r.reason}: {r.text[:300]}")
             return r.json()
@@ -417,7 +423,7 @@ def _check_selected(run, info, cands, sel, log, partial=False, outcome=None):
 
             def fetch():
                 time.sleep(2 if k else 0)          # a few small requests, spaced
-                r = requests.get(CND, json=body, headers=UA, timeout=300)
+                r = _ask_cnd(body)
                 if not r.ok:
                     raise requests.HTTPError(f"{r.status_code} {r.reason}: {r.text[:300]}")
                 return r.json()
