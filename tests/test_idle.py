@@ -155,6 +155,11 @@ class TestIdle(unittest.TestCase):
             new = self._table(("PASS", dx, 0, 10, "", 0))
             self.assertEqual(bool(again.new_leads([old], new)), bool(again.recovery(old, new)["leads_gone"]), dx)
             self.assertTrue((again.relation(old, new)[0] == again.relation(new, old)[0].T).all())
+        # never seen at the same time: only the extrapolated paths meet
+        old, new = self._table(("PASS", -30, -3, 10, "", 0)), self._table(("PASS", 39, 3, 13, "", 0))
+        old["t0"], old["t1"], new["t0"], new["t1"] = 60000 - 5 / 24, 60000 - 1 / 24, 60000 + 1 / 24, 60000 + 5 / 24
+        self.assertEqual([n["crosses"] for _, n in again.new_leads([old], new)], ["#1"])
+        self.assertEqual(again.recovery(old, new)["leads_gone"], [1])
 
     def _repeat(self, old, new, check_run):
         """finish() on a pretend repeat; check_run(folder, ids) stands in for JPL + the MPC."""
@@ -216,6 +221,37 @@ class TestIdle(unittest.TestCase):
         self.assertEqual(again.recompare(lambda *a: None), ["x"])
         self.assertEqual((len(again.record("x")["new"]), again.record("x")["done"]), (1, rec["done"]))
         self.assertEqual(again.recompare(lambda *a: None), [])
+
+    def test_reported_lead_is_kept_and_a_lost_comparison_is_made(self):
+        """The MPC compares places only: a new lead crossing a reported object stays, marked. A job that died between the
+        search and the comparison is picked up by the idle work, also when no search is left; not for ever."""
+        from astropy.table import Table
+        from hunt import again
+
+        def reported(d, ids):
+            self._answers(d, ids)
+            t = Table.read(d / "candidates.ecsv")
+            t["status"] = t["status"].astype("U12")
+            t["status"][0], t["mpc_dup"][0] = "REPORTED", 1
+            t.write(d / "candidates.ecsv", overwrite=True)
+        rec, _, d = self._repeat(self._table(("REPORTED", 0, 0, 10, "", 0)), self._table(("PASS", 0, 0, -10, "", 0)), reported)
+        self.assertEqual([(x["reported"], x["checked"], x["crosses"]) for x in rec["new"]], [(1, True, "#1")])
+        again._save("x", dict(done=1.0, rules=0, tries=1))
+        st, sub = {}, []
+        again.note_new_nights(st, "today's nights are used")
+        go = lambda: again.kick({}, st, lambda *a: sub.append(a), lambda *a: None, runs_dir=self.root, cached=lambda d, c: False)
+        go()
+        self.assertEqual(len(sub), 1)
+        again.recompare(lambda *a: None)
+        self.assertEqual(len(again.record("x")["new"]), 1)
+        go()
+        self.assertEqual(len(sub), 1)
+        (d / "candidates.ecsv").write_text("broken")
+        again._save("x", dict(done=1.0, rules=0))
+        for _ in range(again.MAX_COMPARES):
+            self.assertEqual(again.recompare(lambda *a: None), ["x"])
+        go()
+        self.assertEqual(len(sub), 1)
 
     def test_two_repeats_do_not_hide_each_others_lead(self):
         from hunt import again

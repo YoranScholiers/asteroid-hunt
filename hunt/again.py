@@ -33,7 +33,8 @@ MIN_SPAN_H = 1.0           # shared time shorter than this is stretched to it: m
 BESIDE_ARCSEC = 30.0       # a lead that comes this close to a known object is kept but named as such: often a piece of its smear
 CHECK_TRIES = 3            # JPL/MPC checks of one search's new leads, CHECK_GAP_H apart
 CHECK_GAP_H = 20
-RULES = 2                  # version of the comparison; records made with an older one are compared again from the saved tables
+MAX_COMPARES = 5           # automatic tries to compare one repeat again
+RULES = 3                  # version of the comparison; records made with an older one are compared again from the saved tables
 FLAG_H = 3                 # the hourly tick's word that there are no new nights holds this long
 LEAD = ("PASS", "UNCHECKED")
 REJECTED = ("low", "DUP")
@@ -148,13 +149,14 @@ def _alias(t):
 def relation(a, b):
     """The ONE rule for "is this the same object", the same in both directions: (same, closest), matrices len(a) x len(b).
     same: together in the middle and at both ends of the time both were seen, and moving alike. closest: their smallest
-    distance (arcsec) in that time. Close but not the same = they cross, or it can't be told: such a lead is kept."""
+    distance (arcsec) in that time, or in the gap between them if they were never seen at the same time (then never `same`). Close but not the same = they cross, or it can't be told: such a lead is kept."""
     if not len(a) or not len(b):
         return np.zeros((len(a), len(b)), bool), np.full((len(a), len(b)), np.inf)
     A = {c: _col(a, c)[:, None] for c in ("ra_mid", "dec_mid", "ra_rate", "dec_rate", "mjd_mid", "t0", "t1")}
     B = {c: _col(b, c)[None, :] for c in A}
     lo, hi = np.maximum(A["t0"], B["t0"]), np.minimum(A["t1"], B["t1"])
-    lo, hi = np.minimum(lo, hi), np.maximum(lo, hi)             # never seen together: the time between them
+    shared = hi >= lo
+    lo, hi = np.minimum(lo, hi), np.maximum(lo, hi)
     mid, half = (lo + hi) / 2, np.maximum((hi - lo) / 2, MIN_SPAN_H / 48)
     cos = np.cos(np.radians((A["dec_mid"] + B["dec_mid"]) / 2))
     vx, vy = B["ra_rate"] - A["ra_rate"], B["dec_rate"] - A["dec_rate"]         # arcsec/h on the sky
@@ -165,7 +167,7 @@ def relation(a, b):
     dv2 = vx ** 2 + vy ** 2
     t = np.clip(-(x * vx + y * vy) / np.where(dv2 > 0, dv2, 1), -h, h)
     speed = np.maximum(np.hypot(A["ra_rate"], A["dec_rate"]), np.hypot(B["ra_rate"], B["dec_rate"]))
-    same = (np.hypot(x, y) <= SAME_ARCSEC) & (np.hypot(x - vx * h, y - vy * h) <= END_ARCSEC) \
+    same = shared & (np.hypot(x, y) <= SAME_ARCSEC) & (np.hypot(x - vx * h, y - vy * h) <= END_ARCSEC) \
         & (np.hypot(x + vx * h, y + vy * h) <= END_ARCSEC) & (np.sqrt(dv2) <= np.maximum(1.0, 0.3 * speed))
     return same, np.nan_to_num(np.hypot(x + vx * t, y + vy * t), nan=np.inf)
 
@@ -173,13 +175,15 @@ def relation(a, b):
 def new_leads(olds, new):
     """Leads of `new` that are not the same object as a lead, a known object or a reported one in any table of `olds`, nor a
     known object in `new` itself. List of (index, notes): was = 'low' when an old search had the track but rejected it;
-    near_known = a known object that comes close; crosses = an old lead that comes close but moves differently."""
+    near_known = a known object that comes close; crosses = an old lead that comes close but moves differently.
+    reported = number of our positions near one that somebody reported to the MPC: kept, because the MPC is asked about places only
+    and a match with one or a few images can be another object that crosses."""
     st, alias = _status(new), _alias(new)
     own, own_d = relation(new, new)
     rel = [(o, _status(o), *relation(new, o)) for o in olds]
     out = []
     for i in range(len(new)):
-        if st[i] not in LEAD or alias[i] or (own[i] & (st == "KNOWN")).any() \
+        if st[i] not in LEAD + ("REPORTED",) or alias[i] or (own[i] & (st == "KNOWN")).any() \
                 or any((same[i] & ~np.isin(so, REJECTED)).any() for _, so, same, _ in rel):
             continue
         near = [(d[i][k], _names(t)[k]) for t, s_, d in [(new, st, own_d)] + [(o, so, d) for o, so, _, d in rel]
@@ -187,7 +191,8 @@ def new_leads(olds, new):
         cross = [int(o["id"][k]) for o, so, _, d in rel[:1]
                  for k in np.flatnonzero((d[i] <= SAME_ARCSEC) & np.isin(so, LEAD + ("REPORTED",)))]
         out.append((i, dict(was="low" if any(same[i].any() for _, _, same, _ in rel) else "",
-                            near_known=min(near)[1] if near else "", crosses=",".join(f"#{c}" for c in cross))))
+                            near_known=min(near)[1] if near else "", crosses=",".join(f"#{c}" for c in cross),
+                            reported=int(new["mpc_dup"][i]) if st[i] == "REPORTED" else 0)))
     return out
 
 
@@ -265,7 +270,7 @@ def finish(run, log=print, check=True):
     leads, back = compare(run, log, check)
     if check and leads:
         rec.update(check_tries=rec.get("check_tries", 0) + 1, check_t=time.time())
-    rec.update(back, new=leads, rules=RULES)
+    rec.update(back, new=leads, rules=RULES, compares=0)
     rec.pop("error", None)
     _save(run, rec)
     log(f"{run}: {len(leads)} new lead(s); known asteroids: {len(back['known_gained'])} more, {len(back['known_confirmed'])} again, "
@@ -278,10 +283,16 @@ def _records():
     return {f.stem: r for f in sorted(OUT.glob("*.json")) if (r := record(f.stem)).get("done")}
 
 
+def to_compare():
+    """Finished repeats whose comparison was never saved (the job died in between) or was made with older rules."""
+    return [n for n, r in _records().items() if r.get("rules") != RULES and r.get("compares", 0) < MAX_COMPARES]
+
+
 def recompare(log=print, everything=False):
     """Compare again from the saved tables: records made with older rules, or all of them. No search, no questions."""
-    old = [n for n, r in _records().items() if everything or r.get("rules") != RULES]
+    old = list(_records()) if everything else to_compare()
     for n in sorted(old, key=lambda n: record(n)["done"]):
+        _save(n, dict(record(n), compares=record(n).get("compares", 0) + 1))
         try:
             finish(n, log, check=False)
         except Exception as e:      # noqa: BLE001 - one unreadable search must not stop the others
@@ -296,12 +307,12 @@ def to_check():
 
 
 def table():
-    """All new leads so far, strongest first, the ones beside a known asteroid last. Also written to
+    """All new leads so far, strongest first; beside a known asteroid, then already reported ones last. Also written to
     /data/reruns/new_leads.ecsv (private: it holds places)."""
     from astropy.table import Table
     rows = [dict(r, in_search=len(rec.get("new") or [])) for f in sorted(OUT.glob("*.json"))
             for rec in [json.loads(f.read_text())] for r in rec.get("new") or []]
-    rows.sort(key=lambda r: (bool(r["near_known"]), -r["score"]))
+    rows.sort(key=lambda r: (bool(r.get("reported")), bool(r["near_known"]), -r["score"]))
     t = Table(rows=rows) if rows else Table()
     if rows:
         t.write(OUT / "new_leads.ecsv", overwrite=True)
@@ -350,12 +361,13 @@ def run(a):
     if a.recompare:
         print(f"{len(recompare(say, everything=True))} finished repeats compared again; {len(table())} new leads in total")
         return 0
+    unsaved = [n for n in to_compare() if not record(n).get("rules")]        # searched, but never compared
     recompare(say)
     if not a.runs and not a.no_mpc_check:
         for n in to_check()[:a.batch]:
             finish(n, say)
     names = a.runs or todo(limit=a.batch)
-    got, bad = [], 0
+    got, bad = [record(n) for n in unsaved if record(n).get("rules")], 0
     for k, n in enumerate(names):
         if k and not a.runs and _others_waiting():
             print("another job is waiting: the rest comes later", flush=True)
@@ -367,8 +379,8 @@ def run(a):
     if got and not a.runs and not todo(limit=1):
         recompare(say, everything=True)         # the last one: names that other searches got since then count too
     table()
-    n = sum(len(r["new"]) for r in got)
-    near = sum(bool(x["near_known"]) for r in got for x in r["new"])
+    fresh = [x for r in got for x in r["new"] if not x["reported"]]
+    n, near = len(fresh), sum(bool(x["near_known"]) for x in fresh)
     if n:
         digest(f"old searches repeated: {n} new lead(s) in {len(got)} search(es)"
                + (f", {near} right beside a known asteroid (probably part of it)" if near else ""), "other")
@@ -381,7 +393,7 @@ def kick(cfg, state, submit, log=print, runs_dir=None, cached=_cached):
     """Called by idle.kick when the machine is free and no test is due. Returns what was queued, or None."""
     if not cfg.get("reruns", True) or not no_new_nights(state):
         return None
-    if not todo(runs_dir, cached, limit=1) and not to_check():
+    if not todo(runs_dir, cached, limit=1) and not to_compare() and not to_check():
         return None
     submit("decam-again", ["--batch", str(BATCH)], "[idle] repeat old searches with the improved search")
     log("idle work: queued a round of old searches")

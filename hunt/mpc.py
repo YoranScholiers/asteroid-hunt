@@ -482,7 +482,8 @@ def _check_selected(run, info, cands, sel, log, partial=False, outcome=None):
     out = Table(rows=rows)
     out.meta.update(jpl_ok=jpl_ok, cnd_ok=cnd_ok, tmid=tmid, n_jpl=len(jpl), station=code)
     if partial:
-        return _merge_partial(run, gen, out, jpl_ok, cnd_ok, log)
+        with locks.named("mpcsave", run.name):      # read, merge, write: two checks of one run must not undo each other's
+            return _merge_partial(run, gen, out, jpl_ok, cnd_ok, log)
     out.write(run / "mpc_check.ecsv", overwrite=True)
     # annotate candidates.ecsv
     for col, dflt in (("jpl_match", ""), ("jpl_possible", ""), ("mpc_dup", -1)):   # -1 = not checked
