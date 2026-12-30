@@ -294,13 +294,15 @@ def image_positions(run, track):
         return own, True
     gap = np.median(np.diff(t)) / 2                     # the first and last epoch also hold images just outside t
     images = images[(images >= t[0] - gap) & (images <= t[-1] + gap)]
-    off = np.abs(t[:, None] - images[None]) * 86400 if len(images) else np.zeros((1, 1))
-    if off.min(axis=1).max() <= 5 and np.mean(off.min(axis=0) > 60) <= 1 / 3:
-        return own, True                                # one image per epoch (the noisiest fifth is left out of a search)
+    if not len(images):                                 # a list of other images
+        return own, False
+    off = np.abs(t[:, None] - images[None]) * 86400
+    keep = own if off.min(axis=1).max() <= 5 else []    # epochs that are images themselves (one image, or the middle of three)
+    left = images[off.min(axis=0) > 60] if keep else images              # images no question reaches yet, e.g. the noisy ones
     m, k = [], 0
-    while k < len(images):
-        n = int(np.searchsorted(images, images[k] + 2 * CND_REACH_S / 86400, side="right"))
-        m.append((images[k] + images[n - 1]) / 2)
+    while k < len(left):
+        n = int(np.searchsorted(left, left[k] + 2 * CND_REACH_S / 86400, side="right"))
+        m.append((left[k] + left[n - 1]) / 2)
         k = n
     m = np.array(m)
 
@@ -309,7 +311,7 @@ def image_positions(run, track):
         for k, j, side in ((0, 1, m < t[0]), (-1, -2, m > t[-1])):
             out[side] = v[k] + (v[k] - v[j]) / (t[k] - t[j]) * (m[side] - t[k])
         return out
-    return [(float(a), float(b) % 360, float(c)) for a, b, c in zip(m, at(ra), at(dec))], True
+    return sorted(keep + [(float(a), float(b) % 360, float(c)) for a, b, c in zip(m, at(ra), at(dec))]), True
 
 
 def _merge_partial(run, gen, out, jpl_ok, cnd_ok, log):

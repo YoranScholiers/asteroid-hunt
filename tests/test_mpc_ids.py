@@ -158,7 +158,19 @@ class ChosenIds(TempCase):
         self.assertLess(np.max(np.min(np.abs(mid[:, None] - asked[None]), axis=1)) * 86400, 60)
         mid = 51545.0 + np.arange(40) * 150 / 86400
         write(mid)
-        self.assertEqual(len(M.image_positions(self.run, track(np.delete(mid, [3, 9, 10, 11, 20, 25, 30, 33])))[0]), 32)     # noisy ones left out
+        self.assertEqual(len(M.image_positions(self.run, track(np.delete(mid, [3, 9, 10, 11, 20, 25, 30, 33])))[0]), 40)     # noisy ones left out
+        # groups of three around their middle image, some close together, some not
+        start, uneven = 0, []
+        for g in range(16):
+            step = 90 if g < 6 else 45
+            uneven.append([start, start + step, start + 2 * step])
+            start += 3 * step + 60
+        uneven = 51545.0 + np.array(uneven) / 86400
+        write(uneven.ravel())
+        asked = np.array([g[0] for g in M.image_positions(self.run, track(uneven.mean(axis=1)))[0]])
+        self.assertLess(np.max(np.min(np.abs(uneven.ravel()[:, None] - asked[None]), axis=1)) * 86400, 60)
+        self.assertFalse(M.image_positions(self.run, track(mid + 5))[1])                            # images of another night
+        write(mid)
         self.assertGreater(len(M.image_positions(self.run, track(mid[:39].reshape(13, 3).mean(axis=1)))[0]), 38)     # groups of three
         (self.run / "exposures.json").write_text("half a fi")
         self.assertFalse(M.image_positions(self.run, track(mid))[1])
