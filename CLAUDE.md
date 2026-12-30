@@ -335,6 +335,13 @@ to operate the project and the rules that are not in the README. Private/infra n
 - **Fair tests:** SkyBoT's `posunc` says nothing about a bad orbit (0.001" for 2005 GW210, whose place JPL can't tell at all).
   An asteroid that was missed is looked up in Horizons (`vet.orbit_uncertainty`, kept): 3-sigma error > 60" = not counted as missed.
   known_objects.ecsv: `orbit_poor`, and `usable` = share of its path that had data (low = hidden by a mask or a gap).
+- **Completeness, recounted 2026-12-30** (all non-archived single-night DECam searches; tables in
+  /data/validation/completeness_recalc/). Faster than 6"/h: 859 expected - 8 (JPL error > 60") - 5 (JPL gives no error, no light at the
+  predicted place) = 846 fair, 824 found (97.4%). Slower: 44 - 12 (Neptune and moons, no longer counted) - 2 (JPL error) = 30 fair,
+  21 found (70%) + 1 found but rejected (2008 SB160, too few usable images). Fast misses (22): 15 masked or in a gap for > 70% of
+  their path, 1 too faint, 6 below. Slow misses (8): 2 hidden by their own smear (--keep-movers), 2 behind a star, 4 too faint.
+- **Blind spot, OPEN** (2026-12-30): the coarse search only tries tracks that START on the detector, so an asteroid that comes in after
+  the first image is never found, however bright: all 6 clearly visible, mostly unmasked misses (S/N 106-651) came in this way.
 - Validation with known objects (2026-12-13, all non-archived, non-calibration runs; local data only, summary in
   /data/validation_known.json): 48 known objects inside the image and searched speed range, 16 runs. Fair tests
   (discovered before the night): 41, found 40. The one miss (2008 VJ104, 2015-06-01) is fainter than its catalogue V:
