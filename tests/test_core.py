@@ -196,10 +196,12 @@ class TestVet(unittest.TestCase):
         for freed in (False, True):
             if freed:
                 V.free_images(st)
-            rows = V.known_completeness(st, t, 60000.01, [dict(known="clear")], (10, 500), log=lines.append, orbit=orbit)
+            rows = V.known_completeness(st, t, 60000.01, [dict(known="clear", **{"pass": freed})], (10, 500), log=lines.append,
+                                        orbit=orbit)
+            self.assertEqual([(r["found"], r["passed"]) for r in rows], [(False, False)] * 2 + [(True, freed), (False, False)])
             self.assertEqual([(r["expected"], r["usable"], r["orbit_poor"]) for r in rows],
                              [(True, 0.0, False), (False, 1.0, True), (True, 1.0, False), (False, 1.0, False)])
-        self.assertIn("1/2 expected", lines[0])
+        self.assertIn("1/2 expected known objects recovered, 0 of them", lines[0])
         self.assertIn("0% of its path usable", lines[1])
 
     def test_skybot_speeds_get_the_earths_rotation(self):

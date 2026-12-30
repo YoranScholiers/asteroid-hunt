@@ -183,8 +183,7 @@ def find_exposures(night, proposal=None, ra=None, dec=None, radius=0.15, min_exp
             continue
         if (r.get("release_date") or "")[:10] > today:     # still proprietary: never request it
             continue
-        if ra is not None and SkyCoord(r["ra_center"], r["dec_center"], unit="deg").separation(
-                SkyCoord(ra, dec, unit="deg")).deg > radius:
+        if ra is not None and _separation(r["ra_center"], r["dec_center"], ra, dec) > radius:
             continue
         m = masks.get((stem(r), (r["ifilter"] or "")[:2], _version(r["archive_filename"])))
         if m is None:
@@ -202,6 +201,13 @@ def find_exposures(night, proposal=None, ra=None, dec=None, radius=0.15, min_exp
             best[k] = e
     out = sorted(best.values(), key=lambda x: x["date"])
     return out
+
+
+def _separation(ra1, dec1, ra2, dec2):
+    """Degrees between two places (a SkyCoord per image row took 95% of find_exposures' time)."""
+    a1, d1, a2, d2 = (math.radians(float(x)) for x in (ra1, dec1, ra2, dec2))
+    h = math.sin((d2 - d1) / 2) ** 2 + math.cos(d1) * math.cos(d2) * math.sin((a2 - a1) / 2) ** 2
+    return math.degrees(2 * math.asin(min(1.0, math.sqrt(h))))
 
 
 def _version(filename):
@@ -242,11 +248,11 @@ def ccd_at(boxes, ra, dec, margin_arcsec=0.0):
     """CCD whose box contains (ra, dec) at least `margin` inside its edges, or None (gap / off the camera)."""
     m = margin_arcsec / 3600
     for ccd, (r0, r1, d0, d1, _) in boxes.items():
-        if r1 - r0 > 180:                       # box across RA 0/360
+        if r1 - r0 > 180:                       # box across RA 0/360, given as (0.05, 359.9); the archive gives (-0.06, 0.23)
             r0, r1 = r1 - 360, r0
-            ra = ra - 360 if ra > 180 else ra
         c = math.cos(math.radians(dec))
-        if r0 + m / c <= ra <= r1 - m / c and d0 + m <= dec <= d1 - m:
+        x = r0 + (ra - r0) % 360
+        if r0 + m / c <= x <= r1 - m / c and d0 + m <= dec <= d1 - m:
             return ccd
     return None
 
@@ -538,11 +544,14 @@ def _load_one(img_path, msk_path, ccdnum, ref_hdr, shape, quality=False):
     return img, mjd, fwhm, exptime, zp
 
 
-def _nanmedian_rows(cube, rows=128):
+def _nanmedian_rows(cube, rows=64):
     T, H, W = cube.shape
     out = np.empty((H, W), np.float32)
-    for y in range(0, H, rows):
+
+    def part(y):
         out[y:y + rows] = np.nanmedian(cube[:, y:y + rows], axis=0)
+    with ThreadPoolExecutor(4) as ex:
+        list(ex.map(part, range(0, H, rows)))
     return out
 
 
@@ -879,9 +888,11 @@ def stack_from_res(ok_names, res, ref_hdr, shape, log, max_epochs=40, static_fra
     keep, cloudy = np.ones(len(res), bool), None
     if applied:       # default since 2026-12-16 (DROP_NOISY): leave out the noisiest exposures
         noise = np.array([1.4826 * np.nanmedian(np.abs(r[0][::8, ::8] - np.nanmedian(r[0][::8, ::8]))) for r in res])
-        keep = noise <= np.quantile(noise, 1.0 - float(drop_noisy))
+        if not np.isfinite(noise).any():
+            raise EmptyImages(f"the {len(res)} images left of {unit} are empty (no pixels to measure)")
+        keep = noise <= np.nanquantile(noise, 1.0 - float(drop_noisy))          # an empty image (NaN) is left out
         log(f"{label}: --drop-noisy {drop_noisy}: leaving out {int((~keep).sum())} of {len(res)} exposures "
-            f"(noise > {np.quantile(noise, 1.0 - float(drop_noisy)):.3g})")
+            f"(noise > {np.nanquantile(noise, 1.0 - float(drop_noisy)):.3g})")
     if quality is not None:
         a = clouds.assess(quality, [r[4] for r in res], [r[3] for r in res])
         out = clouds.leave_out(a, already=~keep)

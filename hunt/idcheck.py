@@ -107,7 +107,7 @@ def _batch(rd, ids):
     take, broken, n = [], [], 0
     for i in ids:
         try:
-            n_pos = len(Table.read(rd / "cands" / f"{i:04d}_astrometry.csv"))
+            n_pos = len(mpc.image_positions(rd, Table.read(rd / "cands" / f"{i:04d}_astrometry.csv")))
         except (OSError, ValueError):
             n_pos = 0
         if not n_pos:

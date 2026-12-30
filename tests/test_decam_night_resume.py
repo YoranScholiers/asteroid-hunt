@@ -49,7 +49,12 @@ class TestResume(unittest.TestCase):
                 (Path(d) / n / "run.json").write_text("{}")
                 (Path(d) / n / "candidates.ecsv").write_text("")
             cli.cmd_decam_night(self.args())
-        self.assertEqual(ran, ["decam_2019-09-01_348.7_-6.0_c35", "decam_2019-09-01_348.7_-6.0_c35_mba"])
+            self.assertEqual(ran, ["decam_2019-09-01_348.7_-6.0_c35", "decam_2019-09-01_348.7_-6.0_c35_mba"])
+            # stopped while its pictures were made: candidates are there, the run is not finished (2026-12-30)
+            (Path(d) / n / "run.json").write_text(json.dumps(dict(status="incomplete")))
+            ran.clear()
+            cli.cmd_decam_night(self.args())
+            self.assertIn(n, ran)
 
     def test_detector_with_empty_images(self):
         """Its other speeds are not tried, the other detectors are; a finished answer (no exit code)."""

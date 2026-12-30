@@ -133,6 +133,31 @@ class TestStack(unittest.TestCase):
         self.assertRegex(log, r"  left out: e\d+: stars missing")
         self.assertEqual(self.stack(q)[0], 26)
 
+    def test_empty_images(self):
+        """One image without any pixel (noise NaN) must not throw all the others out (2026-12-30)."""
+        rng = np.random.default_rng(1)
+        res = [(rng.normal(0, 1, (64, 64)).astype(np.float32), 58000 + k / 500, 4.0, EXP, ZP) for k in range(12)]
+        res[3] = (res[3][0] * np.nan, *res[3][1:])
+        seen = []
+
+        def stop(cube, rows=128):
+            seen.append(np.isfinite(cube).any(axis=(1, 2)))
+            raise StopIteration
+        go = lambda: decam.stack_from_res([f"e{k}" for k in range(12)], res, None, (64, 64), lambda *a: None, drop_noisy=0.2,  # noqa: E731
+                                          unit="CCD 5")
+        with mock.patch.object(decam, "_nanmedian_rows", stop), self.assertRaises(StopIteration):
+            go()
+        self.assertTrue(seen[0].all() and len(seen[0]) >= 8)
+        res = [(r[0] * np.nan, *r[1:]) for r in res]
+        with self.assertRaises(decam.EmptyImages):
+            go()
+
+    def test_median_in_parts(self):
+        cube = np.random.default_rng(2).normal(0, 1, (7, 301, 50)).astype(np.float32)
+        cube[:, 100:110] = np.nan
+        cube[2, ::3] = np.nan
+        np.testing.assert_array_equal(decam._nanmedian_rows(cube), np.nanmedian(cube, axis=0))
+
     def test_record_and_option(self):
         r = decam.cleaning_record(0.2, dropped=6, cloudy=2)
         self.assertEqual((r["cloud_check"], r["cloudy"], r["dropped"]), (clouds.VERSION, 2, 6))

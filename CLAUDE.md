@@ -349,6 +349,13 @@ to operate the project and the rules that are not in the README. Private/infra n
   predicted place) = 846 fair, 824 found (97.4%). Slower: 44 - 12 (Neptune and moons, no longer counted) - 2 (JPL error) = 30 fair,
   21 found (70%) + 1 found but rejected (2008 SB160, too few usable images). Fast misses (22): 15 masked or in a gap for > 70% of
   their path, 1 too faint, 6 below. Slow misses (8): 2 hidden by their own smear (--keep-movers), 2 behind a star, 4 too faint.
+- **"Found" is not "would have been a lead"** (review, 2026-12-30): the numbers above count a known asteroid as found when the search saw
+  it, also when its track fails the cuts (too few usable images, near a mask). known_objects.ecsv has `passed` since then
+  and run.json `known_rejected`; an unknown asteroid with such a track is never shown. Say which of the two you quote.
+- **MPC question at the time of an image** (review, 2026-12-30; `mpc.image_positions`): epochs of 2, 4 or more images added together have a
+  mean time between images; the MPC compares within 60 s, so "not reported" meant nothing there (Nereid 2013-08-06: 0 matches before, 7
+  now). 84 old searches are marked (`scripts/mpc_wrong_times.py`, mpc_check.ecsv meta `wrong_times`): their leads count as not
+  asked, and the identity checks ask again at their usual pace.
 - **Blind spot** (found 2026-12-30): the coarse search tries tracks that START on the detector, so an asteroid that comes in after
   the first image is never found, however bright: all 6 clearly visible, mostly unmasked misses (S/N 106-651) came in this way.
   `--mid-start` (DEFAULT for new single-night DECam searches since 2026-12-30, user's yes; run.json settings.mid_start; `--no-mid-start`

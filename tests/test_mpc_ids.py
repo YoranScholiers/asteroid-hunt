@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+import numpy as np
 from astropy.table import Table
 
 from helpers import TempCase
@@ -102,6 +103,50 @@ class ChosenIds(TempCase):
             self.fail = what
             self.assertIsNone(self.check(ids=[205]))
             self.assertEqual({f: (self.run / f).read_bytes() for f in before}, before, what)
+
+    def test_grouped_images_are_asked_at_the_time_of_an_image(self):
+        """2026-12-30: four images per epoch, 3 min apart: the mean time is 90 s from every image, so the MPC (60 s) could
+        never say 'reported'. Such old answers count as not given."""
+        from astropy.time import Time
+        images = 51545.0 + np.arange(12) * 180 / 86400
+        (self.run / "exposures.json").write_text(json.dumps([dict(date=Time(m, format="mjd").isot + "Z") for m in images]))
+        epochs = images.reshape(3, 4).mean(axis=1)
+        for i in range(1, N + 1):
+            Table(dict(mjd=epochs, ra=(359.999 + (epochs - epochs[1]) * 10) % 360, dec=[0.] * 3)).write(
+                self.run / "cands" / f"{i:04d}_astrometry.csv", format="ascii.csv", overwrite=True)
+        got = M.image_positions(self.run, Table.read(self.run / "cands" / "0001_astrometry.csv"))
+        self.assertTrue(np.allclose([g[0] for g in got], images[::2], atol=1e-7))
+        self.assertTrue(np.allclose([(g[1] - 359.999 + 180) % 360 - 180 for g in got], (images[::2] - epochs[1]) * 10, atol=1e-5))
+        asked = []
+        real = M.obs80
+        with patch.object(M, "obs80", side_effect=lambda d, m, *a: asked.append(m) or real(d, m, *a)):
+            self.check()
+        self.assertLess(max(np.min(np.abs(images - m)) for m in asked) * 86400, 0.1)
+        c, m, _ = self.state()
+        self.assertEqual(M.unanswered(c, m), list(range(201, 211)))
+        m.meta["wrong_times"] = True                                    # an old table, asked at the wrong times
+        self.assertEqual(len(M.unanswered(c, m)), N)
+        m.write(self.run / "mpc_check.ecsv", overwrite=True)
+        self.check(ids=[5])
+        c, m, _ = self.state()
+        self.assertEqual(len(M.unanswered(c, m)), N - 1)
+        # one image per epoch: asked at the epochs, as before
+        Table(dict(mjd=images[:5], ra=[1.] * 5, dec=[0.] * 5)).write(self.run / "cands" / "0002_astrometry.csv", overwrite=True)
+        self.assertEqual(len(M.image_positions(self.run, Table.read(self.run / "cands" / "0002_astrometry.csv"))), 5)
+
+    def test_whole_check_never_puts_an_old_list_back(self):
+        """The run is searched again while JPL is thinking (Astra-style review, 2026-12-30)."""
+        a, b = self.lookups()
+
+        def again(*x, **k):
+            t = Table.read(self.run / "candidates.ecsv")[:5]
+            t["ra_mid"] += 1
+            t.write(self.run / "candidates.ecsv", overwrite=True)
+            return [], {}
+        with b, patch.object(M, "sb_ident", side_effect=again):
+            self.assertIsNone(M.check_run(self.run, log=lambda *x: None))
+        self.assertEqual(len(Table.read(self.run / "candidates.ecsv")), 5)
+        self.assertFalse((self.run / "mpc_check.ecsv").exists())
 
     def test_unknown_id_is_a_clear_error(self):
         with self.assertRaisesRegex(ValueError, "no such candidate"):
