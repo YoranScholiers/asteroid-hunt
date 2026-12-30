@@ -294,8 +294,9 @@ def image_positions(run, track):
         return own, True
     gap = np.median(np.diff(t)) / 2                     # the first and last epoch also hold images just outside t
     images = images[(images >= t[0] - gap) & (images <= t[-1] + gap)]
-    if len(images) < 2 or gap * 2 < 1.5 * np.median(np.diff(images)):
-        return own, True                                # one image per epoch
+    off = np.abs(t[:, None] - images[None]) * 86400 if len(images) else np.zeros((1, 1))
+    if off.min(axis=1).max() <= 5 and np.mean(off.min(axis=0) > 60) <= 1 / 3:
+        return own, True                                # one image per epoch (the noisiest fifth is left out of a search)
     m, k = [], 0
     while k < len(images):
         n = int(np.searchsorted(images, images[k] + 2 * CND_REACH_S / 86400, side="right"))
@@ -432,9 +433,16 @@ def _save_whole(run, gen, out, rows, jpl_ok, cnd_ok, log, since):
     cf = run / "candidates.ecsv"
     info, cands = json.loads((run / "run.json").read_text()), Table.read(cf)
     mf = run / "mpc_check.ecsv"
-    if mf.exists():                                     # leads checked by name while this check was running: keep their answers
-        old, mine = Table.read(mf), {int(r["id"]) for r in out}
+    if mf.exists():
+        if Table.read(mf).meta.get("wrong_times") and not out.meta.get("image_times"):
+            out.meta["wrong_times"] = True              # asked again, but still not at the right times
+        # leads checked by name while this check was running: keep their answers
+        old = Table.read(mf)
         parts = [p for p in old.meta.get("partial_checks", []) if p["time"] >= since]
+        if not (jpl_ok and cnd_ok):                     # this check got no answer, theirs did
+            rows = [r for r in rows if not any(int(r["id"]) in p["ids"] for p in parts)]
+            out = out[np.isin(np.asarray(out["id"]), [r["id"] for r in rows])]
+        mine = {int(r["id"]) for r in out}
         keep = old[[int(r["id"]) not in mine and any(int(r["id"]) in p["ids"] for p in parts) for r in old]]
         if len(keep):
             meta = dict(out.meta, partial_checks=parts)

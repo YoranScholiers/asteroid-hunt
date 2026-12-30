@@ -1071,10 +1071,9 @@ def _discovery_checked(run, info):
                              and not _name(r, "jpl_possible")}
         if not (checks.get("jpl_ok") and checks.get("cnd_ok")):
             discovery_checked &= checked_later
-        table = RUNS / run / "mpc_check.ecsv"
-        if table.exists():                  # an answer to a question about the wrong moment is none (mpc.answered)
-            from .mpc import answered
-            discovery_checked &= answered(Table.read(table))
+        table = RUNS / run / "mpc_check.ecsv"       # no saved answer, or one about the wrong moment, is none (mpc.answered)
+        from .mpc import answered
+        discovery_checked &= answered(Table.read(table) if table.exists() else None)
     return discovery_checked
 
 

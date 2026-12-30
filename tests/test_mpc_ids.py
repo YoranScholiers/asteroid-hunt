@@ -149,10 +149,27 @@ class ChosenIds(TempCase):
             self.assertEqual((len(asked), right), (questions, True))
             self.assertLess(np.max(np.min(np.abs(mid[:, None] - asked[None]), axis=1)) * 86400, 60)
             self.assertEqual([g[0] for g in M.image_positions(self.run, track(mid))[0]], list(mid))     # one image per epoch
+        # pairs with a long wait inside and a short one between them: every mean is 90 s from an image
+        mid = 51545.0 + np.ravel([(k * 210, k * 210 + 180) for k in range(24)]) / 86400
+        write = lambda m: (self.run / "exposures.json").write_text(json.dumps(                              # noqa: E731
+            [dict(name="c4d_1", date=Time(x, format="mjd").isot) for x in m]))
+        write(mid)
+        asked = np.array([g[0] for g in M.image_positions(self.run, track(mid.reshape(24, 2).mean(axis=1)))[0]])
+        self.assertLess(np.max(np.min(np.abs(mid[:, None] - asked[None]), axis=1)) * 86400, 60)
+        mid = 51545.0 + np.arange(40) * 150 / 86400
+        write(mid)
+        self.assertEqual(len(M.image_positions(self.run, track(np.delete(mid, [3, 9, 10, 11, 20, 25, 30, 33])))[0]), 32)     # noisy ones left out
+        self.assertGreater(len(M.image_positions(self.run, track(mid[:39].reshape(13, 3).mean(axis=1)))[0]), 38)     # groups of three
         (self.run / "exposures.json").write_text("half a fi")
         self.assertFalse(M.image_positions(self.run, track(mid))[1])
         self.check()
-        self.assertFalse(self.state()[1].meta["image_times"])
+        c, m, _ = self.state()
+        self.assertFalse(m.meta["image_times"])
+        m.meta["wrong_times"] = True                                    # a marked table stays marked after such a check
+        m.write(self.run / "mpc_check.ecsv", overwrite=True)
+        self.check()
+        c, m, _ = self.state()
+        self.assertEqual(len(M.unanswered(c, m)), N)
 
     def test_whole_check_keeps_answers_that_came_in_meanwhile(self):
         a, b = self.lookups()
@@ -167,6 +184,20 @@ class ChosenIds(TempCase):
             M.check_run(self.run, log=lambda *x: None)
         c, m, _ = self.state()
         self.assertEqual((len(m), 205 in M.unanswered(c, m), 206 in M.unanswered(c, m)), (201, False, True))
+        busy.clear()
+
+        def jpl_down(*x, **k):                                          # the whole check fails, the one of lead 5 did not
+            if not busy:
+                busy.append(1)
+                self.dups = {5}
+                M.check_run(self.run, ids=[5], log=lambda *x: None)
+                self.dups = set()
+                raise TimeoutError
+            return [], {}
+        with b, patch.object(M, "sb_ident", side_effect=jpl_down):
+            M.check_run(self.run, log=lambda *x: None)
+        c, m, _ = self.state()
+        self.assertEqual((str(c["status"][4]), len(m), M.answered(m)), ("REPORTED", 200, {5}))
 
     def test_whole_check_never_puts_an_old_list_back(self):
         """The run is searched again while JPL is thinking (Astra-style review, 2026-12-30)."""
