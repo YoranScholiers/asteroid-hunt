@@ -9,7 +9,8 @@
    "6",
    "--vmax-arcsec-h",
    "60",
-   "--no-keep-movers"
+   "--no-keep-movers",
+   "--no-mid-start"
   ]
  },
  "fakes_options": [

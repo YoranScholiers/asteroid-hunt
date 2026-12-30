@@ -25,7 +25,7 @@ from hunt import idle   # noqa: E402
 
 # {test: ((name, options) old way, (name, options) new way, brightest and faintest fake, extra options of the depth test)}
 TESTS = {
-    "movers": (("mask", ["--no-keep-movers"]), ("movers", ["--keep-movers"]), (-5.0, 1.5), []),
+    "movers": (("mask", ["--no-keep-movers", "--no-mid-start"]), ("movers", ["--keep-movers", "--no-mid-start"]), (-5.0, 1.5), []),
     "mid": (("first", ["--keep-movers", "--no-mid-start"]), ("mid", ["--keep-movers", "--mid-start"]), (-2.0, 1.2),
             ["--inject-anywhere"]),
 }

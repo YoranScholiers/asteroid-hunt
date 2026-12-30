@@ -348,9 +348,13 @@ to operate the project and the rules that are not in the README. Private/infra n
   their path, 1 too faint, 6 below. Slow misses (8): 2 hidden by their own smear (--keep-movers), 2 behind a star, 4 too faint.
 - **Blind spot** (found 2026-12-30): the coarse search tries tracks that START on the detector, so an asteroid that comes in after
   the first image is never found, however bright: all 6 clearly visible, mostly unmasked misses (S/N 106-651) came in this way.
-  `--mid-start` (OFF by default, being A/B tested: `scripts/search_ab.py mid`) tries tracks that are on the detector at the MIDDLE image:
+  `--mid-start` (DEFAULT for new single-night DECam searches since 2026-12-30, user's yes; run.json settings.mid_start; `--no-mid-start`
+  = off; not CFHT / multi-night: untested) tries tracks that are on the detector at the MIDDLE image:
   a track seen in at least half of the images is there then, so nothing is left out, with the same number of trials. The fakes had
   the same blind spot (all started on the detector): test with `--inject-anywhere`.
+  A/B (`scripts/search_ab.py mid`, 20 searches, 6000 fakes): fakes that come in later 9 -> 78 of 97; fakes that start on the detector
+  4244 -> 4262 of 5903 (144 lost, 162 gained: other trial tracks near the limits); false alarms 19 -> 12 (without the cloudy
+  2019-07-05: 4 -> 5); known asteroids +1 -1 (both at the limit); search time +2%. All 6 missed asteroids found and named.
 - Validation with known objects (2026-12-13, all non-archived, non-calibration runs; local data only, summary in
   /data/validation_known.json): 48 known objects inside the image and searched speed range, 16 runs. Fair tests
   (discovered before the night): 41, found 40. The one miss (2008 VJ104, 2015-06-01) is fainter than its catalogue V:

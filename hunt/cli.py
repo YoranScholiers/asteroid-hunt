@@ -412,8 +412,9 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
     opts.vmax_mba = opts.vmax_arcsec_h * 24 / D.PIXSCALE
     if getattr(opts, "coarse_bin", None) is None:   # 4x4 validated for asteroid rates (c28: identical
         opts.coarse_bin = 4 if opts.vmin_arcsec_h >= 6 else 2   # candidates, depth, 0 FP); TNO rates keep 2
-    if getattr(opts, "keep_movers", False) is None:         # not given: on (user, 2026-12-30); older runs keep their own way
-        opts.keep_movers = True
+    for k in ("keep_movers", "mid_start"):      # not given: on (user, 2026-12-30); older runs keep their own way
+        if getattr(opts, k, False) is None:
+            setattr(opts, k, True)
     with contextlib.ExitStack() as gpu:
         gpu.enter_context(gpu_lock(name, log=log))
         t = time.time()
@@ -1400,9 +1401,10 @@ def _search_opts(p):
     g.add_argument("--keep-movers", action=argparse.BooleanOptionalAction, default=None,
                    help="DECam: don't mask the smear a slow, bright moving object leaves in the night's median as if it "
                         "were a star (default: on for single-night DECam searches since 2026-12-30, off for the others)")
-    g.add_argument("--mid-start", action=argparse.BooleanOptionalAction, default=False,
+    g.add_argument("--mid-start", action=argparse.BooleanOptionalAction, default=None,
                    help="try tracks that are on the detector at the MIDDLE of the sequence instead of at its first image: "
-                        "also finds objects that come in later (being A/B tested, off by default)")
+                        "also finds objects that come in later (default: on for single-night DECam searches since "
+                        "2026-12-30, off for the others)")
     g.add_argument("--dot-check", action=argparse.BooleanOptionalAction, default=None,
                    help="reject leads without dark sky around them: stripes, edges, uneven sky (default: on for "
                         "single-night DECam searches since 2026-12-27, off for the others, where it is not tested)")

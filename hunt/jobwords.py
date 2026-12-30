@@ -31,6 +31,7 @@ OPTION_WORDS = {
     "--no-dot-check": "keeps leads that are no dot with dark sky around it (normally these are rejected)",
     "--cloud-check": "leaves out exposures taken through cloud (light or stars lost, bright or patchy sky)",
     "--mid-start": "also finds objects that come onto the detector after the first image",
+    "--no-mid-start": "does not look for objects that come onto the detector after the first image (the way it was before 30 December 2026)",
     "--inject-anywhere": "the fakes may also come onto the detector after the first image",
     "--no-keep-movers": "hides the smear of bright, slow objects as if it were a star (the way it was before 30 December 2026)",
     "--keep-movers": "does not hide bright, slow objects that leave a smear in the night's average picture",

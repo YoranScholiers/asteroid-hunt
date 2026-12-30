@@ -41,7 +41,8 @@ STANDARD = dict(tol=2.0, tol_coarse=3.0, lh_coarse=6.0, n_refine=3000, lh_min=10
 
 def _same_method(s):
     """Options that make a test search the same way as the search it belongs to (its run.json settings)."""
-    return (["--keep-movers" if s.get("keep_movers") else "--no-keep-movers"]) + (["--mid-start"] if s.get("mid_start") else [])
+    return ["--keep-movers" if s.get("keep_movers") else "--no-keep-movers",
+            "--mid-start" if s.get("mid_start") else "--no-mid-start"]
 
 
 WHAT = {"scramble": "false-alarm test (scrambled times)", "inject": "depth test (fake objects)",
