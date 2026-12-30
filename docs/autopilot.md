@@ -54,10 +54,23 @@ and stops earlier when another job starts waiting. `reruns: false` in the config
 skipped.
 
 The old search keeps its lead numbers, marks and follow-up. The repeat is written next to it as `<run>_again`, ARCHIVED.
-Compared by place at the same moment, only leads that no old search of those images had are kept: per search in
-`/data/reruns/<run>.json` (also: known asteroids gained and lost, old leads not seen again), all together in
-`/data/reruns/new_leads.ecsv` (private: it holds positions). The 40 strongest per search are compared with JPL and the MPC
-(`checked`). `near_known` names a known asteroid within 30": such a lead is often a piece of its smear. New leads are not linked or followed up automatically; the daily summary counts them.
+Only leads that no old search of those images had are kept: per search in `/data/reruns/<run>.json`, all together in
+`/data/reruns/new_leads.ecsv` (private: it holds positions). Everything after the search itself works from the saved tables, so
+the comparison can be repeated without searching again (`decam-again --recompare`; records made with older rules are
+redone by themselves).
+
+- **The same object?** One rule in both directions (`again.relation`): within 5" in the middle of the time both tracks were seen,
+  within 10" at both ends of it, and moving alike (30%, at least 1"/h). The limits come from 364 pairs of tracks of one named
+  asteroid in two searches of the same images; all 81 asteroids that both searches named are recognised. Tracks that only cross, or where it can't be
+  told, are kept: `crosses` names the old lead, `near_known` a known asteroid that comes within 30" (from the new, the old or
+  another search of those images); such a lead is often a piece of its smear and comes last in the list.
+- **Checked:** the 40 strongest new leads per search are compared with JPL and the MPC. `checked` is true only when both answers are
+  saved in the search's own tables; otherwise it is asked again after 20 hours, at most 3 times. Then the comparison is
+  made again, so that a lead beside a newly named asteroid leaves the list.
+- **What became of the old finds:** `known_confirmed` (same name again), `known_place_only` (something there that moves alike, without
+  that name), `known_lost`, `known_gained`, and `leads_gone` (old leads not seen again).
+
+New leads are not linked or followed up automatically; the daily summary counts them.
 
 ### Prototype search kinds (validated on cached images first)
 

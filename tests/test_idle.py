@@ -113,25 +113,120 @@ class TestIdle(unittest.TestCase):
                 st["no_new_nights"]["t"] -= 4 * 3600                    # an old word doesn't count
                 self.assertEqual(self._kick([], state=st)[1], [])
 
-    def test_only_new_leads_of_a_repeat(self):
+    @staticmethod
+    def _table(*rows):
+        """rows: (status, x arcsec at MJD 60000 + h, h, arcsec/h, name, alias)."""
         from astropy.table import Table
-        from hunt import again
+        t = Table(rows=[dict(id=n + 1, status=s, ra_mid=(359.9999 + ra / 3600) % 360, dec_mid=0.0, mjd_mid=60000.0 + h / 24, lh=20.0 - n,
+                             mag=22.0, nobs=30, ra_rate=v, dec_rate=0.0, known=k, alias_of=a, t0=60000 - 2 / 24, t1=60000 + 2 / 24)
+                        for n, (s, ra, h, v, k, a) in enumerate(rows)])
+        t["status"], t["known"] = t["status"].astype("U12"), t["known"].astype("U12")
+        return t
 
-        def table(*rows):
-            return Table(rows=[dict(id=n + 1, status=s, ra_mid=10 + ra / 3600, dec_mid=0.0, mjd_mid=60000.0 + h / 24, lh=20.0,
-                                    ra_rate=3600 * 0.001, dec_rate=0.0, known=k, alias_of=a)
-                               for n, (s, ra, h, k, a) in enumerate(rows)])
-        v = 3.6                                                         # arcsec/h
-        old = table(("PASS", 0, 0, "", 0), ("low", 100, 0, "", 0), ("KNOWN", 200, 0, "2000 AA1", 0),
-                    ("PASS", 900, 0, "", 0), ("KNOWN", 950, 0, "2000 BB2", 0))
-        new = table(("PASS", 2 * v, 2, "", 0),                          # the old lead, two hours later
-                    ("PASS", 100, 0, "", 0), ("UNCHECKED", 300, 0, "", 0), ("PASS", 400, 0, "", 3), ("low", 500, 0, "", 0),
-                    ("KNOWN", 204, 0, "2000 AA1", 0), ("PASS", 208, 0, "", 0))      # a piece of a known one's smear
-        self.assertEqual(again.new_leads([old], new), [(1, "low"), (2, "")])
-        self.assertEqual(again.not_again(old, new), (["2000 BB2"], [4]))
-        self.assertEqual(again.new_leads([old, table(("PASS", 300, 0, "", 0))], new), [(1, "low")])   # another search had it
-        self.assertEqual([again.beside_known(new, i) for i in (1, 6)], ["", "2000 AA1"])
+    def test_only_new_leads_of_a_repeat(self):
+        from hunt import again
+        table = self._table
+        old = table(("PASS", 0, 0, 3.6, "", 0), ("low", 100, 0, 3.6, "", 0), ("KNOWN", 200, 0, 3.6, "2000 AA1", 0),
+                    ("PASS", 900, 0, 3.6, "", 0), ("KNOWN", 950, 0, 3.6, "2000 BB2", 0), ("KNOWN", 1200, 0, 3.6, "2000 CC3", 0))
+        new = table(("PASS", 7.2, 2, 3.6, "", 0),                       # the old lead, two hours later
+                    ("PASS", 100, 0, 3.6, "", 0), ("UNCHECKED", 300, 0, 3.6, "", 0), ("PASS", 400, 0, 3.6, "", 3),
+                    ("low", 500, 0, 3.6, "", 0), ("KNOWN", 204, 0, 3.6, "2000 AA1", 0),
+                    ("PASS", 208, 0, 3.6, "", 0), ("PASS", 1201, 0, 3.6, "", 0))    # pieces of a known one; CC3 without its name
+        self.assertEqual([(i, n["was"]) for i, n in again.new_leads([old], new)], [(1, "low"), (2, "")])
+        self.assertEqual(again.recovery(old, new), dict(known_gained=[], known_confirmed=["2000 AA1"], known_place_only=["2000 CC3"],
+                                                        known_lost=["2000 BB2"], leads_gone=[4]))
+        other = table(("PASS", 300, 0, 3.6, "", 0))                     # another search of the same images had it
+        self.assertEqual([i for i, _ in again.new_leads([old, other], new)], [1])
         self.assertEqual(again.new_leads([old[:0]], new[:0]), [])
+        self.assertEqual(again.recovery(old, new[:0])["leads_gone"], [1, 4])
+
+    def test_crossing_objects_are_not_the_same(self):
+        """Astra's review, 2026-12-30: same place at the middle image, moving opposite ways."""
+        from hunt import again
+        old = self._table(("PASS", 0, 0, 10, "", 0), ("KNOWN", 500, 0, 10, "2000 AA1", 0))
+        new = self._table(("PASS", 0, 0, -10, "", 0), ("PASS", 500, 0, -10, "", 0), ("PASS", 540, 0, -10, "", 0))
+        got = dict(again.new_leads([old], new))
+        self.assertEqual(sorted(got), [0, 1, 2])
+        self.assertEqual((got[0]["crosses"], got[0]["near_known"]), ("#1", ""))
+        self.assertEqual([got[i]["near_known"] for i in (1, 2)], ["2000 AA1"] * 2)          # known only from the OLD search
+        self.assertEqual(again.recovery(old, new)["leads_gone"], [1])
+        # one rule, both ways: whatever is new was not "seen again"
+        for dx in (0, 2, 4, 6, 20):
+            new = self._table(("PASS", dx, 0, 10, "", 0))
+            self.assertEqual(bool(again.new_leads([old], new)), bool(again.recovery(old, new)["leads_gone"]), dx)
+            self.assertTrue((again.relation(old, new)[0] == again.relation(new, old)[0].T).all())
+
+    def _repeat(self, old, new, check_run):
+        """finish() on a pretend repeat; check_run(folder, ids) stands in for JPL + the MPC."""
+        from hunt import again, mpc
+        root, out = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        for n, t in (("x", old), ("x_again", new)):
+            make_run(root, n, archived=n != "x")
+            t.write(root / n / "candidates.ecsv")
+        asked = []
+
+        def ask(d, ids=None, **k):
+            asked.append(list(ids))
+            check_run(d, ids)
+        for p in (mock.patch.object(again, "RUNS", root), mock.patch.object(again, "OUT", out), mock.patch.object(mpc, "check_run", ask)):
+            p.start()
+            self.addCleanup(p.stop)
+        rec = again.finish("x", log=lambda *a: None)
+        return rec, asked, root / "x_again"
+
+    @staticmethod
+    def _answers(d, ids, names=None):
+        """Save an answer from both services, as mpc.check_run does."""
+        from astropy.table import Table
+        t = Table.read(d / "candidates.ecsv")
+        t["status"], t["known"] = t["status"].astype("U12"), t["known"].astype("U12")
+        t["mpc_dup"] = [0 if i in ids else -1 for i in t["id"]]
+        for i, n in (names or {}).items():
+            t["status"][i - 1], t["known"][i - 1] = "KNOWN", n
+        t.write(d / "candidates.ecsv", overwrite=True)
+        c = Table(rows=[dict(id=i) for i in ids])
+        c.meta.update(jpl_ok=True, cnd_ok=True)
+        c.write(d / "mpc_check.ecsv", overwrite=True)
+
+    def test_checked_means_the_answers_are_saved(self):
+        from hunt import again
+        old = self._table(("PASS", 900, 0, 10, "", 0))
+        new = self._table(("PASS", 0, 0, 10, "", 0), ("PASS", 60, 0, 10, "", 0))
+
+        def disk_full(d, ids):
+            raise OSError("No space left on device")
+        rec, asked, d = self._repeat(old, new, disk_full)
+        self.assertEqual([x["checked"] for x in rec["new"]], [False, False])
+        self.assertEqual(again.to_check(), [])                          # not again at once
+        again._save("x", dict(rec, check_t=0))
+        self.assertEqual(again.to_check(), ["x"])
+        self._answers(d, [1, 2])                                        # saved: also a comparison without questions sees it
+        self.assertEqual([x["checked"] for x in again.finish("x", lambda *a: None, check=False)["new"]], [True, True])
+        self.assertEqual((asked, again.to_check()), ([[1, 2]], []))
+
+    def test_compared_again_after_a_new_name(self):
+        """The second lead is 4" from the first, which JPL then names: it is a piece of that asteroid, not new."""
+        from hunt import again
+        rec, _, _ = self._repeat(self._table(("PASS", 900, 0, 10, "", 0)),
+                                 self._table(("PASS", 0, 0, 10, "", 0), ("PASS", 4, 0, 10, "", 0), ("PASS", 25, 0, 10, "", 0)),
+                                 lambda d, ids: self._answers(d, ids, {1: "2000 AA1"}))
+        self.assertEqual([(x["id"], x["near_known"]) for x in rec["new"]], [(3, "2000 AA1")])
+        self.assertEqual((rec["known_gained"], rec["rules"]), (["2000 AA1"], again.RULES))
+        again._save("x", dict(rec, rules=1, new=[]))                    # made with older rules: done again by itself
+        self.assertEqual(again.recompare(lambda *a: None), ["x"])
+        self.assertEqual((len(again.record("x")["new"]), again.record("x")["done"]), (1, rec["done"]))
+        self.assertEqual(again.recompare(lambda *a: None), [])
+
+    def test_two_repeats_do_not_hide_each_others_lead(self):
+        from hunt import again
+        with mock.patch.object(again, "RUNS", self.root), mock.patch.object(again, "OUT", Path(tempfile.mkdtemp())):
+            for n, t in (("decam_a_c28", 1.0), ("decam_a_c28_mba", 2.0)):
+                make_run(self.root, f"{n}_again", archived=True)
+                for x in (n, f"{n}_again"):
+                    (self.root / x / "candidates.ecsv").write_text("")
+                again._save(n, dict(done=t))
+            self.assertEqual([d.name for d in again._siblings("decam_a_c28")], ["decam_a_c28_mba"])
+            self.assertEqual([d.name for d in again._siblings("decam_a_c28_mba")], ["decam_a_c28", "decam_a_c28_again"])
 
     def test_failed_twice_is_skipped(self):
         state = {}
