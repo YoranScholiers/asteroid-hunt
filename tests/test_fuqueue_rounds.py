@@ -304,6 +304,7 @@ class AlertsBase(QueueBase):
         info = json.loads((self.d / "run.json").read_text())
         info["mpc_check"] = dict(jpl_ok=True, cnd_ok=True)
         (self.d / "run.json").write_text(json.dumps(info))
+        Table(dict(id=list(range(1, 21)))).write(self.d / "mpc_check.ecsv", overwrite=True)      # the saved answers
         t = Table.read(self.d / "candidates.ecsv")
         t["mpc_dup"] = ["0", "0"]
         t.add_row(dict(id=3, status="PASS", known="", ra_mid=1., dec_mid=0., mjd_mid=51545.2, ra_rate=2.,

@@ -105,9 +105,12 @@ def _batch(rd, ids):
     """The first leads whose positions fit in one job (always at least one). A lead without its track file can't be
     asked about: it is returned separately, so that it never blocks the others."""
     take, broken, n = [], [], 0
+    f = rd / "mpc_check.ecsv"
+    marked = f.exists() and bool(Table.read(f).meta.get("wrong_times"))
     for i in ids:
         try:
-            n_pos = len(Table.read(rd / "cands" / f"{i:04d}_astrometry.csv"))
+            places, right = mpc.image_positions(rd, Table.read(rd / "cands" / f"{i:04d}_astrometry.csv"))
+            n_pos = len(places) if right or not marked else 0          # an answer to a wrong question would never count
         except (OSError, ValueError):
             n_pos = 0
         if not n_pos:

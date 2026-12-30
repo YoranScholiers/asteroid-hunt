@@ -16,6 +16,18 @@ def _row(stem, kind, filt, ver, md5, t, exptime=180):
 
 
 class TestVersions(unittest.TestCase):
+    def test_separation(self):
+        for x, want in (((359.9, 0, 0.1, 0), 0.2), ((10, 60, 11, 60), 0.49999), ((0, 0, 180, 0), 180), ((5, -89.9, 185, -89.9), 0.2)):
+            self.assertAlmostEqual(decam._separation(*x), want, places=4)
+
+    def test_detector_across_ra_zero(self):
+        """A place just below RA 360 on a detector that crosses RA 0; the archive gives the box as (-0.06, 0.23)."""
+        for box in ((-0.0642, 0.2346, -1.5, -1.3, 1), (0.2346, 359.9358, -1.5, -1.3, 1)):
+            b = {30: (10, 10.3, -1.5, -1.3, 2), 56: box, 57: (0.25, 0.55, -1.5, -1.3, 3)}
+            got = [decam.ccd_at(b, ra, -1.4) for ra in (359.9679, -0.0321, 0.1, 359.9, 0.3, 360.3, 10.1, 180.0)]
+            self.assertEqual(got, [56, 56, 56, None, 57, 57, 30, None], box)
+        self.assertIsNone(decam.ccd_at({56: (-0.0642, 0.2346, -1.5, -1.3, 1)}, 359.94, -1.4, margin_arcsec=60))
+
     def test_rank(self):
         r = decam._version_rank
         self.assertGreater(r("c4d_1_2_ooi_z_v2.fits.fz"), r("c4d_1_2_ooi_z_v1.fits.fz"))

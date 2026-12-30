@@ -35,6 +35,7 @@ CND = "https://data.minorplanetcenter.net/api/cnd"
 CHECK = ("PASS", "UNCHECKED", "KNOWN", "REPORTED")
 CACHE = Path("/data/mpc_cache")
 CND_CHUNK = 100
+CND_REACH_S = 55         # one question covers images this far on either side (the MPC looks within 60 s)
 CACHE_DAYS = 7          # identical queries (e.g. revets) reuse the answer; the catalogues change slowly
 
 
@@ -247,9 +248,13 @@ def unanswered(cands, checks):
 
 def answered(checks):
     """Ids in mpc_check.ecsv that got an answer from both services: every row when the check of the whole run
-    succeeded (tables from before that was recorded count as such), else only those checked by name later."""
+    succeeded (tables from before that was recorded count as such), else only those checked by name later.
+    Tables marked `wrong_times` (scripts/mpc_wrong_times.py): the MPC was asked about moments without an image, so only the
+    checks made since then count."""
     if checks is None:
         return set()
+    if checks.meta.get("wrong_times"):
+        return {int(i) for p in checks.meta.get("partial_checks", []) if p.get("image_times") for i in p["ids"]}
     if checks.meta.get("jpl_ok", True) and checks.meta.get("cnd_ok", True) and checks.meta.get("whole_run", True):
         return {int(i) for i in checks["id"]}
     return {int(i) for p in checks.meta.get("partial_checks", []) for i in p["ids"]}
@@ -260,6 +265,53 @@ def _replace(table, path):
     tmp = path.with_name(path.name + ".part")
     table.write(tmp, format="ascii.ecsv", overwrite=True)
     tmp.replace(path)
+
+
+def image_times(run):
+    """Middle (MJD) of every image a search used, sorted; empty when the list can't be read. DECam lists hold the middle,
+    CFHT lists the start of the exposure."""
+    try:
+        images = json.loads((Path(run) / "exposures.json").read_text())
+        t = Time([e["date"].rstrip("Z") for e in images]).mjd if images else np.zeros(0)
+        late = [0 if str(e.get("name", "")).startswith("c4d") else float(e.get("exptime") or 0) / 2 / 86400 for e in images]
+        return np.sort(t + np.asarray(late, float))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return np.zeros(0)
+
+
+def image_positions(run, track):
+    """([(mjd, ra, dec)] to ask the MPC about, right), for one track (cands/NNNN_astrometry.csv: one row per epoch). The MPC
+    compares within 60 s, and reports carry the middle of ONE image. An epoch of several images added together lies between
+    images: until 2026-12-30 nothing could match there. Such a track is asked about so that EVERY image it covers is
+    within 60 s of a question. right = False: grouped or not can't be told (no list of images), the epochs are used."""
+    t = np.asarray(track["mjd"], float)
+    ra, dec = np.degrees(np.unwrap(np.radians(np.asarray(track["ra"], float)))), np.asarray(track["dec"], float)
+    own = [(float(m), float(a) % 360, float(d)) for m, a, d in zip(t, ra, dec)]
+    images = image_times(run)
+    if not len(images):
+        return own, False
+    if len(t) < 2:
+        return own, True
+    gap = np.median(np.diff(t)) / 2                     # the first and last epoch also hold images just outside t
+    images = images[(images >= t[0] - gap) & (images <= t[-1] + gap)]
+    if not len(images):                                 # a list of other images
+        return own, False
+    off = np.abs(t[:, None] - images[None]) * 86400
+    keep = own if off.min(axis=1).max() <= 5 else []    # epochs that are images themselves (one image, or the middle of three)
+    left = images[off.min(axis=0) > 60] if keep else images              # images no question reaches yet, e.g. the noisy ones
+    m, k = [], 0
+    while k < len(left):
+        n = int(np.searchsorted(left, left[k] + 2 * CND_REACH_S / 86400, side="right"))
+        m.append((left[k] + left[n - 1]) / 2)
+        k = n
+    m = np.array(m)
+
+    def at(v):                                          # along the track; straight on beyond its ends
+        out = np.interp(m, t, v)
+        for k, j, side in ((0, 1, m < t[0]), (-1, -2, m > t[-1])):
+            out[side] = v[k] + (v[k] - v[j]) / (t[k] - t[j]) * (m[side] - t[k])
+        return out
+    return sorted(keep + [(float(a), float(b) % 360, float(c)) for a, b, c in zip(m, at(ra), at(dec))]), True
 
 
 def _merge_partial(run, gen, out, jpl_ok, cnd_ok, log):
@@ -285,7 +337,8 @@ def _merge_partial(run, gen, out, jpl_ok, cnd_ok, log):
         merged.meta = dict(whole_run=False)          # only the ids under partial_checks were checked
     merged.meta.setdefault("partial_checks", [])
     merged.meta["partial_checks"] = list(merged.meta["partial_checks"]) + [
-        dict(time=time.time(), ids=sorted(mine), tmid=out.meta["tmid"], n_jpl=out.meta["n_jpl"])]
+        dict(time=time.time(), ids=sorted(mine), tmid=out.meta["tmid"], n_jpl=out.meta["n_jpl"],
+             image_times=bool(out.meta.get("image_times")))]
     merged.sort("id")
     newly = []
     for col, dflt, dt in (("jpl_match", "", "U60"), ("jpl_possible", "", "U80"), ("mpc_dup", -1, None)):
@@ -373,8 +426,67 @@ def check_run(run, max_cands=200, log=print, ids=None, outcome=None):
     return _check_selected(run, info, cands, sel, log, outcome=outcome)
 
 
+def _save_whole(run, gen, out, rows, jpl_ok, cnd_ok, log, since):
+    """Write the check of a whole run; the names it gave, or None when nothing was written."""
+    # the lookups take minutes: write into the run as it is NOW, and not at all if it was searched again meanwhile
+    if generation(run) != gen:
+        log("!! the run was searched again meanwhile: nothing written")
+        return None
+    cf = run / "candidates.ecsv"
+    info, cands = json.loads((run / "run.json").read_text()), Table.read(cf)
+    mf = run / "mpc_check.ecsv"
+    if mf.exists():
+        if Table.read(mf).meta.get("wrong_times") and not out.meta.get("image_times"):
+            out.meta["wrong_times"] = True              # asked again, but still not at the right times
+        # leads checked by name while this check was running: keep their answers
+        old = Table.read(mf)
+        parts = [p for p in old.meta.get("partial_checks", []) if p["time"] >= since]
+        if not (jpl_ok and cnd_ok):                     # this check got no answer, theirs did
+            rows = [r for r in rows if not any(int(r["id"]) in p["ids"] for p in parts)]
+            out = out[np.isin(np.asarray(out["id"]), [r["id"] for r in rows])]
+        mine = {int(r["id"]) for r in out}
+        keep = old[[int(r["id"]) not in mine and any(int(r["id"]) in p["ids"] for p in parts) for r in old]]
+        if len(keep):
+            meta = dict(out.meta, partial_checks=parts)
+            out = vstack([out, keep], metadata_conflicts="silent", join_type="outer")
+            out.meta = meta
+            out.sort("id")
+    _replace(out, mf)
+    # annotate candidates.ecsv
+    for col, dflt in (("jpl_match", ""), ("jpl_possible", ""), ("mpc_dup", -1)):   # -1 = not checked
+        if col not in cands.colnames:
+            cands[col] = [dflt] * len(cands)
+    by = {r["id"]: r for r in rows}
+    cands["jpl_match"] = cands["jpl_match"].astype("U60")
+    cands["jpl_possible"] = cands["jpl_possible"].astype("U80")
+    cands["status"] = cands["status"].astype("U12")
+    cands["known"] = np.asarray([str(k) if str(k) not in ("--", "None") else "" for k in cands["known"]], dtype="U60")
+    newly = []
+    for i in range(len(cands)):
+        r = by.get(int(cands["id"][i]))
+        if not r:
+            continue
+        cands["jpl_match"][i] = r["jpl_match"]
+        cands["jpl_possible"][i] = r["jpl_possible"]
+        cands["mpc_dup"][i] = r["mpc_dup"]
+        if cands["status"][i] in ("PASS", "UNCHECKED"):
+            if r["jpl_match"]:
+                cands["status"][i] = "KNOWN"
+                cands["known"][i] = r["jpl_match"]
+                newly.append(f"#{r['id']}={r['jpl_match']}")
+            elif r["mpc_dup"]:
+                cands["status"][i] = "REPORTED"
+                newly.append(f"#{r['id']} already reported ({r['mpc_dup_desig'] or 'MPC obs'})")
+    _replace(cands, cf)
+    info["mpc_check"] = dict(time=time.time(), jpl_ok=jpl_ok, cnd_ok=cnd_ok, n_jpl=out.meta["n_jpl"], changed=newly)
+    info["n_pass"] = int(sum(1 for s in cands["status"] if s in ("PASS", "UNCHECKED")))
+    info["known_recovered"] = sorted({str(k) for k, s in zip(cands["known"], cands["status"]) if s == "KNOWN" and str(k)})
+    (run / "run.json").write_text(json.dumps(info, indent=1, default=str))
+    return newly
+
+
 def _check_selected(run, info, cands, sel, log, partial=False, outcome=None):
-    gen = generation(run)
+    gen, since = generation(run), time.time()
     cf = run / "candidates.ecsv"
     if not sel:
         log("no passing/known candidates to check")
@@ -408,11 +520,13 @@ def _check_selected(run, info, cands, sel, log, partial=False, outcome=None):
         jpl_ok = False
         log(f"JPL sb_ident failed: {e!r}")
     # ---- 2. MPC CND: every epoch of every candidate
-    lines, owner = [], []
+    lines, owner, times_right = [], [], True
     for cid, t in tracks.items():
         mag = float(cands["mag"][list(cands["id"]).index(cid)])
-        for r in t:
-            lines.append(obs80(f"ah{cid:05d}", float(r["mjd"]), float(r["ra"]), float(r["dec"]), mag, band, code))
+        places, right = image_positions(run, t)
+        times_right &= right
+        for m, ra, dec in places:
+            lines.append(obs80(f"ah{cid:05d}", m, ra, dec, mag, band, code))
             owner.append(cid)
     cnd, cnd_ok = {}, bool(lines) and set(owner) == set(tracks)
     try:
@@ -480,41 +594,14 @@ def _check_selected(run, info, cands, sel, log, partial=False, outcome=None):
                          mpc_dup=len(dup),
                          mpc_dup_desig=",".join(d for d in dsig if d)[:120]))
     out = Table(rows=rows)
-    out.meta.update(jpl_ok=jpl_ok, cnd_ok=cnd_ok, tmid=tmid, n_jpl=len(jpl), station=code)
+    out.meta.update(image_times=times_right, jpl_ok=jpl_ok, cnd_ok=cnd_ok, tmid=tmid, n_jpl=len(jpl), station=code)
     if partial:
         with locks.named("mpcsave", run.name):      # read, merge, write: two checks of one run must not undo each other's
             return _merge_partial(run, gen, out, jpl_ok, cnd_ok, log)
-    out.write(run / "mpc_check.ecsv", overwrite=True)
-    # annotate candidates.ecsv
-    for col, dflt in (("jpl_match", ""), ("jpl_possible", ""), ("mpc_dup", -1)):   # -1 = not checked
-        if col not in cands.colnames:
-            cands[col] = [dflt] * len(cands)
-    by = {r["id"]: r for r in rows}
-    cands["jpl_match"] = cands["jpl_match"].astype("U60")
-    cands["jpl_possible"] = cands["jpl_possible"].astype("U80")
-    cands["status"] = cands["status"].astype("U12")
-    cands["known"] = np.asarray([str(k) if str(k) not in ("--", "None") else "" for k in cands["known"]], dtype="U60")
-    newly = []
-    for i in range(len(cands)):
-        r = by.get(int(cands["id"][i]))
-        if not r:
-            continue
-        cands["jpl_match"][i] = r["jpl_match"]
-        cands["jpl_possible"][i] = r["jpl_possible"]
-        cands["mpc_dup"][i] = r["mpc_dup"]
-        if cands["status"][i] in ("PASS", "UNCHECKED"):
-            if r["jpl_match"]:
-                cands["status"][i] = "KNOWN"
-                cands["known"][i] = r["jpl_match"]
-                newly.append(f"#{r['id']}={r['jpl_match']}")
-            elif r["mpc_dup"]:
-                cands["status"][i] = "REPORTED"
-                newly.append(f"#{r['id']} already reported ({r['mpc_dup_desig'] or 'MPC obs'})")
-    cands.write(cf, overwrite=True)
-    info["mpc_check"] = dict(time=time.time(), jpl_ok=jpl_ok, cnd_ok=cnd_ok, n_jpl=len(jpl), changed=newly)
-    info["n_pass"] = int(sum(1 for s in cands["status"] if s in ("PASS", "UNCHECKED")))
-    info["known_recovered"] = sorted({str(k) for k, s in zip(cands["known"], cands["status"]) if s == "KNOWN" and str(k)})
-    (run / "run.json").write_text(json.dumps(info, indent=1, default=str))
+    with locks.named("mpcsave", run.name):
+        newly = _save_whole(run, gen, out, rows, jpl_ok, cnd_ok, log, since)
+    if newly is None:
+        return None
     try:
         from . import sanity
         sanity.update(run, log=log)

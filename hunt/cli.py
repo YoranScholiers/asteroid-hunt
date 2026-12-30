@@ -312,6 +312,7 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
         info["known_in_field"] = int(len(known))
         info["known_expected"] = [r["name"] for r in comp if r["expected"]]
         info["known_recovered"] = sorted({c.get("known") for c in cands if c.get("known")})
+        info["known_rejected"] = [r["name"] for r in comp if r["expected"] and r["found"] and not r["passed"]]
         info["known_missed"] = [r["name"] for r in comp if r["expected"] and not r["found"]]
     tab = V.write_outputs(outdir, st, cands, info, log=log)
     timing["report"] = time.time() - t

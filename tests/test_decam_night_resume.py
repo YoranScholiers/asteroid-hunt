@@ -42,14 +42,19 @@ class TestResume(unittest.TestCase):
         """Runs from before 2026-12-15 have no finish time; with results they count as done (2026-12-18: such
         runs were searched again and renumbered)."""
         ran = []
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "RUNS", Path(d)), \
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "RUNS", Path(d) / "runs"), \
                 mock.patch.object(cli, "run_decam", lambda *a: ran.append(a[-1])):
             for n in ("decam_2019-09-01_348.7_-6.0_c28", "decam_2019-09-01_348.7_-6.0_c28_mba"):
-                (Path(d) / n).mkdir()
-                (Path(d) / n / "run.json").write_text("{}")
-                (Path(d) / n / "candidates.ecsv").write_text("")
+                (cli.RUNS / n).mkdir(parents=True)
+                (cli.RUNS / n / "run.json").write_text("{}")
+                (cli.RUNS / n / "candidates.ecsv").write_text("")
             cli.cmd_decam_night(self.args())
-        self.assertEqual(ran, ["decam_2019-09-01_348.7_-6.0_c35", "decam_2019-09-01_348.7_-6.0_c35_mba"])
+            self.assertEqual(ran, ["decam_2019-09-01_348.7_-6.0_c35", "decam_2019-09-01_348.7_-6.0_c35_mba"])
+            # stopped while its pictures were made: candidates are there, the run is not finished (2026-12-30)
+            (cli.RUNS / n / "run.json").write_text(json.dumps(dict(status="incomplete")))
+            ran.clear()
+            cli.cmd_decam_night(self.args())
+            self.assertIn(n, ran)
 
     def test_search_cut_off_after_its_list_is_done_again(self):
         """2026-12-30: with a candidates.ecsv the 'incomplete' run.json from the start was taken for a finished one."""

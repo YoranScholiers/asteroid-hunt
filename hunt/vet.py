@@ -473,6 +473,7 @@ def known_completeness(stack, known, tmid, cands, vel_range_pxday, mag_margin=0.
     """Which known objects SHOULD this search have found, and did it? A free self-test on real data.
     Expected = inside the grid at tmid, V < median maglim + 1.25 log10(N) - mag_margin (stack depth),
     apparent rate within the searched range. `usable`: how much of its path has data (0 = hidden by a mask or a gap).
+    found = the search saw it. passed = it also passed the cuts: only then would it have been shown if nobody knew it yet.
     orbit: orbit_uncertainty, asked once for each miss; one with a position error > ORBIT_UNC_MAX is not counted."""
     if known is None or len(known) == 0:
         return []
@@ -482,6 +483,7 @@ def known_completeness(stack, known, tmid, cands, vel_range_pxday, mag_margin=0.
     rate_pxday = rate * 24 / stack.pixscale
     depth = np.nanmedian(stack.maglim) + 1.25 * np.log10(len(stack.times)) - mag_margin
     found = {c.get("known") for c in cands if c.get("known")}
+    passed = {c.get("known") for c in cands if c.get("known") and c.get("pass")}
     # inside = on the usable image for >= 70% of the epochs (an object crossing the edge mid-sequence
     # is not a fair test), propagating linearly with the SkyBoT rates
     dt_h = (np.asarray(stack.times) - float(tmid)) * 24.0
@@ -518,11 +520,12 @@ def known_completeness(stack, known, tmid, cands, vel_range_pxday, mag_margin=0.
                 log(f"   JPL gave no position error for {name}: {e.__class__.__name__}")
             expected = not poor
         rows.append(dict(name=name, type=str(known["Type"][k]), V=v, rate_pxday=float(rate_pxday[k]),
-                         inside=bool(inside), in_rate=bool(in_rate), expected=expected, found=name in found,
+                         inside=bool(inside), in_rate=bool(in_rate), expected=expected, found=name in found, passed=name in passed,
                          discovered_later=bool(later), usable=round(usable, 2), orbit_poor=bool(poor)))
     exp = [r for r in rows if r["expected"]]
     hit = [r for r in exp if r["found"]]
-    log(f"known-object completeness: {len(hit)}/{len(exp)} expected known objects recovered "
+    log(f"known-object completeness: {len(hit)}/{len(exp)} expected known objects recovered, "
+        f"{sum(r['passed'] for r in hit)} of them would have been a lead without their name "
         f"(stack depth ~{depth:.1f} mag, rates {vel_range_pxday[0]:.0f}-{vel_range_pxday[1]:.0f} px/day)")
     for r in exp:
         if not r["found"]:
