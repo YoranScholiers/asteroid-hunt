@@ -34,6 +34,7 @@ MIN_SPAN_H = 1.0           # shared time shorter than this is stretched to it: m
 BESIDE_ARCSEC = 30.0       # a lead that comes this close to a known object is kept but named as such: often a piece of its smear
 CHECK_TRIES = 3            # JPL/MPC checks of one search's new leads, CHECK_GAP_H apart
 CHECK_GAP_H = 20
+NOT_SENT = "not sent"
 TOLD = "end_report.txt"     # in OUT: the last overview that was sent, and which searches are missing
 MAX_COMPARES = 5           # automatic tries to compare one repeat again
 RULES = 5                  # version of the comparison; records made with an older one are compared again from the saved tables
@@ -112,7 +113,7 @@ def overview(runs_dir=None, cached=_cached):
         k = ("done" if r.get("rules") == RULES else "not_compared") if r.get("done") else "failed" if r.get("tries", 0) >= MAX_TRIES \
             else "waiting" if cached(i["_dir"], int(i["ccdnum"])) else "no_images"
         o[k].append(n)
-        o["unchecked"] += sum(not x.get("checked") for x in r.get("new") or [])
+    o["unchecked"] = sum(not x.get("checked") for x in _leads())           # of the whole list, like its total
     return o
 
 
@@ -127,15 +128,20 @@ def report(o, leads):
                                              ", all checked with JPL and the MPC" if leads else "")
 
 
+def _told():
+    """The end report was sent, or a failed try is less than CHECK_GAP_H old."""
+    f = OUT / TOLD
+    return f.exists() and (f.read_text().split("\n")[0] != NOT_SENT or time.time() - f.stat().st_mtime < CHECK_GAP_H * 3600)
+
+
 def tell_the_end(digest):
     """Once nothing is waiting any more: the overview in the daily summary, again only when it changed (e.g. last checks came in)."""
     o = overview()
     if o["waiting"]:
         return
     line, f = report(o, len(table())), OUT / TOLD
-    if f.exists() and f.read_text().split("\n")[0] == line:
-        return
-    digest(line, "other")
+    if not (f.exists() and f.read_text().split("\n")[0] == line) and digest(line, "other") is False:
+        line = NOT_SENT                                                     # tried again later (`_told`)
     f.write_text("\n".join([line] + [f"{k}: {n}" for k in ("failed", "no_images", "not_compared") for n in o[k]]) + "\n")
 
 
@@ -166,7 +172,7 @@ def load(d):
             continue
         try:
             rows = [[float(v) for v in x.split(",")] for x in (d / "cands" / f"{int(i):04d}_astrometry.csv").read_text().split()[1:]]
-            on = [x[0] for x in rows if 0 <= x[3] < DETECTOR[0] and 0 <= x[4] < DETECTOR[1]] or [x[0] for x in rows]
+            on = [x[0] for x in rows if 0 <= round(x[3]) < DETECTOR[0] and 0 <= round(x[4]) < DETECTOR[1]] or [x[0] for x in rows]
             span[k] = on[0], on[-1]
         except (OSError, ValueError, IndexError):
             pass
@@ -355,12 +361,16 @@ def to_check():
             and r.get("check_tries", 0) < CHECK_TRIES and time.time() - r.get("check_t", 0) > CHECK_GAP_H * 3600]
 
 
+def _leads():
+    return [dict(r, in_search=len(rec.get("new") or [])) for f in sorted(OUT.glob("*.json"))
+            for rec in [json.loads(f.read_text())] for r in rec.get("new") or []]
+
+
 def table():
     """All new leads so far, strongest first; beside a known asteroid, then already reported ones last. Also written to
     /data/reruns/new_leads.ecsv (private: it holds places)."""
     from astropy.table import Table
-    rows = [dict(r, in_search=len(rec.get("new") or [])) for f in sorted(OUT.glob("*.json"))
-            for rec in [json.loads(f.read_text())] for r in rec.get("new") or []]
+    rows = _leads()
     rows.sort(key=lambda r: (bool(r.get("reported")), bool(r["near_known"]), -r["score"]))
     t = Table(rows=rows) if rows else Table()
     if rows:
@@ -446,7 +456,7 @@ def kick(cfg, state, submit, log=print, runs_dir=None, cached=_cached):
     if not cfg.get("reruns", True) or not no_new_nights(state):
         return None
     if not todo(runs_dir, cached, limit=1) and not to_compare() and not to_check() \
-            and ((OUT / TOLD).exists() or not _records()):       # finished and told
+            and (_told() or not _records()):       # finished and told
         return None
     submit("decam-again", ["--batch", str(BATCH)], "[idle] repeat old searches with the improved search")
     log("idle work: queued a round of old searches")

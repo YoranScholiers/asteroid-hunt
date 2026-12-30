@@ -317,6 +317,7 @@ DIGEST_LINES = 15
 
 
 def digest(line, kind="job", log=print):
+    """Add a line to the daily summary. False when it could not be saved."""
     log(f"digest: {line}")
     try:
         DIGEST.parent.mkdir(parents=True, exist_ok=True)
@@ -324,6 +325,8 @@ def digest(line, kind="job", log=print):
             f.write(json.dumps(dict(t=time.time(), kind=kind, line=line[:2000])) + "\n")   # private; cut when sent
     except OSError as e:
         log(f"digest write failed: {e!r}")
+        return False
+    return True
 
 
 def send_digest(cfg, state, log=print, now=None):

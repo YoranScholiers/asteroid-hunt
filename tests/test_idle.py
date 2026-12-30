@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -320,6 +321,26 @@ class TestIdle(unittest.TestCase):
                     again._save(n, dict(done=1.0, rules=again.RULES, new=[]))
                 tell()
                 self.assertEqual(said[1], "4 of 4 old searches are repeated. 0 new lead(s)")
+                self.assertNotIn("failed:", (out / again.TOLD).read_text())
+                # a lead whose old search was archived since stays in the list, so it counts here too
+                again._save("gone", dict(done=1.0, rules=again.RULES, new=[dict(checked=False, reported=0, near_known="", score=9.0)]))
+                again.tell_the_end(lambda line, kind: False)            # the summary could not be saved
+                self.assertTrue(again._told())                          # not every five minutes
+                os.utime(out / again.TOLD, (1, 1))
+                self.assertFalse(again._told())
+                tell()
+                self.assertTrue(again._told())
+                self.assertEqual(said[2:], ["4 of 4 old searches are repeated. 1 new lead(s), 1 of them not checked with JPL and the "
+                                            "MPC yet"])
+                # same numbers, other search missing: the list of names follows, no second line
+                again._save("decam_d_c28", dict(tries=again.MAX_TRIES))
+                tell()
+                again._save("decam_d_c28", dict(done=1.0, rules=again.RULES, new=[]))
+                again._save("decam_a_c28", dict(tries=again.MAX_TRIES))
+                tell()
+                self.assertEqual(len(said), 4)
+                self.assertIn("failed: decam_a_c28", (out / again.TOLD).read_text())
+                self.assertNotIn("decam_d_c28", (out / again.TOLD).read_text())
 
     def test_when_a_track_was_really_seen(self):
         """The track files hold a predicted place for every image, also those where the object was off the detector."""
@@ -329,7 +350,7 @@ class TestIdle(unittest.TestCase):
         (d / "cands").mkdir()
         rows = [dict(id=i, status="PASS", mjd_mid=2.0) for i in (1, 2, 3)]
         Table(rows=rows).write(d / "candidates.ecsv")
-        lines = "mjd,ra,dec,x,y\n1.0,0,0,-30,50\n2.0,0,0,10,50\n3.0,0,0,2045.4,50\n4.0,0,0,2050,50\n"
+        lines = "mjd,ra,dec,x,y\n1.0,0,0,-30,50\n2.0,0,0,-0.2,50\n3.0,0,0,2045.4,50\n4.0,0,0,2045.8,50\n"
         for i in (1, 2):
             (d / "cands" / f"{i:04d}_astrometry.csv").write_text(lines)
         t = again.load(d)
