@@ -65,6 +65,9 @@ redone by themselves).
   told, are kept: `crosses` names the old lead, `near_known` a known asteroid that comes within 30" (from the new, the old or
   another search of those images); such a lead is often a piece of its smear and comes last in the list.
   Tracks that were never seen at the same time are never called the same.
+  "Seen" means images with data under the track, not the whole night: a track can enter the detector late, leave early or be
+  masked. Searches since 2026-12-30 write this in candidates.ecsv (`mjd_first`, `mjd_last`); for older ones it is taken from the
+  predicted places that lie on the detector, so masked images at the start or end still count there.
 - **Reported:** a lead near a position somebody reported to the MPC stays in the list, at the very end, with the number of matching
   published positions (`reported`): the MPC compares places, not motion.
 - **Checked:** the 40 strongest new leads per search are compared with JPL and the MPC. `checked` is true only when both answers are
@@ -74,6 +77,11 @@ redone by themselves).
   that name), `known_lost`, `known_gained`, and `leads_gone` (old leads not seen again).
 
 New leads are not linked or followed up automatically; the daily summary counts them.
+
+When nothing is left to start, the daily summary gets one line with how many of all old searches are really repeated, and
+separately how many failed twice, miss images on disk, or were searched but not compared, and how many new leads have no answer from
+JPL and the MPC yet. The names of the missing searches are in `/data/reruns/end_report.txt`. The line is sent again only when
+it changes.
 
 ### Prototype search kinds (validated on cached images first)
 

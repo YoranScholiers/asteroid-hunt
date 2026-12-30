@@ -143,7 +143,8 @@ def metrics(stack, c):
     else:
         far_snr, far_ratio = 0.0, 0.0
     return dict(psf_corr=psf_corr, trail_px=float(trail_px), frac_pos=frac_pos, mean_med_ratio=mm, mag=float(mag), near_mask=near_mask,
-                far_epochs=nf, far_snr=float(far_snr), far_ratio=float(far_ratio)), st, mean, med
+                far_epochs=nf, far_snr=float(far_snr), far_ratio=float(far_ratio),
+                seen=(int(np.argmax(ctr)), len(ctr) - 1 - int(np.argmax(ctr[::-1]))) if ctr.any() else None), st, mean, med
 
 
 # ---- dot check (--dot-check, default for single-night DECam searches since 2026-12-27): a dot has dark sky around it ----
@@ -782,6 +783,9 @@ def write_outputs(outdir, stack, cands, meta_info, log=print, max_plots=60):
                          psf_corr=round(c["psf_corr"], 3), trail_px=round(c.get("trail_px", 0.0), 1), frac_pos=round(c["frac_pos"], 3),
                          near_mask=round(c["near_mask"], 3), far_epochs=c.get("far_epochs", 0),
                          far_snr=round(c.get("far_snr", 0.0), 2), far_ratio=round(c.get("far_ratio", 0.0), 2),
+                         # first and last epoch with data under the track: it can enter late, leave early or be masked
+                         mjd_first=round(float(stack.times[c["seen"][0]]), 6) if c.get("seen") else np.nan,
+                         mjd_last=round(float(stack.times[c["seen"][1]]), 6) if c.get("seen") else np.nan,
                          mean_med=round(c["mean_med_ratio"], 3), beside=round(float(c.get("beside", np.nan)), 2)))
         # per-epoch astrometry (pixel-level; good to ~1")
         Table(dict(mjd=stack.times, ra=sky.ra.deg, dec=sky.dec.deg,

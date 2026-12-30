@@ -274,6 +274,7 @@ class TestIdle(unittest.TestCase):
         self.assertEqual(len(sub), 1)
         again.recompare(lambda *a: None)
         self.assertEqual(len(again.record("x")["new"]), 1)
+        (again.OUT / again.TOLD).write_text("told")                     # nothing to do and the end report was sent
         go()
         self.assertEqual(len(sub), 1)
         (d / "candidates.ecsv").write_text("broken")
@@ -287,6 +288,56 @@ class TestIdle(unittest.TestCase):
             self.assertEqual(again.recompare(lambda *a: None), ["x"])
         go()
         self.assertEqual(len(sub), 1)
+
+    def test_the_end_report_names_what_is_missing(self):
+        """Astra's review, 2026-12-30: 'all repeated' was said when nothing could be started any more, also with failures."""
+        from hunt import again
+        out, said = Path(tempfile.mkdtemp()), []
+        with mock.patch.object(again, "OUT", out), mock.patch.object(again, "RUNS", self.root), \
+                mock.patch.object(again, "_cached", None):
+            hidden = {"decam_c_c28"}
+            see = lambda d, c: d.name not in hidden                                                 # noqa: E731
+            real = again.overview
+            with mock.patch.object(again, "overview", lambda: real(self.root, see)):
+                again._save("decam_a_c28", dict(done=1.0, rules=again.RULES, new=[dict(checked=False, reported=0, near_known="", score=9.0)]))
+                again._save("decam_d_c28", dict(tries=again.MAX_TRIES, error="search stopped (code 1)"))
+                tell = lambda: again.tell_the_end(lambda line, kind: said.append(line))              # noqa: E731
+                tell()
+                self.assertEqual(said, [])                              # decam_a_c28_mba still waits
+                again._save("decam_a_c28_mba", dict(done=2.0, rules=again.RULES - 1, compares=again.MAX_COMPARES))
+                o = again.overview()
+                self.assertEqual((o["done"], o["failed"], o["no_images"], o["not_compared"], o["waiting"], o["unchecked"]),
+                                 (["decam_a_c28"], ["decam_d_c28"], ["decam_c_c28"], ["decam_a_c28_mba"], [], 1))
+                tell()
+                tell()                                                  # said once
+                self.assertEqual(said, ["1 of 4 old searches are repeated: 1 failed 2 times, 1 without all images on disk, 1 searched "
+                                        "but not compared are not finished. 1 new lead(s), 1 of them not checked with JPL and the MPC yet"])
+                self.assertIn("failed: decam_d_c28", (out / again.TOLD).read_text())
+                hidden.clear()                                          # its images came back
+                tell()
+                self.assertEqual(len(said), 1)
+                for n in ("decam_a_c28", "decam_a_c28_mba", "decam_c_c28", "decam_d_c28"):
+                    again._save(n, dict(done=1.0, rules=again.RULES, new=[]))
+                tell()
+                self.assertEqual(said[1], "4 of 4 old searches are repeated. 0 new lead(s)")
+
+    def test_when_a_track_was_really_seen(self):
+        """The track files hold a predicted place for every image, also those where the object was off the detector."""
+        from astropy.table import Table
+        from hunt import again
+        d = Path(tempfile.mkdtemp())
+        (d / "cands").mkdir()
+        rows = [dict(id=i, status="PASS", mjd_mid=2.0) for i in (1, 2, 3)]
+        Table(rows=rows).write(d / "candidates.ecsv")
+        lines = "mjd,ra,dec,x,y\n1.0,0,0,-30,50\n2.0,0,0,10,50\n3.0,0,0,2045.4,50\n4.0,0,0,2050,50\n"
+        for i in (1, 2):
+            (d / "cands" / f"{i:04d}_astrometry.csv").write_text(lines)
+        t = again.load(d)
+        self.assertEqual([list(t["t0"]), list(t["t1"])], [[2, 2, 2], [3, 3, 3]])        # 3 has no file: the others' night
+        t = Table(rows=[dict(r, mjd_first=f, mjd_last=b) for r, f, b in zip(rows, (2.5, float("nan"), 1.5), (2.8, float("nan"), 2.5))])
+        t.write(d / "candidates.ecsv", overwrite=True)                   # the search said it itself, except for 2
+        t = again.load(d)
+        self.assertEqual([list(t["t0"]), list(t["t1"])], [[2.5, 2, 1.5], [2.8, 3, 2.5]])
 
     def test_two_repeats_do_not_hide_each_others_lead(self):
         from hunt import again

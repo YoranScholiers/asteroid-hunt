@@ -77,6 +77,16 @@ class TestDotCheck(unittest.TestCase):
         c = vet.dot_check(stack, {"track": np.full((6, 2), -500.0), "pass": True}, cut=True)
         self.assertTrue(c["pass"])                              # nothing to see: no objection
 
+    def test_seen_counts_only_images_with_data(self):
+        t = np.arange(6) / 50
+        sci = np.ones((6, 80, 80), np.float32)
+        sci[4:] = np.nan                                        # masked at the end
+        stack = SimpleNamespace(zt=t, times=t, exptime=0.0, sigma_psf=np.full(6, self.SIG), shape=(80, 80), sci=sci)
+        track = np.column_stack([np.linspace(-5, 20, 6), np.full(6, 40.0)])         # enters after the first image
+        seen = lambda tr: vet.metrics(stack, dict(track=tr, flux=1.0))[0]["seen"]           # noqa: E731
+        self.assertEqual(seen(track), (1, 3))
+        self.assertIsNone(seen(track - 500))
+
     def test_default(self):
         """On for new single DECam nights; a re-vet of an older run keeps the cuts it was made with."""
         import argparse

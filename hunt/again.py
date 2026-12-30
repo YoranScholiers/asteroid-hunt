@@ -23,6 +23,7 @@ RUNS = DATA / "runs"
 OUT = DATA / "reruns"
 BATCH = 5                  # searches per job
 MAX_TRIES = 2
+DETECTOR = (2046, 4094)    # DECam pixels: x, y
 MAX_CHECK = 40             # new leads per search compared with JPL and the MPC (32 positions each)
 # Two tracks are the same object when they are together in the middle of the time both were seen AND at both ends of it, and
 # move alike (`relation`). Limits from 364 pairs of tracks of one named asteroid in two searches of the same images (2026-12-30):
@@ -33,8 +34,9 @@ MIN_SPAN_H = 1.0           # shared time shorter than this is stretched to it: m
 BESIDE_ARCSEC = 30.0       # a lead that comes this close to a known object is kept but named as such: often a piece of its smear
 CHECK_TRIES = 3            # JPL/MPC checks of one search's new leads, CHECK_GAP_H apart
 CHECK_GAP_H = 20
+TOLD = "end_report.txt"     # in OUT: the last overview that was sent, and which searches are missing
 MAX_COMPARES = 5           # automatic tries to compare one repeat again
-RULES = 4                  # version of the comparison; records made with an older one are compared again from the saved tables
+RULES = 5                  # version of the comparison; records made with an older one are compared again from the saved tables
 FLAG_H = 3                 # the hourly tick's word that there are no new nights holds this long
 LEAD = ("PASS", "UNCHECKED")
 REJECTED = ("low", "DUP")
@@ -74,8 +76,8 @@ def _cached(d, ccd):
         return False
 
 
-def todo(runs_dir=None, cached=_cached, limit=None):
-    """Old searches still to repeat: slow objects first (most was hidden there), then the ones with most images."""
+def old_searches(runs_dir=None):
+    """Every old search this is about, repeated or not: slow objects first (most was hidden there), then most images."""
     from . import idle
     out = []
     for i in idle._runs(runs_dir or RUNS, cmds=("decam-run", "decam-batch", "decam-night")):
@@ -84,18 +86,57 @@ def todo(runs_dir=None, cached=_cached, limit=None):
             continue
         if (s.get("keep_movers") and s.get("mid_start")) or not s.get("vmin_arcsec_h") or not s.get("vmax_arcsec_h"):
             continue
-        r = record(i["_dir"].name)
-        if r.get("done") or r.get("tries", 0) >= MAX_TRIES:
-            continue
         out.append(i)
-    out.sort(key=lambda i: (float(i["settings"]["vmin_arcsec_h"]) >= 6, -int(i.get("exposures") or 0), i["_dir"].name))
+    return sorted(out, key=lambda i: (float(i["settings"]["vmin_arcsec_h"]) >= 6, -int(i.get("exposures") or 0), i["_dir"].name))
+
+
+def todo(runs_dir=None, cached=_cached, limit=None):
+    """Names of the old searches that can be repeated now."""
     names = []
-    for i in out:
+    for i in old_searches(runs_dir):
         if limit and len(names) >= limit:
             break
-        if cached(i["_dir"], int(i["ccdnum"])):
+        r = record(i["_dir"].name)
+        if not r.get("done") and r.get("tries", 0) < MAX_TRIES and cached(i["_dir"], int(i["ccdnum"])):
             names.append(i["_dir"].name)
     return names
+
+
+def overview(runs_dir=None, cached=_cached):
+    """Where every old search stands: {done, not_compared, waiting, failed, no_images: names; unchecked: leads without an answer
+    from JPL and the MPC}. Each search is in exactly one of the first five."""
+    o = dict(done=[], not_compared=[], waiting=[], failed=[], no_images=[], unchecked=0)
+    for i in old_searches(runs_dir):
+        n = i["_dir"].name
+        r = record(n)
+        k = ("done" if r.get("rules") == RULES else "not_compared") if r.get("done") else "failed" if r.get("tries", 0) >= MAX_TRIES \
+            else "waiting" if cached(i["_dir"], int(i["ccdnum"])) else "no_images"
+        o[k].append(n)
+        o["unchecked"] += sum(not x.get("checked") for x in r.get("new") or [])
+    return o
+
+
+def report(o, leads):
+    """One line about all old searches; what is missing is named, never left out."""
+    n = {k: len(v) for k, v in o.items() if k != "unchecked"}
+    total, rest = sum(n.values()), [f"{n[k]} {w}" for k, w in (
+        ("failed", f"failed {MAX_TRIES} times"), ("no_images", "without all images on disk"),
+        ("not_compared", "searched but not compared")) if n[k]]
+    line = f"{n['done']} of {total} old searches are repeated" + (": " + ", ".join(rest) + " are not finished" if rest else "")
+    return line + f". {leads} new lead(s)" + (f", {o['unchecked']} of them not checked with JPL and the MPC yet" if o["unchecked"] else
+                                             ", all checked with JPL and the MPC" if leads else "")
+
+
+def tell_the_end(digest):
+    """Once nothing is waiting any more: the overview in the daily summary, again only when it changed (e.g. last checks came in)."""
+    o = overview()
+    if o["waiting"]:
+        return
+    line, f = report(o, len(table())), OUT / TOLD
+    if f.exists() and f.read_text().split("\n")[0] == line:
+        return
+    digest(line, "other")
+    f.write_text("\n".join([line] + [f"{k}: {n}" for k in ("failed", "no_images", "not_compared") for n in o[k]]) + "\n")
 
 
 def search_args(run):
@@ -112,14 +153,21 @@ def search_args(run):
 
 # ------------------------------------------------------------------ what is new
 def load(d):
-    """candidates.ecsv of a search + t0, t1: first and last image (MJD) of each track."""
+    """candidates.ecsv of a search + t0, t1: when each track was first and last seen (MJD). Searches since 2026-12-30 say so
+    themselves (mjd_first, mjd_last: images with data under the track). For older ones: the track's predicted places that lie on the
+    detector; what a mask hid can't be told from the saved files."""
     from astropy.table import Table
     t = Table.read(d / "candidates.ecsv")
     span = np.full((len(t), 2), np.nan)
+    if len(t) and "mjd_first" in t.colnames:
+        span = np.column_stack([_col(t, "mjd_first"), _col(t, "mjd_last")])
     for k, i in enumerate(t["id"] if len(t) else []):
+        if np.isfinite(span[k]).all():
+            continue
         try:
-            rows = (d / "cands" / f"{int(i):04d}_astrometry.csv").read_text().split()[1:]
-            span[k] = float(rows[0].split(",")[0]), float(rows[-1].split(",")[0])
+            rows = [[float(v) for v in x.split(",")] for x in (d / "cands" / f"{int(i):04d}_astrometry.csv").read_text().split()[1:]]
+            on = [x[0] for x in rows if 0 <= x[3] < DETECTOR[0] and 0 <= x[4] < DETECTOR[1]] or [x[0] for x in rows]
+            span[k] = on[0], on[-1]
         except (OSError, ValueError, IndexError):
             pass
     if len(t):                                          # no list of images for a track: the whole night
@@ -388,8 +436,8 @@ def run(a):
     if n:
         digest(f"old searches repeated: {n} new lead(s) in {len(got)} search(es)"
                + (f", {near} right beside a known asteroid (probably part of it)" if near else ""), "other")
-    if got and not a.runs and not todo(limit=1):
-        digest(f"all old searches are repeated: {len(table())} new leads in total", "other")
+    if not a.runs:
+        tell_the_end(digest)
     return 1 if bad and not got else 0
 
 
@@ -397,7 +445,8 @@ def kick(cfg, state, submit, log=print, runs_dir=None, cached=_cached):
     """Called by idle.kick when the machine is free and no test is due. Returns what was queued, or None."""
     if not cfg.get("reruns", True) or not no_new_nights(state):
         return None
-    if not todo(runs_dir, cached, limit=1) and not to_compare() and not to_check():
+    if not todo(runs_dir, cached, limit=1) and not to_compare() and not to_check() \
+            and ((OUT / TOLD).exists() or not _records()):       # finished and told
         return None
     submit("decam-again", ["--batch", str(BATCH)], "[idle] repeat old searches with the improved search")
     log("idle work: queued a round of old searches")
