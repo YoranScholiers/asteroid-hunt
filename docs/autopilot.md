@@ -66,7 +66,7 @@ redone by themselves).
   another search of those images); such a lead is often a piece of its smear and comes last in the list.
   Tracks that were never seen at the same time are never called the same.
 - **Reported:** a lead near a position somebody reported to the MPC stays in the list, at the very end, with the number of matching
-  images (`reported`): the MPC compares places, not motion.
+  published positions (`reported`): the MPC compares places, not motion.
 - **Checked:** the 40 strongest new leads per search are compared with JPL and the MPC. `checked` is true only when both answers are
   saved in the search's own tables; otherwise it is asked again after 20 hours, at most 3 times. Then the comparison is
   made again, so that a lead beside a newly named asteroid leaves the list.

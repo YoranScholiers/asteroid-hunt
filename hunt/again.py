@@ -176,8 +176,8 @@ def new_leads(olds, new):
     """Leads of `new` that are not the same object as a lead, a known object or a reported one in any table of `olds`, nor a
     known object in `new` itself. List of (index, notes): was = 'low' when an old search had the track but rejected it;
     near_known = a known object that comes close; crosses = an old lead that comes close but moves differently.
-    reported = number of our positions near one that somebody reported to the MPC: kept, because the MPC is asked about places only
-    and a match with one or a few images can be another object that crosses."""
+    reported = number of published positions near ours, that somebody reported to the MPC: kept, because the MPC is asked about places only
+    and one or a few matches can be another object that crosses."""
     st, alias = _status(new), _alias(new)
     own, own_d = relation(new, new)
     rel = [(o, _status(o), *relation(new, o)) for o in olds]
@@ -267,9 +267,10 @@ def finish(run, log=print, check=True):
     """Compare a finished repeat with the old searches (saved tables only, no search) and write its record."""
     rec = dict(record(run), run=run)
     rec.setdefault("done", time.time())
-    leads, back = compare(run, log, check)
-    if check and leads:
+    if check:                                   # counted before it starts: a check that always breaks must not go on for ever
         rec.update(check_tries=rec.get("check_tries", 0) + 1, check_t=time.time())
+        _save(run, rec)
+    leads, back = compare(run, log, check)
     rec.update(back, new=leads, rules=RULES, compares=0)
     rec.pop("error", None)
     _save(run, rec)
@@ -365,7 +366,10 @@ def run(a):
     recompare(say)
     if not a.runs and not a.no_mpc_check:
         for n in to_check()[:a.batch]:
-            finish(n, say)
+            try:
+                finish(n, say)
+            except Exception as e:      # noqa: BLE001 - one unreadable search must not stop the others
+                say(f"{n}: can't check: {e!r}")
     names = a.runs or todo(limit=a.batch)
     got, bad = [record(n) for n in unsaved if record(n).get("rules")], 0
     for k, n in enumerate(names):

@@ -248,6 +248,11 @@ class TestIdle(unittest.TestCase):
         self.assertEqual(len(sub), 1)
         (d / "candidates.ecsv").write_text("broken")
         again._save("x", dict(done=1.0, rules=0))
+        with mock.patch.object(again, "todo", return_value=[]), mock.patch.object(again, "table"):      # the job goes on with other work
+            again._save("x", dict(done=1.0, rules=again.RULES, new=[dict(checked=False)]))
+            self.assertEqual(again.run(mock.Mock(recompare=False, runs=[], no_mpc_check=False, batch=5)), 0)
+        self.assertEqual((again.record("x")["check_tries"], again.to_check()), (1, []))
+        again._save("x", dict(done=1.0, rules=0))
         for _ in range(again.MAX_COMPARES):
             self.assertEqual(again.recompare(lambda *a: None), ["x"])
         go()
