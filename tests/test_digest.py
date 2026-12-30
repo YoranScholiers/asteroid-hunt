@@ -41,6 +41,32 @@ class TestDigest(TempCase):
         self.assertNotIn("streak-aware", m)              # tests are counted, not listed
         self.assertFalse(A.send_digest(cfg, state, log=lambda *a: None, now=later + 60))   # once a day
 
+    def test_failed_push_and_damaged_line(self):
+        """2026-12-30: a push that failed emptied the summary; half a line stopped the summary and all steps after it."""
+        A.DIGEST.write_text('{"kind": "job", "line": "first"}\n{"kind": "jo\n"text"\n{"kind": "job", "line": "last"}\n')
+        state, quiet = {}, lambda *a: None
+        noon = 1.7672e9                                    # 17:00 UTC
+        with mock.patch.object(A, "notify", return_value=False):
+            self.assertFalse(A.send_digest({}, state, quiet, now=noon))
+        self.assertNotIn("digest_sent", state)
+        self.assertTrue(A.send_digest({}, state, quiet, now=noon + 300))
+        self.assertIn("first", self.sent[-1][1])
+        self.assertIn("last", self.sent[-1][1])
+        self.assertEqual(A.DIGEST.read_text(), "")
+
+    def test_interrupted_draft_is_made_again(self):
+        """2026-12-30: a restart during ades-link left the object without a draft for good."""
+        now, queued, state = time.time(), [], dict(notify_jobs_since=0)
+        self.patch(A, "submit", lambda *a: queued.append(a))
+        j = dict(id="5", status="interrupted", cmd="ades-link", args=["r#1", "s#2"], label="[autopilot] ADES draft",
+                 log="none", ended=now)
+        jobs = [j, dict(j, id="1", args=["old#1"], ended=now - 9 * 86400), dict(j, id="2", args=["x#1"], label="by hand"),
+                dict(j, id="3", args=["y#1"]), dict(j, id="4", args=["y#1"], status="done")]
+        for _ in range(2):
+            A.notify_jobs({}, state, jobs, log=lambda *a: None)
+        self.assertEqual(queued, [("ades-link", ["r#1", "s#2"], "ADES draft")])
+        self.assertEqual(self.sent, [])                                    # no second alert
+
 
 class TestExpectedOutcomes(TempCase):
     """User, 2026-12-19: expected answers (ADES rc 4, --offline with images not cached) are no failures."""

@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 from astropy.table import Table
 
+from . import names
 from .sanity import read_candidates
 
 RUNS = Path("/data/runs")
@@ -242,6 +243,11 @@ def _site_sheet(png, dst):
         return False
 
 
+def _place(i):
+    """Night and detector of a search. Not yet which field: names.field_keys adds that."""
+    return i.get("survey"), _night(i), i.get("ccdnum") or (i.get("field"), i.get("ccd"), i.get("qid"))
+
+
 def _load_runs():
     real, calib = [], []
     for d in sorted(RUNS.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
@@ -271,10 +277,9 @@ def _load_runs():
                 i["known_recovered"] = sorted({str(k) for k, s_ in zip(c["known"], st)
                                                if s_ == "KNOWN" and str(k) not in ("", "--", "None")})
         real.append(i)
-    # the same night + detector + kind searched more than once (reruns with other settings): keep the newest
+    # the same night + field + detector + kind searched more than once (reruns with other settings): keep the newest
     seen, keep, alias = {}, [], {}
-    for i in real:                    # newest first
-        k = (i.get("survey"), _night(i), i.get("ccdnum") or (i.get("field"), i.get("ccd"), i.get("qid")), _kind(i))
+    for i, k in zip(real, names.field_keys(real, lambda i: (*_place(i), _kind(i)))):                # newest first
         if k not in seen:
             seen[k] = i
             keep.append(i)
@@ -454,12 +459,12 @@ NOISY_SNR = 20         # on a noisy detector a sighting only counts from this S/
 VERY_CLEAR = 25        # one sighting this clear on another night is enough on its own
 NOISY_FA = 10          # a detector/night whose scrambled-time test let through this many false alarms is 'noisy'
 LEVELS = ("strong", "good", "weak", "one night")
-TRUST = {}             # (night, ccd, kind) -> false alarms in the scrambled-time test there (set by export())
+TRUST = {}             # (night, ccd, kind) -> [(run.json, false alarms in the scrambled-time test)] (set by export())
 
 
 def _trust(calib):
-    """(night, ccd, kind) -> false alarms of the scrambled-time tests on that detector and night (the most of
-    several seeds). Detectors never tested are simply missing."""
+    """(night, ccd, kind) -> the scrambled-time tests on that detector and night, as (run.json, false alarms): one per
+    field and seed. Detectors never tested are simply missing."""
     out = {}
     for i in calib:
         if not i.get("settings", {}).get("scramble") or i.get("ccdnum") is None:
@@ -469,9 +474,14 @@ def _trust(calib):
             n = int(np.isin(np.asarray(read_candidates(f)["status"]).astype(str), LEADS).sum()) if f.exists() else 0
         except Exception:
             continue
-        k = (_night(i), int(i["ccdnum"]), _kind(i))
-        out[k] = max(out.get(k, 0), n)
+        out.setdefault((_night(i), int(i["ccdnum"]), _kind(i)), []).append((i, n))
     return out
+
+
+def _false_alarms(i, night, ccd):
+    """The most false alarms of the tests on this detector, night and the field of search i (None: never tested)."""
+    tests = TRUST.get((night, int(ccd) if ccd is not None else None, _kind(i)), [])
+    return max((n for t, n in tests if names.same_field(t, i)), default=None)
 
 
 def _evidence(i, fol):
@@ -489,7 +499,7 @@ def _evidence(i, fol):
     on which the searches found the same object by themselves).
     Checked 2026-12-14 on known asteroids found again by the follow-ups (all strong or good) and the CCD 35 leads
     (all weak)."""
-    night0, ccd0, kind = _night(i), i.get("ccdnum"), _kind(i)
+    night0, ccd0 = _night(i), i.get("ccdnum")
     seen = {(night0, str(i.get("filter") or ""))}           # the discovery itself
     faint = set()                                            # found again, too faint to say much: still a night
     other = []                                               # other-night sightings: (filter, snr, trusted, indep)
@@ -502,7 +512,7 @@ def _evidence(i, fol):
         seen.add((fu["night"], fu["filter"]))
         if fu["night"] != night0:
             ccd = fu.get("ccd") or ccd0
-            fa = TRUST.get((fu["night"], int(ccd) if ccd is not None else None, kind))
+            fa = _false_alarms(i, fu["night"], ccd)
             snr = float(fu.get("snr") or 0)
             other.append((fu["filter"], snr, fa is None or fa < NOISY_FA or snr >= NOISY_SNR, bool(fu.get("other")),
                           fa))
@@ -1665,7 +1675,7 @@ def export(out="/data/site", log=print):
         _date_order(o)
         files[f"data/objects/{key}.json"] = _json(o)
     known = {k for i in real for k in (i.get("known_recovered") or [])}
-    fields = {(_night(i), i.get("ccdnum") or (i.get("field"), i.get("ccd"), i.get("qid"))) for i in real}
+    fields = set(names.field_keys(real, _place))
     site = dict(updated=time.strftime("%-d %B %Y", time.gmtime()), intro=_intro(counts), finds=finds_rows, also=also,
                 totals=dict(nights=len(by), fields=len(fields), known=len(known),
                             depth=_num(max((float(i.get("maglim_median") or 0) for i in real), default=0), 1)),

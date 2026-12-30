@@ -25,6 +25,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from . import names
+
 DATA = Path("/data")
 RUNS = DATA / "runs"
 TAG = "[idle]"
@@ -99,14 +101,14 @@ def tasks(runs_dir=RUNS):
     runs = _runs(runs_dir)
     have = {"scramble": set(), "inject": set()}
     real = {}
-    for i in runs:
+    for i, key in zip(runs, names.field_keys(runs, _key)):
         s = i["settings"]
         if s.get("scramble"):
-            have["scramble"].add(_key(i))
+            have["scramble"].add(key)
         elif s.get("inject"):
-            have["inject"].add(_key(i))
+            have["inject"].add(key)
         elif all(s.get(k, v) == v for k, v in STANDARD.items()) and _has_depth(i):
-            k = _key(i)
+            k = key
             if k not in real or i["_mtime"] > real[k]["_mtime"]:      # reruns: the newest one
                 real[k] = i
     out = []
@@ -149,9 +151,9 @@ def _done(runs_dir, name):
 
 
 def _real(runs_dir, vmin, vmax):
-    """Newest standard real search per (night, CCD) with this speed range: {key: run info}."""
-    out = {}
-    for i in _runs(runs_dir):
+    """Newest standard real search per (night, CCD, field) with this speed range: {key: run info}."""
+    out, runs = {}, _runs(runs_dir)
+    for i, k in zip(runs, names.field_keys(runs, _key)):
         s = i["settings"]
         if s.get("scramble") or s.get("inject") or not _has_depth(i):
             continue
@@ -159,7 +161,6 @@ def _real(runs_dir, vmin, vmax):
             continue
         if (float(s.get("vmin_arcsec_h") or 0), float(s.get("vmax_arcsec_h") or 0)) != (vmin, vmax):
             continue
-        k = _key(i)
         if k not in out or i["_mtime"] > out[k]["_mtime"]:
             out[k] = i
     return out

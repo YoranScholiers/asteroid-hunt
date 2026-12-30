@@ -83,6 +83,27 @@ class TestExport(ExportCase):
         self.assertNotIn(f"data/objects/{k3}.json", files)
         self.assertFalse((self.out / "img" / f"{k}_0003_s.png").exists())
 
+    def test_two_fields_on_one_night(self):
+        """2026-12-30: a night with two fields showed only the newest search of each detector number."""
+        def copy(name, ra, **kw):
+            d = self.X.RUNS / name
+            d.mkdir()
+            i = json.loads((self.X.RUNS / RUN / "run.json").read_text())
+            (d / "run.json").write_text(json.dumps(dict(i, ra=ra, **kw)))
+            (d / "candidates.ecsv").write_text((self.X.RUNS / RUN / "candidates.ecsv").read_text())
+        copy("decam_2019-08-31_310.0_-19.2_c28_mba", 310.0)
+        copy(RUN + "_v2", 348.74)                                  # the first field again, a hair beside it: a rerun
+        copy("scr_far", 310.0, settings=dict(vmin_arcsec_h=10, scramble=True))
+        real, calib, alias = self.X._load_runs()
+        self.assertEqual((len(real), len(alias)), (2, 1))
+        self.assertIn("decam_2019-08-31_310.0_-19.2_c28_mba", {i["_dir"].name for i in real})
+        # a false-alarm test counts only for its own field
+        self.addCleanup(self.X.TRUST.clear)
+        self.X.TRUST.update(self.X._trust(calib))
+        self.assertEqual({round(i["ra"]): self.X._false_alarms(i, "2019-08-31", 28) for i in real}, {349: None, 310: 2})
+        self.X.export(self.out, log=lambda *a: None)
+        self.assertEqual(json.loads((self.out / "data/site.json").read_text())["totals"]["fields"], 2)
+
     def test_second_export_changes_nothing(self):
         logs = []
         self.X.export(self.out, log=logs.append)
@@ -351,8 +372,8 @@ class TestEvidence(unittest.TestCase):
         self.X = X
         self.i = dict(night="2019-08-31", ccdnum=28, filter="g", settings=dict(vmin_arcsec_h=10))
         X.TRUST.clear()
-        X.TRUST[("2019-09-01", 35, "asteroids")] = 27      # noisy detector
-        X.TRUST[("2019-09-01", 27, "asteroids")] = 0
+        X.TRUST[("2019-09-01", 35, "asteroids")] = [({}, 27)]      # noisy detector
+        X.TRUST[("2019-09-01", 27, "asteroids")] = [({}, 0)]
 
     def tearDown(self):
         self.X.TRUST.clear()

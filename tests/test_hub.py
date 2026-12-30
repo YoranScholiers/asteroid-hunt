@@ -127,6 +127,43 @@ class TestHub(TempCase):
                 self.assertEqual(json.loads((runs / d.name / "ORIGIN.json").read_text())["worker"], "pc1")
                 self.assertEqual(collect.collect(cfg, log=lambda *a: None), [])      # nothing new the second time
 
+    def test_unfinished_search_here_and_damaged_results(self):
+        """2026-12-30: a cut-off search of the PC's own made it throw away the laptop's result, and one result that
+        could not be unpacked held up all the others."""
+        import os
+        from hunt import collect
+        names = [f"decam_2019-08-31_348.7_-6.0_c{c}" for c in (27, 28, 29, 34)]
+        self.L.add("k", "revet", [])
+        self.L.claim("pc1")
+        with tempfile.TemporaryDirectory() as t:
+            for n in names:
+                make_run(t, n)
+                self.call("/api/upload?key=k", raw=bundle.make(Path(t) / n), ctype="application/zip")
+        next((self.tmp / "results").glob(f"{self.L.results()[0][3]['id']}.zip")).write_bytes(b"damaged")
+        runs, cfg = self.tmp / "runs", {"workserver": {"url": self.url, "admin_token": ADMIN}}
+        for n, hours, info in ((names[0], 9, '{"status": "incomplete"}'), (names[1], 0, '{"status": "incomplete"}')):
+            (runs / n).mkdir(parents=True)
+            (runs / n / "run.json").write_text(info)
+            for p in (runs / n / "run.json", runs / n):
+                os.utime(p, (p.stat().st_mtime - hours * 3600,) * 2)
+        (runs / f".incoming-{names[2]}").mkdir()                          # left by a stop halfway
+        self.patch(collect, "RUNS", runs)
+        self.patch(collect, "STATE", self.tmp / "st.json")
+        told = []
+        get = lambda: collect.collect(cfg, log=lambda *a: None, tell=told.append)
+        self.assertEqual(get(), [names[0], names[2]])                      # not the one that may be running (28)
+        self.assertEqual(len(list(self.tmp.glob(f"runs_superseded/*/{names[0]}/run.json"))), 1)      # ours is kept
+        self.assertFalse((runs / names[1] / "candidates.ecsv").exists())
+        self.assertEqual(get(), [])                                        # the other two wait an hour
+        now = collect.time.time()
+        with mock.patch.object(collect.time, "time", lambda: now + 7 * 3600):
+            self.assertEqual(get(), [names[1]])
+        self.patch(collect, "GIVE_UP", 3)
+        with mock.patch.object(collect.time, "time", lambda: now + 9 * 3600):
+            get()
+        self.assertEqual(len(told), 1)
+        self.assertEqual(json.loads(collect.STATE.read_text())["waiting"], [])
+
     def test_worker_uploads_after_search(self):
         from hunt import worker as W
         from hunt.ledger import Ledger  # noqa: F401
@@ -149,6 +186,43 @@ class TestHub(TempCase):
         self.assertEqual([r["run"] for r in res], ["decam_2019-08-31_348.7_-6.0_c28_mba"])
         unit = self.L.results()[0][0]
         self.assertEqual(unit["worker"], "pc1")
+
+    def night(self, fail_uploads=0, status="done", ccds=(28, 29)):
+        """A worker does a two-detector night: which uploads fail, how the job ends, which detectors finish."""
+        from hunt import worker as W
+        self.call("/api/add", {"units": [dict(key="n", kind="decam-night", args=[
+            "--night", "2019-08-31", "--ra", "348.7", "--dec", "-6.0", "--ccds", "28,29"])]}, token=ADMIN)
+
+        class Dash:
+            submit = lambda s, *a: "j1"
+            status = lambda s, jid: {"id": jid, "status": status, "rc": int(status != "done")}
+        t = self.tmp / "laptop"
+        for c in ccds:
+            for m in ("", "_mba"):
+                make_run(t, f"decam_2019-08-31_348.7_-6.0_c{c}{m}")
+        srv, slept = W.Server(self.url, TOK1), []
+        upload, left = srv.upload, [fail_uploads]
+
+        def flaky(*a):
+            left[0] -= 1
+            if left[0] >= 0:
+                raise OSError("server is restarting")
+            return upload(*a)
+        srv.upload = flaky
+        w = W.Worker(srv, Dash(), kinds={"decam-night"}, sleep=slept.append, log=lambda *a: None, runs_dir=t)
+        return w.step(), sorted(r["run"][-7:] for r in self.L.results()[0]), slept
+
+    def test_results_are_sent_again_when_the_server_was_away(self):
+        """2026-12-30: after three tries in 90 seconds the results stayed on the laptop, and the night was 'done'."""
+        st, sent, slept = self.night(fail_uploads=8)
+        self.assertEqual((st, len(sent)), ("done", 4))
+        self.assertEqual(len(set(sent)), 4)                                # each once
+        self.assertIn(300, slept)
+
+    def test_night_that_failed_in_part_sends_what_is_finished(self):
+        st, sent, _ = self.night(status="failed", ccds=(28,))
+        self.assertEqual((st, len(sent)), ("queued", 2))
+        self.assertEqual(self.L.claim("pc2")["args"][-1], "29")            # the next machine does only the rest
 
 
 class TestEnroll(unittest.TestCase):

@@ -1091,27 +1091,16 @@ def night_run_names(night, ra, dec, ccds, modes=("tno", "mba"), suffix=""):
 
 
 def _finished(name):
-    """A search that ran to the end: run.json with its finish time, or (older runs, before 2026-12-15, which have no
-    finish time) run.json plus candidates.ecsv (user, 2026-12-18: such runs were searched again and overwritten)."""
-    try:
-        info = json.loads((RUNS / name / "run.json").read_text())
-    except (OSError, ValueError):
-        return False
-    if info.get("status") == "incomplete":          # stopped halfway, e.g. while its pictures were being made
-        return False
-    return bool(info.get("finished")) or (RUNS / name / "candidates.ecsv").exists()
+    from .bundle import finished
+    return finished(RUNS / name)
 
 
-def _backup_run(name):
-    """Before a run is searched again (--redo): move the old folder to runs_superseded/<date>_redo/ (never deleted)."""
-    d = RUNS / name
-    if not d.exists():
+def _backup_run(name, why="redo"):
+    """Before a run is searched again: move the old folder to runs_superseded/<date>_<why>/ (never deleted)."""
+    from .bundle import set_aside
+    if not (RUNS / name).exists():
         return None
-    dest = RUNS.parent / "runs_superseded" / (time.strftime("%Y-%m-%d") + "_redo") / name
-    if dest.exists():
-        dest = dest.with_name(f"{name}_{time.strftime('%H%M%S')}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    d.rename(dest)
+    dest = set_aside(RUNS / name, why)
     print(f"   old {name} kept in {dest}", flush=True)
     return dest
 
@@ -1152,6 +1141,8 @@ def cmd_decam_night(a):
                 continue
             if a.redo:
                 _backup_run(name)
+            elif (RUNS / name / "candidates.ecsv").exists():      # cut off after it wrote its list: keep that list
+                _backup_run(name, "unfinished")
             try:
                 run_decam(a.night, a.ra, a.dec, ccd, o, a.proposal, name)
             except D.ArchiveDown as e:
@@ -1172,7 +1163,7 @@ def cmd_decam_night(a):
     n = (len(ccds) - len(empty)) * len(modes)
     print(f"night done: {n - len(failed)} of {n} searches" + (f"; failed: {failed}" if failed else "")
           + (f"; detectors without usable images: {empty}" if empty else ""), flush=True)
-    if failed and len(failed) == n:
+    if failed:         # also when only some failed: the night is tried again, and what is finished is kept
         sys.exit(1)
 
 

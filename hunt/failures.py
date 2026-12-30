@@ -69,6 +69,8 @@ CAUSES = (
           r"error: (?:argument|the following arguments|unrecognized arguments)|invalid choice"),
     Cause("stopped", "the job was stopped", "The job was stopped before it was finished.",
           r"KeyboardInterrupt", rcs=(-15, 143)),
+    Cause("part_of_night", "part of a night was not searched", "Some detectors of this night could not be searched.",
+          r"^night done: [1-9]\d* of \d+ searches; failed", "The other detectors are done and kept.", (1,)),
 )
 UNKNOWN = Cause("unknown", "a job failed, reason unknown", "This failure is new to me.", push="now",
                 todo="You can try the job again, or press Ask Claude to have it looked into.")

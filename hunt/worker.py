@@ -42,7 +42,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from .ledger import DOWNLOAD_ARCHIVE, KINDS, PERMIT_S
+from .ledger import CLAIM_S, DOWNLOAD_ARCHIVE, KINDS, PERMIT_S
 
 SAFE_ARG = re.compile(r"^[A-Za-z0-9_.+:=,-]{1,120}$")
 REFUSED_FLAGS = {"--exposures", "--out", "--save", "--header", "--table", "--sequences"}     # flags that name files
@@ -51,6 +51,7 @@ RESULT_KINDS = {"decam-run", "cfht-run", "decam-night"}
 MAX_ARGS = 60
 HEARTBEAT_S = 300
 JOB_POLL_S = 30
+UPLOAD_RETRY_S = 300               # results that could not be sent (server away): tried again after this long
 STOP_POLL_S = 5                    # while waiting for a job we stopped
 LABEL_TAG = "[worker]"
 
@@ -129,6 +130,11 @@ def run_names(unit):
     sfx = _arg(a, "--suffix", "")
     return [f"decam_{night}_{ra:.1f}_{dec:+.1f}_c{c:02d}" + ("_mba" if m == "mba" else "") + sfx
             for c in ccds for m in modes]
+
+
+def _with_ccds(args, ccds):
+    i = next((i for i, x in enumerate(args) if x == "--ccds"), None)
+    return args[:i + 1] + [ccds] + args[i + 2:] if i is not None else [*args, "--ccds", ccds]
 
 
 def run_name(unit):
@@ -303,29 +309,66 @@ class Worker:
                 return self._dropped(key)
             ok = st == "done"
             result = dict(job=jid, status=st, rc=(j or {}).get("rc"), seconds=round(self.now() - t0))
-            if ok:
-                result["uploaded"] = self._upload(unit)
-            return self._finish(key, ok=ok, result=result, error=None if ok else f"job {st}")
+            error = None if ok else f"job {st}"
+            if ok or (st == "failed" and unit["kind"] == "decam-night"):     # a night that failed in part: send what
+                self._release()                                              # is finished, ask again for the rest
+                sent = self._send_results(unit)
+                if key not in self.claims:
+                    return self._dropped(key)
+                if sent is False:
+                    ok, error = False, "the results could not be sent"
+                elif ok:
+                    result["uploaded"] = sent
+                elif self._ccds_left(unit):
+                    result["ccds"] = self._ccds_left(unit)
+            return self._finish(key, ok=ok, result=result, error=error)
         finally:
-            for permit in self.permits:
-                try:
-                    self.server("release", dict(permit=permit))
-                except (OSError, ValueError):
-                    pass                                  # it expires by itself
-            self.claims, self.permits = [], []
+            self._release()
+            self.claims = []
             self.state = "idle"
 
-    def _upload(self, unit):
-        """Send each run's results (bundle.make: result files only, never images or logs) to the server.
-        Returns the run names sent ('' if there was nothing to send, e.g. too few exposures), or None if an upload
-        failed (the run stays here; the unit still counts as done)."""
+    def _release(self):
+        for permit in self.permits:
+            try:
+                self.server("release", dict(permit=permit))
+            except (OSError, ValueError):
+                pass                                      # it expires by itself
+        self.permits = []
+
+    def _ccds_left(self, unit):
+        """The detectors of a night that don't have all their searches finished on this machine, as '28,29'."""
+        from . import bundle
+        ccds = _arg(unit["args"], "--ccds")
+        if self.runs_dir is None or not ccds:
+            return ""
+        return ",".join(c for c in ccds.split(",") if not all(
+            bundle.finished(self.runs_dir / n) for n in run_names(dict(unit, args=_with_ccds(unit["args"], c)))))
+
+    def _send_results(self, unit):
+        """_upload, again and again while the server can't be reached: a result that stays here is a result lost. The
+        unit stays ours meanwhile (heartbeat). Returns what _upload returns, or False after CLAIM_S without success."""
+        sent, t0 = [], self.now()
+        self.state = "sending results"
+        while True:
+            r = self._upload(unit, sent)
+            if r is not False or unit["key"] not in self.claims or self.now() - t0 > CLAIM_S:
+                return r
+            self.log(f"{unit['key']}: results not sent yet; trying again in {UPLOAD_RETRY_S // 60} min")
+            self.sleep(UPLOAD_RETRY_S)
+            self.beat()
+
+    def _upload(self, unit, sent):
+        """Send each finished run's results (bundle.make: result files only, never images or logs) to the server.
+        sent: names sent before (extended here). Returns the run names sent ('' if there was nothing to send, e.g. too
+        few exposures), None if a result can never be sent (not a proper bundle), False if the server didn't take
+        one now."""
         from . import bundle
         if unit["kind"] not in RESULT_KINDS or self.runs_dir is None:
             return ""
-        sent, ok = [], True
+        ok = True
         for name in run_names(unit):
             d = self.runs_dir / name
-            if not (d / "candidates.ecsv").is_file():
+            if name in sent or not bundle.finished(d) or not (d / "candidates.ecsv").is_file():
                 continue
             try:
                 data = bundle.make(d)
@@ -341,9 +384,12 @@ class Worker:
                     break
                 except (OSError, ValueError) as e:
                     self.log(f"{unit['key']}: upload of {name} failed ({e.__class__.__name__}), try {k + 1}/3")
+                    if getattr(e, "code", None) in (400, 413):       # refused: the same answer next time
+                        ok = False
+                        break
                     self.sleep(30)
             else:
-                ok = False
+                return False
         return ",".join(sent) if ok else None
 
     def step(self):

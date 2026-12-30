@@ -86,6 +86,13 @@ to operate the project and the rules that are not in the README. Private/infra n
   tick (Automation page), one push when there are enough (>= 6 nights > 4 days from every used night, >= 150 known
   asteroids, and at least one test with planted fakes and one with shuffled times, as run_exam.py wants; rules in leadcheck/exam/frozen/RULES.txt). Counts only: the user decides whether the exam runs. Open:
   `idle.tasks` makes such tests only for decam-run/decam-batch searches, not for `decam-night`, so new nights get none.
+- **Code review fixes** (user, 2026-12-30: mistakes 1-14 of the review; 15-20 and the speed items wait): a night can hold several
+  fields: tell searches apart with `names.field_keys` / `names.same_field`, never by night + detector alone. "Is this search
+  finished?" = `bundle.finished` (a run.json with status 'incomplete' never is), the one definition. An unfinished run folder that is
+  replaced goes to runs_superseded/<date>_unfinished/. `decam-night` exits 1 when ANY search failed; the worker sends what is
+  finished and the next try gets only the detectors left (`ledger._narrow`). The worker keeps sending results for up to 3 h.
+  `collect` keeps what it can't fetch in its state file (`waiting`, hourly, 24 tries). `update.sh` notes the commit the
+  dashboard was started with (.git/update-state).
 - **Identity checks keep trying** (user, 2026-12-28; `hunt/idcheck.py`, docs/autopilot.md): `mpc-check --next`, queued by the notify
   tick, until every PASS/UNCHECKED lead of a non-archived run has an answer from JPL AND the MPC (`mpc.unanswered` is the one
   definition). State: /data/autopilot/idcheck.json. Leads with an answer are never asked about again. When a run's last lead is

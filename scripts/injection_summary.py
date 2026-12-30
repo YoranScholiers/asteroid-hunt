@@ -33,8 +33,16 @@ def fit(t, col="passed"):
         return None, None
 
 
+def mode_of(info, base):
+    """'asteroid' or 'tno', from the speeds the run searched (runs without settings: from the name)."""
+    v = (info.get("settings") or {}).get("vmin_arcsec_h")
+    return "asteroid" if (float(v) >= 6 if v is not None else base.endswith("_mba")) else "tno"
+
+
 def main(names):
-    runs = [DATA / "runs" / n for n in names] if names else sorted((DATA / "runs").glob("*_inj_inj300"))
+    # archived runs (comparisons of two ways of searching, prototypes) only when asked for by name
+    runs = [DATA / "runs" / n for n in names] if names else \
+        [d for d in sorted((DATA / "runs").glob("*_inj_inj300")) if not (d / "ARCHIVED").exists()]
     rows = []
     for run in runs:
         f = run / "injection.ecsv"
@@ -48,7 +56,7 @@ def main(names):
             continue
         base = run.name.replace("_inj_inj300", "")
         binfo = json.loads((DATA / "runs" / base / "run.json").read_text()) if (DATA / "runs" / base / "run.json").exists() else {}
-        mode = "asteroid" if base.endswith("_mba") else "tno"
+        mode = mode_of(info, base)
         rows.append(dict(run=base, mode=mode, night=info.get("night"), filter=info.get("filter"),
                          exposures=len(info.get("exposures", [])) if isinstance(info.get("exposures"), list) else info.get("exposures"),
                          m50=round(float(p[1]), 2), m50_err=round(float(e[1]), 2), plateau=round(float(p[0]), 2),

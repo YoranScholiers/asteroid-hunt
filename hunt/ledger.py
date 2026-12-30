@@ -66,6 +66,8 @@ class Ledger:
             db.executescript(SCHEMA)          # (executescript commits by itself: outside _db's transaction)
             if "failed_by" not in {r[1] for r in db.execute("pragma table_info(units)")}:   # older ledgers
                 db.execute("alter table units add column failed_by text")
+            db.execute("update units set ended=? where status='failed' and ended is null", (now(),))   # (before
+            db.commit()                                 # 2026-12-30 an expired unit got no end time: never reported)
             db.execute("pragma journal_mode=wal")
         finally:
             db.close()
@@ -109,8 +111,8 @@ class Ledger:
         for r in db.execute("select key, worker, attempts from units where status='claimed' and claim_expires < ?",
                             (now,)).fetchall():
             st = "queued" if r["attempts"] < MAX_ATTEMPTS else "failed"
-            db.execute("update units set status=?, worker=null, error=coalesce(error, 'claim expired') where key=?",
-                       (st, r["key"]))
+            db.execute("update units set status=?, worker=null, error=coalesce(error, 'claim expired'), "
+                       "ended=case when ?='failed' then ? else ended end where key=?", (st, st, now, r["key"]))
             self._note(db, r["key"], r["worker"], "expired")
         db.execute("update permits set returned=? where returned is null and expires < ?", (now, now))
 
@@ -150,6 +152,8 @@ class Ledger:
             r = db.execute("select kind, args, status, worker, attempts from units where key=?", (key,)).fetchone()
             if r is None or r["status"] != "claimed" or r["worker"] != worker:
                 raise PermissionError(f"{key} is not claimed by {worker}")
+            if not ok and isinstance(result, dict) and result.get("ccds"):
+                self._narrow(db, key, r["kind"], json.loads(r["args"]), str(result["ccds"]))
             archive = DOWNLOAD_ARCHIVE.get(r["kind"]) if "--offline" not in json.loads(r["args"]) else None
             if not ok and archive and isinstance(result, dict) and result.get("rc") == OUTAGE_RC:
                 self._outage(db, worker, archive)           # not the unit's fault: try it again after the pause
@@ -164,6 +168,18 @@ class Ledger:
                         (error or "")[:500] or None, st, bool(ok), worker, key))
             self._note(db, key, worker, "done" if ok else "failed")
             return st
+
+    @staticmethod
+    def _narrow(db, key, kind, args, ccds):
+        """A night of which some detectors are done (and sent back): the next try is only for the detectors in `ccds`,
+        so another machine doesn't download and search the finished ones again."""
+        if kind != "decam-night" or "--ccds" not in args[:-1]:
+            return
+        i = args.index("--ccds") + 1
+        left = [c for c in args[i].split(",") if c in ccds.split(",")]
+        if left:
+            args[i] = ",".join(left)
+            db.execute("update units set args=? where key=?", (json.dumps(args), key))
 
     def retry(self, key):
         with self._db() as db:

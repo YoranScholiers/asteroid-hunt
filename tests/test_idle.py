@@ -52,6 +52,36 @@ class TestIdle(unittest.TestCase):
         self.assertIn("--scramble", t[0]["args"])
         self.assertNotIn("--inject", t[0]["args"])
 
+    def test_two_fields_on_one_night(self):
+        """2026-12-30: the same detector of another field on that night was taken for the same search."""
+        far = make_run(self.root, "decam_far_c28_mba", n_pass=3, vmin_arcsec_h=6.0, vmax_arcsec_h=60.0, coarse_bin=4)
+        i = json.loads((far / "run.json").read_text())
+        (far / "run.json").write_text(json.dumps(dict(i, ra=310.0)))
+        keys = {x["key"] for x in self.I.tasks(self.root)}
+        self.assertTrue({f"{k}:{r}" for k in ("scramble", "inject") for r in ("decam_a_c28_mba", "decam_far_c28_mba")}
+                        <= keys, keys)
+
+    def test_depth_table_leaves_out_archived_tests(self):
+        """2026-12-30: scripts/injection_summary.py listed 31 archived comparison tests, as 'distant objects'."""
+        import contextlib, importlib.util, io
+        import numpy as np
+        from astropy.table import Table
+        spec = importlib.util.spec_from_file_location(
+            "injection_summary", Path(__file__).parent.parent / "scripts" / "injection_summary.py")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        mag = np.linspace(22, 26, 300)
+        (self.root / "runs").mkdir()
+        for name, archived, vmin in (("x_c28_mba", False, 6.0), ("x_c28_mba_ab-mid", True, 6.0), ("x_c28", False, 1.0),
+                                     ("x_c28_mba_v3", False, 6.0)):
+            d = make_run(self.root / "runs", f"{name}_inj_inj300", archived=archived, vmin_arcsec_h=vmin)
+            Table(dict(mag=mag, passed=(mag < 24.5))).write(d / "injection.ecsv")
+        with mock.patch.object(m, "DATA", self.root), contextlib.redirect_stdout(io.StringIO()):
+            m.main([])
+        t = Table.read(self.root / "validation" / "injection_depth.ecsv")
+        self.assertEqual({r["run"]: r["mode"] for r in t},
+                         {"x_c28_mba": "asteroid", "x_c28": "tno", "x_c28_mba_v3": "asteroid"})
+
     def test_no_tests_on_empty_images(self):
         """2021-09-07: a depth of nan gave tests with --inject-mag nan nan, which crashed 33 times."""
         n = len(self.I.tasks(self.root))

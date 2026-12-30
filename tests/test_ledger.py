@@ -51,6 +51,23 @@ class TestLedger(unittest.TestCase):
         self.assertEqual(L.finish("pc2", "a", False, error="boom"), "failed")  # 2 attempts used
         self.assertTrue(L.retry("a"))
         self.assertEqual(L.claim("pc1")["key"], "a")
+        # the second worker dies too: failed, and reported like any other failure (2026-12-30)
+        self.clock.t += CLAIM_S + 1
+        self.assertEqual(L.claim("pc3")["key"], "a")
+        since = self.clock.t
+        self.clock.t += CLAIM_S + 1
+        self.assertIsNone(L.claim("pc4"))
+        self.assertEqual([f["key"] for f in L.results(since)[1]], ["a"])
+
+    def test_night_done_in_part_goes_on_with_the_rest(self):
+        L = self.L
+        L.add("n", "decam-night", ["--night", "2019-08-31", "--ccds", "27,28,29"])
+        L.claim("pc1")
+        self.assertEqual(L.finish("pc1", "n", False, result=dict(rc=1, ccds="28,29,99")), "queued")
+        self.assertEqual(L.claim("pc2")["args"], ["--night", "2019-08-31", "--ccds", "28,29"])
+        L.finish("pc2", "n", False, result=dict(rc=1, ccds="99"))                 # nonsense: left as it was
+        L.retry("n")
+        self.assertEqual(L.claim("pc3")["args"][-1], "28,29")
 
     def test_heartbeat_tells_what_is_still_held(self):
         from hunt.ledger import CLAIM_S

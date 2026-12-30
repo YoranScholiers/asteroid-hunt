@@ -9,6 +9,7 @@ so other websites open in the same browser can't drive it. Host headers other th
 are refused (DNS rebinding). Jobs are argv lists for `python -m hunt` with a whitelisted
 subcommand; nothing goes through a shell.
 """
+import errno
 import hmac
 import json
 import re
@@ -290,6 +291,13 @@ def list_runs():
     return clean(out)
 
 
+def write_json(path, obj):
+    """All or nothing: a stop or a full disk halfway leaves the old file as it was."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(obj, indent=1))
+    tmp.replace(path)
+
+
 def _notes(d):
     p = d / "notes.json"
     try:
@@ -352,11 +360,14 @@ def save_note(name, cid, label, text):
         raise ValueError("bad label")
     with _notes_lock:
         n = _notes(d)
+        if not n and (d / "notes.json").exists() and (d / "notes.json").read_text().strip() != "{}":
+            raise ValueError("the marks of this search can't be read (notes.json is damaged); nothing was changed, so "
+                             "the old marks can still be saved from that file")
         if not label and not text:
             n.pop(str(cid), None)
         else:
             n[str(cid)] = dict(label=label, text=str(text)[:2000], time=time.time())
-        (d / "notes.json").write_text(json.dumps(n, indent=1))
+        write_json(d / "notes.json", n)
     return n
 
 
@@ -608,6 +619,7 @@ class Jobs:
     so each archive still sees at most our usual few connections. In practice one job downloads while the
     other computes."""
     MAX_PARALLEL = 2
+    FULL_DISK_S = 60                               # disk full: wait this long, then try again
 
     def __init__(self):
         JOBS.mkdir(parents=True, exist_ok=True)
@@ -622,7 +634,19 @@ class Jobs:
             threading.Thread(target=self._worker, daemon=True).start()
 
     def _save(self, j):
-        (JOBS / f"{j['id']}.json").write_text(json.dumps(j, indent=1))
+        write_json(JOBS / f"{j['id']}.json", j)
+
+    def _save_until(self, j):
+        """Save how a job ended; when that fails (disk full), again every FULL_DISK_S. Only this lane waits."""
+        while True:
+            try:
+                with self.lock:
+                    self._save(j)
+                    self.procs.pop(j["id"], None)
+                return
+            except OSError as e:
+                print(f"job {j['id']}: could not save its state ({e!r}); trying again", flush=True)
+                time.sleep(self.FULL_DISK_S)
 
     def all(self):
         out = []
@@ -692,36 +716,68 @@ class Jobs:
             raise ValueError(f"job {jid} is {j['status']}: nothing to try again")
         return self.submit(j["cmd"], j["args"], (j.get("label") or "").removeprefix(LABEL_TAG).strip())
 
+    def _start(self, j):
+        """Start a queued job. Returns (process, its log file)."""
+        j.update(status="running", started=time.time())
+        self._save(j)
+        logf = open(DATA / j["log"], "ab")
+        try:
+            argv = ["python", "-m", "hunt", j["cmd"], *j["args"]]
+            logf.write(f"$ {' '.join(argv)}\n".encode())
+            logf.flush()
+            proc = subprocess.Popen(argv, cwd="/work", stdout=logf, stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, start_new_session=True, env=_job_env(j))
+        except BaseException:
+            try:
+                logf.close()
+            except OSError:
+                pass
+            raise
+        self.procs[j["id"]] = proc
+        return proc, logf
+
     def _worker(self):
         while True:
-            with self.lock:
-                nxt = pick_next(self.all())
-                if nxt is not None:
-                    j = nxt
-                    j.update(status="running", started=time.time())
-                    self._save(j)
-                    logf = open(DATA / j["log"], "ab")
-                    argv = ["python", "-m", "hunt", j["cmd"], *j["args"]]
-                    logf.write(f"$ {' '.join(argv)}\n".encode())
-                    logf.flush()
-                    proc = subprocess.Popen(argv, cwd="/work", stdout=logf, stderr=subprocess.STDOUT,
-                                            stdin=subprocess.DEVNULL, start_new_session=True,
-                                            env=_job_env(j))
-                    self.procs[j["id"]] = proc
-            if nxt is None:
+            try:
+                started = self._lane_step()
+            except Exception as e:             # whatever it is: a lane that dies takes no job ever again
+                print(f"job queue: {e!r}", flush=True)
+                time.sleep(self.FULL_DISK_S)
+                continue
+            if not started:
                 self.wake.wait(5)
                 self.wake.clear()
-                continue
-            rc = proc.wait()
+
+    def _lane_step(self):
+        """Run the next job to its end. False when nothing waits."""
+        error = None
+        with self.lock:
+            nxt = pick_next(self.all())
+            if nxt is None:
+                return False
+            try:
+                proc, logf = self._start(nxt)
+            except Exception as e:
+                error = e
+        if error is not None:
+            if getattr(error, "errno", None) in (errno.ENOSPC, errno.EDQUOT):     # not the job's fault: it waits
+                print(f"job {nxt['id']} can't start, the disk is full; trying again", flush=True)
+                self._save_until(dict(nxt, status="queued", started=None))
+                time.sleep(self.FULL_DISK_S)
+            else:
+                self._save_until(dict(nxt, status="failed", ended=time.time(), error=f"could not start: {error!r}"[:300]))
+            return True
+        rc = proc.wait()
+        try:
             logf.close()
-            with self.lock:
-                j = self.get(nxt["id"])
-                status = "cancelled" if j.get("cancel_requested") else ("done" if rc == 0 else "failed")
-                if rc == 3 and j["cmd"] == "batch":
-                    status = "stopped (IRSA down)"
-                j.update(status=status, rc=rc, ended=time.time())
-                self._save(j)
-                self.procs.pop(nxt["id"], None)
+        except OSError:
+            pass
+        j = self.get(nxt["id"])
+        status = "cancelled" if j.get("cancel_requested") else ("done" if rc == 0 else "failed")
+        if rc == 3 and j["cmd"] == "batch":
+            status = "stopped (IRSA down)"
+        self._save_until(dict(j, status=status, rc=rc, ended=time.time()))
+        return True
 
 
 JOBQ = None

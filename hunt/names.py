@@ -4,6 +4,7 @@ A lead is 'run#id'. A link (one object seen on several nights) is its leads join
 Run names may themselves hold '+' (multi-night runs: multi_<night>+1n_...), so a link key must never be cut
 with a plain split('+'): the earlier ad-hoc splits cut such run names in two and crashed jobs (15 Dec).
 Everything that joins or splits members, or makes a file name or URL from them, goes through here."""
+import math
 import re
 import urllib.parse
 
@@ -102,3 +103,32 @@ def public_text(text):
 def is_public(text):
     """True if public_text would change nothing (used by tests and as a last check before sending)."""
     return public_text(text) == str(text)
+
+
+# ------------------------------------------------------------------ the same patch of sky?
+SAME_FIELD_DEG = 0.15        # a DECam search takes the images within this distance of its position (decam.find_exposures)
+
+
+def same_field(a, b):
+    """Two searches (run.json) look at the same patch of sky. Without a position (ZTF: numbered fields): yes."""
+    try:
+        ra1, dec1, ra2, dec2 = (float(x[k]) for x in (a, b) for k in ("ra", "dec"))
+    except (KeyError, TypeError, ValueError):
+        return True
+    dra = ((ra1 - ra2 + 180) % 360 - 180) * math.cos(math.radians((dec1 + dec2) / 2))
+    return math.hypot(dra, dec1 - dec2) <= SAME_FIELD_DEG
+
+
+def field_keys(infos, key):
+    """key(i) (a tuple: night, detector, ...) of every search, plus a number that tells the fields of a night apart: one
+    night can hold several, and each has a detector 28."""
+    centres, out = {}, []
+    for i in infos:
+        k = key(i)
+        seen = centres.setdefault(k, [])
+        n = next((n for n, c in enumerate(seen) if same_field(c, i)), None)
+        if n is None:
+            n = len(seen)
+            seen.append(i)
+        out.append((*k, n))
+    return out
