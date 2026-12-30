@@ -456,7 +456,7 @@ def kick(cfg, state, submit, log=print, runs_dir=None, cached=_cached):
     if not cfg.get("reruns", True) or not no_new_nights(state):
         return None
     if not todo(runs_dir, cached, limit=1) and not to_compare() and not to_check() \
-            and (_told() or not _records()):       # finished and told
+            and (_told() or not any(OUT.glob("*.json"))):       # finished and told
         return None
     submit("decam-again", ["--batch", str(BATCH)], "[idle] repeat old searches with the improved search")
     log("idle work: queued a round of old searches")

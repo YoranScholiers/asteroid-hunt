@@ -342,6 +342,22 @@ class TestIdle(unittest.TestCase):
                 self.assertIn("failed: decam_a_c28", (out / again.TOLD).read_text())
                 self.assertNotIn("decam_d_c28", (out / again.TOLD).read_text())
 
+    def test_unsent_report_is_retried_when_every_repeat_failed(self):
+        from hunt import again
+        out, got = Path(tempfile.mkdtemp()), []
+        with mock.patch.object(again, "OUT", out), mock.patch.object(again, "RUNS", self.root), \
+                mock.patch.object(again, "no_new_nights", lambda s: True), mock.patch.object(again, "todo", lambda *a, **k: []):
+            go = lambda: again.kick({}, {}, lambda *a: got.append(a), lambda m: None)            # noqa: E731
+            go()
+            self.assertEqual(got, [])                                   # nothing was ever repeated: nothing to tell
+            again._save("decam_a_c28", dict(tries=again.MAX_TRIES))
+            (out / again.TOLD).write_text(again.NOT_SENT + "\n")
+            go()
+            self.assertEqual(got, [])
+            os.utime(out / again.TOLD, (1, 1))
+            go()
+            self.assertEqual(len(got), 1)
+
     def test_when_a_track_was_really_seen(self):
         """The track files hold a predicted place for every image, also those where the object was off the detector."""
         from astropy.table import Table
