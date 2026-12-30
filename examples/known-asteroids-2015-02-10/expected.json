@@ -8,7 +8,8 @@
    "--vmin-arcsec-h",
    "6",
    "--vmax-arcsec-h",
-   "60"
+   "60",
+   "--no-keep-movers"
   ]
  },
  "fakes_options": [

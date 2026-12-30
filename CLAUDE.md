@@ -173,14 +173,16 @@ to operate the project and the rules that are not in the README. Private/infra n
   ("image cleaning: ..."), so runs can be found and redone with another method. Checked: a default run of 2019-07-08
   c27_mba is identical to the A/B drop run. Rule (user): an A/B option becomes the default only after MANY tests with
   consistently fewer false alarms and the same or more finds, not after one win.
-- **Keep movers** (`--keep-movers`, `decam.moving_pixels`, 2026-12-29): OFF by default, recorded in `cleaning`. A slow bright
+- **Keep movers** (`--keep-movers`, `decam.moving_pixels`): DEFAULT for new single-night DECam searches
+  (user's yes, 2026-12-30; `--no-keep-movers` = off; not CFHT / multi-night: untested), recorded in `cleaning`. Older runs keep
+  their own mask when reloaded, and idle tests search the way their run did (`idle._same_method`); the repeatable example is pinned to off. A slow bright
   asteroid leaves a smear in the night's median; the star mask then hides the asteroid itself (2017 HJ27, 2008 UK208 on
   2021-09-09: 100% of the path). The option spares smears that move between parts of the night. Fakes added after the cleaning
-  never see this: test it with `--inject-raw` (fakes go in before it). A/B: `scripts/movers_ab.py pick|run|table`.
+  never see this: test it with `--inject-raw` (fakes go in before it). A/B: `scripts/search_ab.py movers pick|run|table`.
   A/B 2026-12-30, 25 searches (17 slow, 8 fast; 7500 fakes): lost 35, gained 794, nearly all bright and slow (slow 52.6 -> 67.3%, fast
   78.0 -> 78.4%); false alarms 1 -> 1; +6 s per search. No loss for faint objects: 8 slow searches with only faint fakes lost 1,
   gained 3 of 2400 (the few faint ones lost in the first set were crowded out by its bright fakes). With today's code HJ27, UK208
-  and 2008 SB160 are found AND named (`*_ab-finalmov`); 2011 VQ14 still too. The default is the user's decision.
+  and 2008 SB160 are found AND named (`*_ab-finalmov`); 2011 VQ14 still too.
 - **Cloud check** (`--cloud-check`, `hunt/clouds.py`, 2026-12-22): OFF by default, recorded in run.json `cleaning`
   (`cloud-check v3`). Leaves out cloudy exposures on nights where >= 1/3 look cloudy, at most 5% of the signal. A/B v3 on 4
   cloudy nights (21 searches, `scripts/cloud_ab.py`, runs `*_ab-now*` / `*_ab-cloud3*`; `*_ab-cloud_*`/`*_ab-cloud` = v2):
@@ -344,8 +346,11 @@ to operate the project and the rules that are not in the README. Private/infra n
   predicted place) = 846 fair, 824 found (97.4%). Slower: 44 - 12 (Neptune and moons, no longer counted) - 2 (JPL error) = 30 fair,
   21 found (70%) + 1 found but rejected (2008 SB160, too few usable images). Fast misses (22): 15 masked or in a gap for > 70% of
   their path, 1 too faint, 6 below. Slow misses (8): 2 hidden by their own smear (--keep-movers), 2 behind a star, 4 too faint.
-- **Blind spot, OPEN** (2026-12-30): the coarse search only tries tracks that START on the detector, so an asteroid that comes in after
+- **Blind spot** (found 2026-12-30): the coarse search tries tracks that START on the detector, so an asteroid that comes in after
   the first image is never found, however bright: all 6 clearly visible, mostly unmasked misses (S/N 106-651) came in this way.
+  `--mid-start` (OFF by default, being A/B tested: `scripts/search_ab.py mid`) tries tracks that are on the detector at the MIDDLE image:
+  a track seen in at least half of the images is there then, so nothing is left out, with the same number of trials. The fakes had
+  the same blind spot (all started on the detector): test with `--inject-anywhere`.
 - Validation with known objects (2026-12-13, all non-archived, non-calibration runs; local data only, summary in
   /data/validation_known.json): 48 known objects inside the image and searched speed range, 16 runs. Fair tests
   (discovered before the night): 41, found 40. The one miss (2008 VJ104, 2015-06-01) is fainter than its catalogue V:

@@ -68,6 +68,44 @@ class TestMovingSmear(unittest.TestCase):
         self.assertTrue(cli._loader_opts(p.parse_args(["--keep-movers"]))["keep_movers"])
         self.assertEqual(decam.cleaning_record(0.2, keep_movers=True)["method"], "drop-noisy 0.2 + keep-movers")
         self.assertNotIn("keep_movers", decam.cleaning_record(0.2))
+        self.assertNotIn("keep_movers", cli._loader_opts(p.parse_args([])))      # run_decam turns it on, others don't
+
+
+class TestLateArrivals(unittest.TestCase):
+    """Objects that come onto the detector after the first image (six known asteroids were missed, 2026-12-30)."""
+
+    def stack(self):
+        from astropy.wcs import WCS
+        from hunt import stack as S
+        n, rng = 20, np.random.default_rng(3)
+        sci = rng.normal(0, 1, (n, 120, 160)).astype(np.float32)
+        return S.Stack(sci, np.ones_like(sci), [S.gaussian_kernel(1.0, size=15)] * n, np.ones(n), 60000 + np.arange(n) / 100, WCS(naxis=2),
+                       [], np.full(n, 24.0), pixscale=1.0)
+
+    def test_search_finds_them_with_mid_start_only(self):
+        from unittest import mock
+        from hunt import search as S
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(S, "DEVICE", "cpu").start()           # the suite runs without a graphics card
+        mock.patch("hunt.stack.renormalize_variance", return_value=np.ones(20)).start()
+        st = self.stack()
+        for t, z in enumerate(st.zt):       # enters at the left edge, crosses 80 px
+            I._add_psf(st.sci[t], -16 + 400 * z, 60.0, 25.0, 1.0)
+        vel = np.array([(vx, vy) for vx in np.arange(200, 601, 20.0) for vy in np.arange(-100, 101, 20.0)])
+        got = {}
+        for mid in (False, True):
+            ref, sh = S.search_hypothesis(st, S.PsiPhi(st, 'cpu'), None, vel, 3.0, 10, 6.0, 100, lambda *a: None, mid_start=mid)
+            got[mid] = [r for r in ref if r[4] > 15 and abs(r[0] + 16) < 3 and abs(r[1] - 60) < 3 and abs(r[2] - 400) < 15]
+        self.assertEqual((len(got[False]), len(got[True])), (0, 1))
+
+    def test_fakes_anywhere(self):
+        first = {}
+        for on in (False, True):
+            tr = I.inject(self.stack(), 60, "night", vmax_mba=900.0, vmin_frac=0.4, anywhere=on)
+            x = np.array([t["track"][0] for t in tr])
+            first[on] = ((x < 0) | (x > [160, 120])).any(1).sum()
+        self.assertEqual(first[False], 0)
+        self.assertGreater(first[True], 5)
 
 
 if __name__ == "__main__":

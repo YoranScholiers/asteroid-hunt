@@ -167,7 +167,8 @@ def dot_check_on(opts, instrument, mode):
 
 def _fake_opts(o):
     return dict(mag_range=tuple(o.inject_mag), vmax_mba=o.vmax_mba, seed=o.seed,
-                vmin_frac=max(0.1, o.vmin_mba / max(o.vmax_mba, 1e-9)), trailed=getattr(o, "inject_trailed", False))
+                vmin_frac=max(0.1, o.vmin_mba / max(o.vmax_mba, 1e-9)), trailed=getattr(o, "inject_trailed", False),
+                anywhere=getattr(o, "inject_anywhere", False))
 
 
 STAMP_BYTES = 1e9        # small pictures kept for tracks beyond --max-report (a known asteroid may be among them)
@@ -209,6 +210,7 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
 
     cb = int(getattr(opts, "coarse_bin", 2) or 2)
     step = opts.tol_coarse * cb / 2 / baseline  # native px/day: tol_coarse/2 binned px of trail over the baseline
+    mid = bool(getattr(opts, "mid_start", False))
     results = []
     t = time.time()
     if reuse:
@@ -226,12 +228,12 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
             r_orb = opts.vfac * S.EARTH_RATE * d ** -1.5 / st.pixscale
             vel = S.velocity_stadium(r_orb, slope_vec * hw, step)
             ref, shifts = S.search_hypothesis(st, pp, d, vel, opts.tol_coarse, min_obs, opts.lh_coarse,
-                                              opts.n_refine, log, coarse_bin=cb)
+                                              opts.n_refine, log, coarse_bin=cb, mid_start=mid)
             results.append((ref, shifts, float(round(d, 1))))
     else:
         vel = S.velocity_annulus_sector(opts.vmin_mba, opts.vmax_mba, step)
         ref, shifts = S.search_hypothesis(st, pp, None, vel, opts.tol_coarse, min_obs, opts.lh_coarse,
-                                          opts.n_refine, log, coarse_bin=cb)
+                                          opts.n_refine, log, coarse_bin=cb, mid_start=mid)
         results.append((ref, shifts, None))
     if not reuse:
         np.savez_compressed(outdir / SEARCH_NPZ, n=len(results),
@@ -410,6 +412,8 @@ def run_decam(night, ra, dec, ccdnum, opts, proposal=None, name=None):
     opts.vmax_mba = opts.vmax_arcsec_h * 24 / D.PIXSCALE
     if getattr(opts, "coarse_bin", None) is None:   # 4x4 validated for asteroid rates (c28: identical
         opts.coarse_bin = 4 if opts.vmin_arcsec_h >= 6 else 2   # candidates, depth, 0 FP); TNO rates keep 2
+    if getattr(opts, "keep_movers", False) is None:         # not given: on (user, 2026-12-30); older runs keep their own way
+        opts.keep_movers = True
     with contextlib.ExitStack() as gpu:
         gpu.enter_context(gpu_lock(name, log=log))
         t = time.time()
@@ -1393,9 +1397,12 @@ def _search_opts(p):
     g.add_argument("--cloud-check", action="store_true",
                    help="DECam: also leave out exposures that look cloudy (light or stars lost, bright or patchy sky; "
                         "being A/B tested, off by default)")
-    g.add_argument("--keep-movers", action=argparse.BooleanOptionalAction, default=False,
+    g.add_argument("--keep-movers", action=argparse.BooleanOptionalAction, default=None,
                    help="DECam: don't mask the smear a slow, bright moving object leaves in the night's median as if it "
-                        "were a star (being A/B tested, off by default)")
+                        "were a star (default: on for single-night DECam searches since 2026-12-30, off for the others)")
+    g.add_argument("--mid-start", action=argparse.BooleanOptionalAction, default=False,
+                   help="try tracks that are on the detector at the MIDDLE of the sequence instead of at its first image: "
+                        "also finds objects that come in later (being A/B tested, off by default)")
     g.add_argument("--dot-check", action=argparse.BooleanOptionalAction, default=None,
                    help="reject leads without dark sky around them: stripes, edges, uneven sky (default: on for "
                         "single-night DECam searches since 2026-12-27, off for the others, where it is not tested)")
@@ -1407,6 +1414,8 @@ def _search_opts(p):
     g.add_argument("--inject-raw", action="store_true",
                    help="DECam: plant the fakes in the images before the night's median and star mask are made (slower "
                         "objects can get lost there; without this the test does not see it)")
+    g.add_argument("--inject-anywhere", action="store_true",
+                   help="fakes may also come onto the detector after the first image (without this they all start on it)")
     g.add_argument("--offline", action="store_true", help="cached images only (ZTF: don't contact IRSA; DECam: stop instead of downloading)")
     g.add_argument("--scramble", action="store_true", help="shuffle image order: false-positive calibration run")
     g.add_argument("--no-mpc-check", action="store_true", help="skip the automatic JPL/MPC identity check")

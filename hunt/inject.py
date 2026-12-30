@@ -32,10 +32,12 @@ def _add_trail(img, x, y, flux, sigma, dx, dy):
 
 
 def inject(stack, n, mode, mag_range=(19.0, 22.5), dist_range=(30.0, 120.0), vmax_mba=1500.0, seed=1,
-           min_frac=0.7, vmin_frac=0.1, trailed=False):
+           min_frac=0.7, vmin_frac=0.1, trailed=False, anywhere=False):
     """Returns truth: list of dicts with mag, dist, track (T,2) native geocentric pixels.
     trailed: smear each fake along its motion during one epoch's exposure (stack.exptime), as real fast movers are
-    (2026-12-14; matters above ~30"/h: 60"/h in 120 s = 2"). Off by default: the validated depths used points."""
+    (2026-12-14; matters above ~30"/h: 60"/h in 120 s = 2"). Off by default: the validated depths used points.
+    anywhere: the random place is where the fake is at a random moment instead of at the first image, so it may come onto
+    the detector later (min_frac still holds). Off by default: older tests all started on the detector."""
     rng = np.random.default_rng(seed)
     H, W = stack.shape
     zt = stack.zt
@@ -59,6 +61,9 @@ def inject(stack, n, mode, mag_range=(19.0, 22.5), dist_range=(30.0, 120.0), vma
         ang = rng.uniform(0, 2 * np.pi)
         v = vmag * np.array([np.cos(ang), np.sin(ang)])
         c0 = rng.uniform([50, 50], [W - 50, H - 50])
+        if anywhere:
+            k = rng.integers(len(zt))
+            c0 = c0 - v * zt[k] + s[k]
         g = c0[None] + v[None] * zt[:, None] - s
         inb = (g[:, 0] > 10) & (g[:, 0] < W - 10) & (g[:, 1] > 10) & (g[:, 1] < H - 10)
         if inb.mean() < min_frac:

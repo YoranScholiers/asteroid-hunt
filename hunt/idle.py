@@ -39,6 +39,11 @@ STANDARD = dict(tol=2.0, tol_coarse=3.0, lh_coarse=6.0, n_refine=3000, lh_min=10
                 near_mask_max=None, min_obs_frac=0.5, max_seeing=3.5, max_epochs=0)
 
 
+def _same_method(s):
+    """Options that make a test search the same way as the search it belongs to (its run.json settings)."""
+    return (["--keep-movers" if s.get("keep_movers") else "--no-keep-movers"]) + (["--mid-start"] if s.get("mid_start") else [])
+
+
 WHAT = {"scramble": "false-alarm test (scrambled times)", "inject": "depth test (fake objects)",
         "multi": "multi-night distant-object search (prototype)",
         "multi-scramble": "multi-night false-alarm test (prototype)", "multi-inject": "multi-night depth test (prototype)",
@@ -121,6 +126,7 @@ def tasks(runs_dir=RUNS):
             for c in COPIED:
                 if s.get(c) is not None:
                     args += ["--" + c.replace("_", "-"), str(s[c])]
+            args += _same_method(s)
             args += ["--name", name, "--offline", "--no-mpc-check", "--seed", "1"]
             if kind == "scramble":
                 args += ["--scramble"]
@@ -263,7 +269,7 @@ def ab_variants(i, variants, runs_dir=RUNS):
     for c in COPIED:
         if s.get(c) is not None:
             args += ["--" + c.replace("_", "-"), str(s[c])]
-    args += ["--offline", "--no-mpc-check", "--prototype", "--seed", "1"]
+    args += _same_method(s) + ["--offline", "--no-mpc-check", "--prototype", "--seed", "1"]
     lo = round(float(i["maglim_median"]) - 0.5, 1)
     kinds = (("ab", [], "", ""), ("ab-scramble", ["--scramble"], "_scramble", "_scramble_scrambled"),
              ("ab-inject", ["--inject", str(INJECT_N), "--inject-mag", f"{lo:.1f}", f"{lo + 3.0:.1f}"],

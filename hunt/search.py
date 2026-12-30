@@ -107,11 +107,12 @@ def suppress(cands, baseline, radius):
     return cands[keep]
 
 
-def nms_tracks(tracks, score, radius, frac, device=DEVICE, chunk=1024, max_keep=None):
+def nms_tracks(tracks, score, radius, frac, device=None, chunk=1024, max_keep=None):
     """Greedy suppression: a track is a duplicate of a stronger kept track if they are within `radius`
     px in at least `frac` of the epochs where both are defined. tracks: (N,T,2) numpy. Returns kept indices."""
     if len(tracks) == 0:
         return np.zeros(0, int)
+    device = device or DEVICE
     order = np.argsort(-np.asarray(score))
     tr = torch.tensor(np.asarray(tracks)[order], dtype=torch.float32, device=device)
     T = tr.shape[1]
@@ -243,11 +244,14 @@ def refine(pp, cands, shifts, step_v, dpos=2, nv=5, chunk=256):
 
 # ------------------------------------------------------------------ one hypothesis
 def search_hypothesis(stack, pp, dist_au, vel_native, tol_coarse, min_obs, lh_coarse, n_refine, log,
-                      max_results=400_000, coarse_bin=2):
+                      max_results=400_000, coarse_bin=2, mid_start=False):
     """Run coarse + refine for one parallax hypothesis (dist_au=None -> no correction).
     The coarse KBMOD search runs on coarse_bin x coarse_bin binned images: the cost scales as
     pixels x velocities, i.e. ~ 1/coarse_bin^4 for a fixed trail tolerance in binned pixels. The
-    refinement is always at native resolution, so binning only affects which tracks get refined."""
+    refinement is always at native resolution, so binning only affects which tracks get refined.
+    mid_start: KBMOD tries every pixel as the place of an object at one moment. At the first image (as before) it
+    never tries an object that comes onto the detector later; at the middle one it does: a track that is on
+    the detector for at least half of the images (min_obs) is there in the middle too. Same number of trials."""
     t0 = time.time()
     T = len(stack.times)
     b = int(coarse_bin)
@@ -264,7 +268,9 @@ def search_hypothesis(stack, pp, dist_au, vel_native, tol_coarse, min_obs, lh_co
     so, vo, origin, _ = shift_stack(sb, vb, shifts / b)
     t1 = time.time()
     vel_b = vel_native / b
-    raw = coarse_search(so, vo, stack.sigma_psf / b, stack.zt, vel_b, min_obs, lh_coarse, max_results)
+    t_ref = float(np.sort(stack.zt)[T // 2]) if mid_start else 0.0
+    raw = coarse_search(so, vo, stack.sigma_psf / b, stack.zt - t_ref, vel_b, min_obs, lh_coarse, max_results)
+    raw[:, :2] -= raw[:, 2:4] * t_ref           # from here on: the place at the first image, on the detector or not
     t2 = time.time()
     baseline = stack.zt[-1]
     zt = stack.zt

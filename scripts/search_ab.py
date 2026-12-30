@@ -1,11 +1,12 @@
-"""Star mask that spares moving objects (`--keep-movers`, decam.moving_pixels): compare searches with and without it.
+"""Compare two ways of searching on finished DECam searches: search + false-alarm test + depth test, each both ways.
 
-    python scripts/movers_ab.py run [RUN ...]     # per search: search + false-alarm test + depth test, each both ways
-    python scripts/movers_ab.py table [RUN ...]   # the results side by side
+    python scripts/search_ab.py TEST pick|run|table [RUN ...]
 
+TEST: movers = the star mask that spares moving objects (--keep-movers) against the old mask;
+      mid    = tracks on the detector at the middle of the night (--mid-start) against tracks that start on it.
 RUN = a finished DECam search in /data/runs (default: up to --slow slow and --fast fast ones, spread over the nights).
-Cached images only. The fakes go into the images BEFORE the median and the star mask are made (--inject-raw), from 5 mag
-brighter to 1.5 mag fainter than one image's limit. Searches are written ARCHIVED (<run>_ab-mask*, <run>_ab-movers*).
+Cached images only. The fakes go into the images BEFORE the median and the star mask are made (--inject-raw), over the
+magnitudes in TESTS (from one image's limit). Searches are written ARCHIVED (<run>_ab-<way>*).
 """
 import argparse
 import json
@@ -22,7 +23,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cloud_ab import RUNS, _bases, paired, wait_for_memory   # noqa: E402
 from hunt import idle   # noqa: E402
 
-VARIANTS = {"mask": [], "movers": ["--keep-movers"]}
+# {test: ((name, options) old way, (name, options) new way, brightest and faintest fake, extra options of the depth test)}
+TESTS = {
+    "movers": (("mask", ["--no-keep-movers"]), ("movers", ["--keep-movers"]), (-5.0, 1.5), []),
+    "mid": (("first", ["--keep-movers", "--no-mid-start"]), ("mid", ["--keep-movers", "--mid-start"]), (-2.0, 1.2),
+            ["--inject-anywhere"]),
+}
 
 
 def pick(slow, fast):
@@ -46,16 +52,17 @@ def pick(slow, fast):
     return out
 
 
-def run(names, need):
+def run(test, names, need):
+    old, new, (bright, faint), extra = TESTS[test]
     todo = []
     for i in _bases(names):
-        for t in idle.ab_variants(i, VARIANTS):
+        for t in idle.ab_variants(i, dict((old, new))):
             a = t["args"]
             if "--inject" in a:
                 k = a.index("--inject-mag")
                 m = float(i["maglim_median"])
-                a[k + 1:k + 3] = [f"{m - 5:.1f}", f"{m + 1.5:.1f}"]
-                a.append("--inject-raw")
+                a[k + 1:k + 3] = [f"{m + bright:.1f}", f"{m + faint:.1f}"]
+                a += ["--inject-raw", *extra]
             todo.append(t)
     print(f"{len(todo)} searches to do", flush=True)
     for t in todo:
@@ -71,30 +78,33 @@ def run(names, need):
             print(r.stdout[-1500:], r.stderr[-1500:], flush=True)
 
 
-def table(names):
-    stems = names or sorted({d.name.split("_ab-movers")[0] for d in RUNS.glob("*_ab-movers*")})
+def table(test, names):
+    old, new = (v[0] for v in TESTS[test][:2])
+    stems = names or sorted({d.name.split(f"_ab-{new}")[0] for d in RUNS.glob(f"*_ab-{new}")})
     rows, tot = [], np.zeros(5, int)
     for b in stems:
         r = dict(run=b[6:])
-        for v in VARIANTS:
+        for v in (old, new):
             def info(suffix):
                 f = RUNS / f"{b}_ab-{v}{suffix}" / "run.json"
                 return json.loads(f.read_text()) if f.exists() else {}
             s, x = info(""), info("_scramble_scrambled")
             exp = s.get("known_expected")
             r.update({f"leads_{v}": s.get("n_pass", -1), f"false_{v}": x.get("n_pass", -1),
+                      f"search_s_{v}": (s.get("timing_s") or {}).get("search", -1),
                       f"known_{v}": "-" if exp is None else f"{len(exp) - len(s.get('known_missed') or [])}/{len(exp)}"})
-        n = paired(*(RUNS / f"{b}_ab-{v}_inj_inj300" for v in VARIANTS)) or (0, 0, 0)
+        n = paired(*(RUNS / f"{b}_ab-{v}_inj_inj300" for v in (old, new))) or (0, 0, 0)
         r.update(fakes=n[0], lost=n[1], gained=n[2])
         rows.append(r)
-        if min(r["false_mask"], r["false_movers"]) >= 0:
-            tot += (r["false_mask"], r["false_movers"], *n)
+        if min(r[f"false_{old}"], r[f"false_{new}"]) >= 0:
+            tot += (r[f"false_{old}"], r[f"false_{new}"], *n)
     Table(rows=rows).pprint(max_lines=-1, max_width=-1)
     print(f"total: false alarms {tot[0]} -> {tot[1]}; fakes compared {tot[2]}, lost {tot[3]}, gained {tot[4]}")
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("test", choices=TESTS)
     p.add_argument("what", choices=("pick", "run", "table"))
     p.add_argument("runs", nargs="*")
     p.add_argument("--slow", type=int, default=16)
@@ -102,9 +112,9 @@ if __name__ == "__main__":
     p.add_argument("--min-free-gb", type=float, default=9.0)
     o = p.parse_args()
     if o.what == "table":
-        table(o.runs)
+        table(o.test, o.runs)
     else:
         names = o.runs or pick(o.slow, o.fast)
         print("\n".join(names) if o.what == "pick" else f"{len(names)} searches chosen", flush=True)
         if o.what == "run":
-            run(names, o.min_free_gb)
+            run(o.test, names, o.min_free_gb)
