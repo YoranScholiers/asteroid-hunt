@@ -177,6 +177,10 @@ to operate the project and the rules that are not in the README. Private/infra n
   asteroid leaves a smear in the night's median; the star mask then hides the asteroid itself (2017 HJ27, 2008 UK208 on
   2021-09-09: 100% of the path). The option spares smears that move between parts of the night. Fakes added after the cleaning
   never see this: test it with `--inject-raw` (fakes go in before it). A/B: `scripts/movers_ab.py pick|run|table`.
+  A/B 2026-12-30, 25 searches (17 slow, 8 fast; 7500 fakes): lost 35, gained 794, nearly all bright and slow (slow 52.6 -> 67.3%, fast
+  78.0 -> 78.4%); false alarms 1 -> 1; +6 s per search. No loss for faint objects: 8 slow searches with only faint fakes lost 1,
+  gained 3 of 2400 (the few faint ones lost in the first set were crowded out by its bright fakes). With today's code HJ27, UK208
+  and 2008 SB160 are found AND named (`*_ab-finalmov`); 2011 VQ14 still too. The default is the user's decision.
 - **Cloud check** (`--cloud-check`, `hunt/clouds.py`, 2026-12-22): OFF by default, recorded in run.json `cleaning`
   (`cloud-check v3`). Leaves out cloudy exposures on nights where >= 1/3 look cloudy, at most 5% of the signal. A/B v3 on 4
   cloudy nights (21 searches, `scripts/cloud_ab.py`, runs `*_ab-now*` / `*_ab-cloud3*`; `*_ab-cloud_*`/`*_ab-cloud` = v2):
