@@ -51,6 +51,29 @@ class TestResume(unittest.TestCase):
             cli.cmd_decam_night(self.args())
         self.assertEqual(ran, ["decam_2019-09-01_348.7_-6.0_c35", "decam_2019-09-01_348.7_-6.0_c35_mba"])
 
+    def test_search_cut_off_after_its_list_is_done_again(self):
+        """2026-12-30: with a candidates.ecsv the 'incomplete' run.json from the start was taken for a finished one."""
+        ran = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "RUNS", Path(d) / "runs"), \
+                mock.patch.object(cli, "run_decam", lambda *a: ran.append(a[-1])):
+            n = "decam_2019-09-01_348.7_-6.0_c28"
+            (cli.RUNS / n).mkdir(parents=True)
+            (cli.RUNS / n / "run.json").write_text('{"status": "incomplete"}')
+            (cli.RUNS / n / "candidates.ecsv").write_text("old")
+            cli.cmd_decam_night(self.args(ccds="28", modes="tno"))
+            kept = list(Path(d).glob(f"runs_superseded/*/{n}/candidates.ecsv"))
+        self.assertEqual((ran, len(kept)), ([n], 1))                       # and the old list is kept
+
+    def test_night_that_failed_in_part_is_not_done(self):
+        """2026-12-30: exit code 0 as soon as one search worked, so the others were never tried again."""
+        def run(*a):
+            if "c35" in a[-1]:
+                raise RuntimeError("CUDA out of memory")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(cli, "RUNS", Path(d)), \
+                mock.patch.object(cli, "run_decam", run), self.assertRaises(SystemExit) as e:
+            cli.cmd_decam_night(self.args())
+        self.assertEqual(e.exception.code, 1)
+
     def test_detector_with_empty_images(self):
         """Its other speeds are not tried, the other detectors are; a finished answer (no exit code)."""
         import contextlib, io

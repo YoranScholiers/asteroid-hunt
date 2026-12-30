@@ -36,6 +36,36 @@ class TestJobKinds(unittest.TestCase):
         self.assertEqual(D.pick_next([j(0, "decam-run", "running"), j(1, "decam-run", front=1.0),
                                       j(2, "flags")])["id"], 2)
 
+    def test_lane_survives_a_full_disk_and_a_job_that_cannot_start(self):
+        """2026-12-30: an error while starting a job ended that lane for good, and the job stayed 'running'."""
+        import errno, tempfile, types
+        from pathlib import Path
+        from unittest import mock
+        D = self.D
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(D, "DATA", Path(d)), \
+                mock.patch.object(D, "JOBS", Path(d) / "jobs"), mock.patch.object(D.Jobs, "MAX_PARALLEL", 0), \
+                mock.patch.object(D.Jobs, "FULL_DISK_S", 0), mock.patch("builtins.print"):
+            q = D.Jobs()                                               # no lanes: the steps are done here
+            jid = q.submit("link", [])["id"]
+            with mock.patch.object(D.subprocess, "Popen", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+                self.assertTrue(q._lane_step())
+            self.assertEqual(q.get(jid)["status"], "queued")            # it waits for room
+            ok, fails, save = types.SimpleNamespace(wait=lambda: 0, pid=1), [1, 1], q._save
+
+            def full(j):                                               # full again when the job ends
+                if j["status"] == "done" and fails:
+                    raise OSError(fails.pop(), "x")
+                save(j)
+            with mock.patch.object(D.subprocess, "Popen", return_value=ok), mock.patch.object(q, "_save", full):
+                self.assertTrue(q._lane_step())
+            self.assertEqual((q.get(jid)["status"], q.procs), ("done", {}))
+            jid = q.submit("link", [])["id"]
+            with mock.patch.object(D.subprocess, "Popen", side_effect=PermissionError("no")):
+                q._lane_step()
+            self.assertEqual(q.get(jid)["status"], "failed")
+            self.assertIn("could not start", q.get(jid)["error"])
+            self.assertFalse(q._lane_step())
+
     def test_automation_shows_no_secrets_and_pause_resume(self):
         import tempfile
         from pathlib import Path

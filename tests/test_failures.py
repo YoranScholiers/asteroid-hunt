@@ -30,6 +30,8 @@ REAL = [      # (exit code, end of the log, cause)
     (-9, "loading images", "memory"),
     (1, "    ~~~^^^\nIndexError: list index out of range", "unknown"),
     (1, "FileNotFoundError: [Errno 2] No such file or directory: 'run.json'", "unknown"),
+    (1, "!! decam_x_c29 failed: ValueError('x')\nnight done: 6 of 8 searches; failed: ['decam_x_c29']", "part_of_night"),
+    (1, "!! decam_x_c29 failed: ValueError('x')\nnight done: 0 of 8 searches; failed: ['decam_x_c29']", "unknown"),
     # trouble that was solved on the way is not the reason
     (1, "IRSA looks unavailable (3 consecutive failures): pausing\n" + "step\n" * 9 + "KeyError: 'x'", "unknown"),
 ]

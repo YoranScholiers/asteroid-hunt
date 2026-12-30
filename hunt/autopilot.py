@@ -164,12 +164,13 @@ def _keys_in(path):
 
 def _all_done():
     """Units finished under any plan (decam-batch .done files) or present as a run directory."""
+    from .bundle import finished
     done = set()
     for f in (DATA / "plans").glob("*.done"):
         done |= set(_keys_in(f))
     for d in (DATA / "runs").glob("decam_*_c[0-9][0-9]"):
         p = d.name.split("_")          # decam_<night>_<ra>_<dec>_cNN
-        if len(p) == 5 and (d / "candidates.ecsv").exists():
+        if len(p) == 5 and finished(d):
             # the sign is in the name since 2026-12: '+' + '+2.2' made finished northern nights look unfinished
             done.add(f"{p[1]}_{p[2]}_{p[3] if p[3][0] in '+-' else '+' + p[3]}_{p[4]}")
     return done
@@ -333,9 +334,16 @@ def send_digest(cfg, state, log=print, now=None):
     today = lt.strftime("%Y-%m-%d")
     if lt.hour < DIGEST_HOUR or state.get("digest_sent") == today or not DIGEST.exists():
         return False
-    items = [json.loads(ln) for ln in DIGEST.read_text().splitlines() if ln.strip()]
-    state["digest_sent"] = today
+    items = []
+    for ln in DIGEST.read_text(errors="replace").splitlines():
+        try:
+            i = json.loads(ln)
+            items.append(dict(kind=str(i["kind"]), line=str(i["line"])))
+        except (ValueError, KeyError, TypeError):
+            if ln.strip():                    # half a line, from a stop or a full disk: the others still go out
+                log("daily summary: a damaged line is left out")
     if not items:
+        state["digest_sent"] = today
         return False
     counts = {}
     for i in items:
@@ -344,7 +352,9 @@ def send_digest(cfg, state, log=print, now=None):
     head = ", ".join(f"{n} {kinds.get(k, k)}" for k, n in sorted(counts.items()))
     lines = [names.public_text(i["line"])[:300] for i in items if i["kind"] != "test"][-DIGEST_LINES:]
     msg = head + ". Details on the dashboard." + ("\n- " + "\n- ".join(lines) if lines else "")
-    notify(cfg, "asteroid-hunt: daily summary", msg, log, QUIET)
+    if notify(cfg, "asteroid-hunt: daily summary", msg, log, QUIET) is False:
+        return False                          # ntfy down: nothing is lost, the next tick tries again
+    state["digest_sent"] = today
     DIGEST.write_text("")
     return True
 
@@ -466,9 +476,10 @@ OFFLINE_MISSING = "files are not cached; not downloading"     # cli.py / multini
 
 def _log_tail(j, n=60):
     try:
-        return (DATA / (j.get("log") or f"jobs/{j['id']}.log")).read_text(errors="replace").splitlines()[-n:]
+        tail = (DATA / (j.get("log") or f"jobs/{j['id']}.log")).read_text(errors="replace").splitlines()[-n:]
     except OSError:
-        return []
+        tail = []
+    return tail + ([j["error"]] if j.get("error") else [])         # why the job could not even start (dashboard.Jobs)
 
 
 def expected_outcome(j):
@@ -638,6 +649,9 @@ def notify_jobs(cfg, state, jobs, log=print):
         return
     seen = set(state.setdefault("manual_jobs_notified", []))
     for j in jobs:
+        if j["status"] == "interrupted" and j["id"] not in seen and _draft_again(j, jobs, log):
+            seen.add(j["id"])
+            continue
         auto = "[autopilot]" in (j.get("label") or "") and j.get("cmd") not in ("ades-link", "decam-recover")
         if auto or j["id"] in seen or j["status"] not in ("done", "failed"):
             continue
@@ -750,6 +764,25 @@ def _unclaim_stale_link(j, state, log):
         log(f"link {key}: claim dropped after a stale draft job; judged again when linked afresh")
 
 
+DRAFT_AGAIN_S = 2 * 86400        # an older interrupted draft job is left alone (its link was judged long ago)
+
+
+def _draft_again(j, jobs, log):
+    """An automatic ades-link cut off by a restart: queue the same job again (its link is claimed, so nothing else
+    would). The user was already told about the object: no second alert. True when it was queued."""
+    label = j.get("label") or ""
+    if j.get("cmd") != "ades-link" or "[autopilot]" not in label or time.time() - (j.get("ended") or 0) > DRAFT_AGAIN_S \
+            or any(k["id"] > j["id"] and k.get("cmd") == "ades-link" and k.get("args") == j.get("args") for k in jobs):
+        return False
+    try:
+        submit("ades-link", j.get("args") or [], label.replace("[autopilot]", "").strip())
+    except Exception as e:                    # tried again at the next tick
+        log(f"draft job {j['id']} was interrupted and could not be queued again: {e!r}")
+        return False
+    log(f"draft job {j['id']} was interrupted: queued again")
+    return True
+
+
 def _dispatch_links(cfg, state, log):
     links = _new_links(state)
     queued = []
@@ -792,7 +825,7 @@ def _notify_tick(log):
     state = _load(STATE, {})
     try:                                      # results that workers sent to the work server -> /data/runs
         from . import collect as W
-        got = W.collect(cfg, log, plan_failed=PLAN.with_suffix(".failed"))
+        got = W.collect(cfg, log, plan_failed=PLAN.with_suffix(".failed"), tell=lambda m: digest(m, "other", log))
         if got:
             digest(f"{len(got)} search result(s) from the work server", "job", log)
             submit("link", [], f"link candidates across nights ({len(got)} new result(s) from the work server)")
@@ -802,7 +835,10 @@ def _notify_tick(log):
         push_escalation_reports(cfg, state, log)
     except Exception as e:
         log(f"escalation reports: {e!r}")
-    _dispatch_links(cfg, state, log)
+    try:
+        _dispatch_links(cfg, state, log)
+    except Exception as e:
+        log(f"links across nights: {e!r}")
     try:                                      # what the MPC did with our reports (one cached lookup per day)
         from . import submissions
         _, changes = submissions.check(log=log)
@@ -817,15 +853,16 @@ def _notify_tick(log):
         log(f"MPC status lookup failed: {e!r}")
     try:
         jobs = _api("/jobs")
-        notify_jobs(cfg, state, jobs, log)
-        run_retries(cfg, state, jobs, log)
-        try:
-            from . import newnights
-            newnights.check(cfg, state, log)
-        except Exception as e:
-            log(f"count of new nights: {e!r}")
-        send_digest(cfg, state, log)
-        refresh_site(jobs, log)
+        from . import newnights
+        for what, step in (("finished jobs", lambda: notify_jobs(cfg, state, jobs, log)),
+                           ("retries", lambda: run_retries(cfg, state, jobs, log)),
+                           ("count of new nights", lambda: newnights.check(cfg, state, log)),
+                           ("daily summary", lambda: send_digest(cfg, state, log)),
+                           ("site", lambda: refresh_site(jobs, log))):
+            try:                              # one step that fails never stops the others
+                step()
+            except Exception as e:
+                log(f"{what}: {e!r}")
         from . import idle
         tests_first = cfg.get("tests_first") and idle.pending(state)
         if not tests_first:

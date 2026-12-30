@@ -35,6 +35,24 @@ class TestMarks(unittest.TestCase):
             # nothing is deleted: the candidate is still in the run's table
             self.assertEqual(list(Table.read(root / "r1" / "candidates.ecsv")["id"]), [1, 2, 3])
 
+    def test_damaged_marks_are_never_overwritten(self):
+        """2026-12-30: one new mark on a damaged notes.json wiped all earlier marks of that search."""
+        from hunt import dashboard as D
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(D, "DATA", Path(t)):
+            d = _run(Path(t) / "runs", "r1", [1, 2, 3], junk=[2])
+            self.assertEqual(set(D.save_note("r1", 3, "keep", "")), {"2", "3"})
+            D.save_note("r1", 3, "", "")
+            D.save_note("r1", 2, "", "")
+            D.save_note("r1", 1, "artefact", "")                      # from an empty list again
+            with mock.patch.object(Path, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                D.save_note("r1", 3, "keep", "")
+            self.assertEqual(marks.junk_ids("r1", Path(t) / "runs"), {1})      # stopped halfway: the old file stays
+            damaged = (d / "notes.json").read_text()[:-5]
+            (d / "notes.json").write_text(damaged)
+            with self.assertRaises(ValueError):
+                D.save_note("r1", 3, "keep", "")
+            self.assertEqual((d / "notes.json").read_text(), damaged)
+
     def test_followup_skips_junk(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)

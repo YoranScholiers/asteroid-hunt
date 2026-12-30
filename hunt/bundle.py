@@ -9,7 +9,10 @@ What never goes in: images, views/ (private pictures), log files, anything outsi
 Both ends check a bundle the same way (check()): plain names only, fixed extensions, size and count limits.
 """
 import io
+import json
 import re
+import shutil
+import time
 import zipfile
 from pathlib import Path
 
@@ -28,6 +31,29 @@ class BadBundle(ValueError):
 FLAGS = {"ARCHIVED"}                   # marker files without extension (an archived run must stay archived)
 
 
+def finished(run_dir):
+    """A search that ran to the end: run.json with its finish time, or (older runs, before 2026-12-15, which have no
+    finish time) run.json plus candidates.ecsv (user, 2026-12-18: such runs were searched again and overwritten).
+    A search that was cut off still has the 'incomplete' run.json from its start, whatever else is there."""
+    d = Path(run_dir)
+    try:
+        info = json.loads((d / "run.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return info.get("status") != "incomplete" and (bool(info.get("finished")) or (d / "candidates.ecsv").exists())
+
+
+def set_aside(run_dir, why):
+    """Move a run folder to runs_superseded/<date>_<why>/ (never deleted). Returns the new place."""
+    d = Path(run_dir)
+    dest = d.parent.parent / "runs_superseded" / f"{time.strftime('%Y-%m-%d')}_{why}" / d.name
+    if dest.exists():
+        dest = dest.with_name(f"{d.name}_{time.strftime('%H%M%S')}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    d.rename(dest)
+    return dest
+
+
 def _wanted(rel):
     p = Path(rel)
     if rel in FLAGS:
@@ -39,7 +65,7 @@ def _wanted(rel):
 def make(run_dir):
     """Zip the results of one run folder. Returns bytes."""
     run_dir = Path(run_dir)
-    if not RUN.match(run_dir.name) or not (run_dir / "run.json").is_file():
+    if not RUN.match(run_dir.name) or not finished(run_dir):
         raise BadBundle(f"not a finished run folder: {run_dir.name}")
     files = []
     for p in sorted(run_dir.iterdir()):
@@ -92,13 +118,14 @@ def check(data_or_file):
 def extract(data_or_file, runs_dir, origin=None):
     """Write a checked bundle to runs_dir/<run>/ if that folder does not exist yet. Returns the run name, or None
     if the run is already there (e.g. this PC made it itself). origin: dict noted in <run>/ORIGIN.json."""
-    import json
     run, members = check(data_or_file)
     dest = Path(runs_dir) / run
     if dest.exists():
         return None
     tmp = Path(runs_dir) / f".incoming-{run}"
-    tmp.mkdir(parents=True, exist_ok=False)
+    if tmp.exists():                          # our own half-unpacked copy, from a stop or a full disk
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
     src = io.BytesIO(data_or_file) if isinstance(data_or_file, (bytes, bytearray)) else data_or_file
     with zipfile.ZipFile(src) as z:
         for n in members:

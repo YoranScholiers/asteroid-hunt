@@ -58,6 +58,7 @@ class Nights(TempCase):
             d = self.tmp / "runs" / f"decam_{night}_{ra}_{dec}_c{ccd}"
             d.mkdir(parents=True)
             (d / "candidates.ecsv").write_text("")
+            (d / "run.json").write_text("{}")
 
     def tick(self, day=None):
         A._save(A.STATE, dict(A._load(A.STATE, {})))
@@ -86,6 +87,27 @@ class TestChoice(Nights):
         self.seq(*[row(n) for n in NORTH], row("2020-05-01", 200., -5.))
         self.tick()
         self.assertEqual(self.listed(), ["2020-05-01"])
+        # cut off after it wrote its list (2026-12-30): not finished
+        (self.tmp / "runs" / "decam_2015-02-07_150.1_+2.2_c27" / "run.json").write_text('{"status": "incomplete"}')
+        self.assertNotIn("2015-02-07_150.1_+2.2_c27", A._all_done())
+
+    def test_night_whose_worker_died_twice_frees_its_place(self):
+        """2026-12-30: such a unit was never reported, and took a place of every day after."""
+        r, clock = row("2020-01-01", 20., -5.), [time.time()]
+        self.L.now = lambda: clock[0]
+        self.seq(r)
+        self.assertEqual(self.tick(), 1)
+        for _ in range(2):
+            self.L.claim("laptop")
+            clock[0] += 4 * 3600
+        self.assertIsNone(self.L.claim("pc"))
+        told = []
+        with mock.patch.object(W, "STATE", self.tmp / "st.json"):
+            W.collect(self.cfg, lambda m: None, plan_failed=A.PLAN.with_suffix(".failed"), tell=told.append)
+            W.collect(self.cfg, lambda m: None, plan_failed=A.PLAN.with_suffix(".failed"), tell=told.append)
+        self.assertEqual(len(told), 1)
+        self.assertIn("claim expired", told[0])
+        self.assertEqual(self.tick("2026-12-26"), 0)
 
     def test_short_nights_give_their_place_away(self):
         self.lists = {"2016-03-10": images("2016-03-10", 6, "z") + images("2016-03-10", 15, "N9"),

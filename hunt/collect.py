@@ -11,6 +11,7 @@ over all machines.
 """
 import json
 import re
+import time
 import urllib.request
 from pathlib import Path
 
@@ -66,31 +67,67 @@ def last_event(cfg, key):
     return h[-1]["event"] if h else None
 
 
-def collect(cfg, log=print, plan_failed=None):
-    """Fetch new result bundles into /data/runs (skipping runs this PC already has). Failed units are written to
-    the plan's .failed file (so the autopilot skips them like failed decam-batch units). Returns the list of
-    new run names (imported or already here)."""
+RETRY_S = 3600                   # a result that could not be collected is tried again after this long ...
+GIVE_UP = 24                     # ... and the user is told when it failed this often
+BUSY_S = 6 * 3600                # an unfinished search here that changed this recently may still be running
+
+
+def _changed(d):
+    return max((p.stat().st_mtime for p in (d, *d.iterdir()) if p.exists()), default=0)
+
+
+def _fetch(w, res, log):
+    """One result bundle into /data/runs. False: not now (the same search may be running on this PC)."""
+    from . import bundle
+    run, ours = res["run"], RUNS / res["run"]
+    if ours.exists() and bundle.finished(ours):
+        log(f"work server: {run} (from {res['worker']}) is already here")
+        return True
+    if ours.exists() and time.time() - _changed(ours) < BUSY_S:
+        log(f"work server: {run} (from {res['worker']}) waits: the same search may be running here")
+        return False
+    data = _post(w, "result", {"id": res["id"]}, raw=True, timeout=600)
+    if bundle.check(data)[0] != run:
+        raise bundle.BadBundle("another run than announced")
+    if ours.exists():
+        log(f"work server: our unfinished {run} moved to {bundle.set_aside(ours, 'unfinished')}")
+    bundle.extract(data, RUNS, origin=dict(worker=res["worker"], unit=res["key"], result=res["id"]))
+    log(f"work server: {run} collected from {res['worker']} ({len(data) // 1024} kB)")
+    return True
+
+
+def collect(cfg, log=print, plan_failed=None, tell=lambda msg: None):
+    """Fetch new result bundles into /data/runs (skipping searches this PC already finished; an unfinished one of ours
+    is moved aside). One that can't be collected waits in the state file and never holds up the others. Failed units are
+    written to the plan's .failed file (so the autopilot skips them like failed decam-batch units). tell: called with
+    a line for the daily summary. Returns the list of new run names (imported or already here)."""
     from . import bundle
     w = _cfg(cfg)
     if not w:
         return []
     st = json.loads(STATE.read_text()) if STATE.exists() else {}
-    since = float(st.get("since", 0))
+    since, now = float(st.get("since", 0)), time.time()
     r = _post(w, "results", {"since": since})
-    new = []
-    for res in r.get("results", []):
-        run = res["run"]
-        if not bundle.RUN.match(run):
-            continue
-        if (RUNS / run).exists():
-            log(f"work server: {run} (from {res['worker']}) is already here")
-        else:
-            data = _post(w, "result", {"id": res["id"]}, raw=True, timeout=600)
-            got = bundle.extract(data, RUNS, origin=dict(worker=res["worker"], unit=res["key"], result=res["id"]))
-            log(f"work server: {run} collected from {res['worker']} ({len(data) // 1024} kB)" if got else
-                f"work server: {run} appeared meanwhile; kept ours")
-        new.append(run)
+    new, waiting = [], []
+    for res in st.get("waiting", []) + r.get("results", []):
         since = max(since, float(res["added"]))
+        if not bundle.RUN.match(res["run"]):
+            continue
+        if now < res.get("next", 0):
+            waiting.append(res)
+            continue
+        tries = res.get("tries", 0)
+        try:
+            if _fetch(w, res, log):
+                new.append(res["run"])
+                continue
+        except Exception as e:
+            tries += 1
+            log(f"work server: {res['run']} could not be collected (try {tries}): {e!r}")
+            if tries >= GIVE_UP:
+                tell(f"the result of a search from {res['worker']} could not be collected, I stopped trying: {res['run']}")
+                continue
+        waiting.append(dict(res, tries=tries, next=now + RETRY_S))
     for f in r.get("failed", []):
         m = UNIT_KEY.match(f.get("key", ""))
         if m and plan_failed is not None:
@@ -99,9 +136,11 @@ def collect(cfg, log=print, plan_failed=None):
                     for _ in range(2):
                         fh.write(f"{m['nk']}_c{int(c):02d}\tnight\twork server: {(f.get('error') or '')[:200]}\n")
         log(f"work server: unit {f.get('key')} failed: {f.get('error')}")
+        tell(f"work list: gave up on {f.get('key')} ({f.get('error') or 'no reason given'})")
         since = max(since, float(f.get("ended") or 0))
-    st["since"] = since
-    STATE.write_text(json.dumps(st))
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(dict(st, since=since, waiting=waiting)))
+    tmp.replace(STATE)
     return sorted(set(new))
 
 

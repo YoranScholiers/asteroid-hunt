@@ -57,10 +57,16 @@ if ! current asteroid-hunt/kbmod:latest "${inputs_big[@]}"; then
   big=1
 fi
 
-# restart the dashboard if it started before the last change to the code it runs
+# restart the dashboard if the code it runs changed since the commit it was last started with (noted like the images);
+# without that note: if this clone got new commits after the dashboard started. (The time of a commit says nothing:
+# yesterday's commit can be pulled today, long after the dashboard started.)
+old_code() {
+  local noted; noted=$(grep "^dashboard " "$state" | cut -d' ' -f2)
+  if [ -n "$noted" ] && git cat-file -e "$noted^{commit}" 2>/dev/null; then ! git diff --quiet "$noted" HEAD -- hunt config; return; fi
+  [ "$(stat -c %Y .git/logs/HEAD 2>/dev/null || date +%s)" -gt "$started" ]
+}
 started=$(date -d "$(docker inspect -f '{{.State.StartedAt}}' asteroid-hunt-dashboard 2>/dev/null || echo 1970-01-01)" +%s)
-changed=$(git log -1 --format=%ct -- hunt config)
-if [ "$big" = 1 ] || [ "${changed:-0}" -gt "$started" ]; then
+if [ "$big" = 1 ] || old_code; then
   if [ "$now" = 0 ]; then
     token=$(grep -E '^JUPYTER_TOKEN=' .env | cut -d= -f2-)
     [ "$check" = 1 ] || busy() {
@@ -74,8 +80,10 @@ if [ "$big" = 1 ] || [ "${changed:-0}" -gt "$started" ]; then
   fi
   echo "== restarting the dashboard"
   if [ "$big" = 1 ]; then dc up -d dashboard; else dc restart dashboard; fi
+  note dashboard
   sleep 5
 else
+  note dashboard
   echo "dashboard already runs the latest code"
 fi
 if [ -n "$(docker ps -aq -f name='^asteroid-hunt-worker$')" ]; then
