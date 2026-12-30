@@ -87,6 +87,10 @@ KINDS = {
              "Runs a search on images we already have.",
              "To test the search program itself.",
              "Kept apart from the real results. " + NOTHING),
+    "again": ("Search old images again with the improved search",
+              "Repeats a few old searches on images we already have, and lists only what the old ones did not find.",
+              "The search now also finds asteroids it used to miss. It runs when there are no new nights to search.",
+              "New leads are kept in a separate list; the old results stay as they are. " + NOTHING),
     "followup": ("Follow-up",
                  "Looks for our unknown leads in images of other nights, one small piece at a time.",
                  "A lead that is seen again on another night is much more likely to be real.",
@@ -158,7 +162,7 @@ KINDS = {
 }
 COMMANDS = {        # the kind of every dashboard command; the searches are told apart by purpose() below
     "run": "search", "decam-run": "search", "cfht-run": "search", "decam-night": "search", "batch": "search",
-    "decam-batch": "search", "decam-multinight": "multi",
+    "decam-batch": "search", "decam-multinight": "multi", "decam-again": "again",
     "followup-next": "followup", "decam-recover": "followup", "decam-followup": "followup", "decam-autofollow": "followup",
     "followup-queue": "queue", "followup-recheck": "recheck", "mpc-check": "known", "link": "link",
     "ades-link": "drafts", "ades": "draft", "orbit": "orbit", "revet": "revet", "flags": "flags",

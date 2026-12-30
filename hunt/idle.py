@@ -340,8 +340,9 @@ def kick(cfg, state, jobs, submit, log=print, runs_dir=RUNS, cache_check=cached,
         return "the GPU is in use"
     today = time.strftime("%Y-%m-%d", time.gmtime())
     used = state.setdefault("idle_jobs", {}).get(today, 0)
+    from . import again                               # no test due: repeat old searches, if there are no new nights
     if used >= cfg.get("idle_per_day", 48):
-        return "today's idle budget is used"
+        return again.kick(cfg, state, submit, log) or "today's idle budget is used"
     for t in ab_tasks(runs_dir) + prototype_tasks(runs_dir) + tasks(runs_dir):
         if attempts.get(t["key"], 0) >= MAX_ATTEMPTS or not cache_check(t, runs_dir):
             continue
@@ -351,7 +352,7 @@ def kick(cfg, state, jobs, submit, log=print, runs_dir=RUNS, cache_check=cached,
         state["idle_jobs"] = dict(sorted(state["idle_jobs"].items())[-30:])
         log(f"idle work: queued {t['key']}")
         return f"queued {t['key']}"
-    return "no idle tests left (or none fully cached)"
+    return again.kick(cfg, state, submit, log) or "no idle tests left (or none fully cached)"
 
 
 def summarise(jobs, state, log=print):

@@ -86,6 +86,53 @@ class TestIdle(unittest.TestCase):
         st = dict(idle_jobs={time.strftime("%Y-%m-%d", time.gmtime()): 48})
         self.assertEqual(self._kick([], state=st)[1], [])
 
+    def test_old_searches_are_repeated_only_without_new_nights(self):
+        """User, 2026-12-30: repeat all old searches when the day's limit leaves no new nights."""
+        import time
+        from hunt import again
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        out = Path(tempfile.mkdtemp())
+        with mock.patch.object(again, "OUT", out):
+            names = again.todo(self.root, cached=lambda d, c: True)
+            self.assertEqual(names, ["decam_a_c28", "decam_c_c28", "decam_d_c28", "decam_a_c28_mba"])   # slow first; no
+            #                                                                         scramble, no archived run
+            make_run(self.root, "decam_f_c28", night="2026-12-30", keep_movers=True, mid_start=True)    # today's method
+            again._save("decam_a_c28", dict(done=1.0))
+            again._save("decam_c_c28", dict(tries=again.MAX_TRIES))
+            self.assertEqual(again.todo(self.root, cached=lambda d, c: True), ["decam_d_c28", "decam_a_c28_mba"])
+            self.assertEqual(again.todo(self.root, cached=lambda d, c: False), [])
+            used = dict(idle_jobs={day: 48})                            # no test due
+            with mock.patch.object(again, "todo", return_value=["decam_d_c28"]):
+                self.assertEqual(self._kick([], state=dict(used))[1], [])                        # new nights: nothing
+                st = dict(used)
+                again.note_new_nights(st, "today's nights are used")
+                sub = self._kick([], state=st)[1]
+                self.assertEqual([s[0] for s in sub], ["decam-again"])
+                self.assertTrue(sub[0][2].startswith("[idle]"))         # so it never holds up new nights
+                self.assertEqual(self._kick([], state=dict(st), cfg=dict(reruns=False))[1], [])
+                st["no_new_nights"]["t"] -= 4 * 3600                    # an old word doesn't count
+                self.assertEqual(self._kick([], state=st)[1], [])
+
+    def test_only_new_leads_of_a_repeat(self):
+        from astropy.table import Table
+        from hunt import again
+
+        def table(*rows):
+            return Table(rows=[dict(id=n + 1, status=s, ra_mid=10 + ra / 3600, dec_mid=0.0, mjd_mid=60000.0 + h / 24, lh=20.0,
+                                    ra_rate=3600 * 0.001, dec_rate=0.0, known=k, alias_of=a)
+                               for n, (s, ra, h, k, a) in enumerate(rows)])
+        v = 3.6                                                         # arcsec/h
+        old = table(("PASS", 0, 0, "", 0), ("low", 100, 0, "", 0), ("KNOWN", 200, 0, "2000 AA1", 0),
+                    ("PASS", 900, 0, "", 0), ("KNOWN", 950, 0, "2000 BB2", 0))
+        new = table(("PASS", 2 * v, 2, "", 0),                          # the old lead, two hours later
+                    ("PASS", 100, 0, "", 0), ("UNCHECKED", 300, 0, "", 0), ("PASS", 400, 0, "", 3), ("low", 500, 0, "", 0),
+                    ("KNOWN", 204, 0, "2000 AA1", 0), ("PASS", 208, 0, "", 0))      # a piece of a known one's smear
+        self.assertEqual(again.new_leads([old], new), [(1, "low"), (2, "")])
+        self.assertEqual(again.not_again(old, new), (["2000 BB2"], [4]))
+        self.assertEqual(again.new_leads([old, table(("PASS", 300, 0, "", 0))], new), [(1, "low")])   # another search had it
+        self.assertEqual([again.beside_known(new, i) for i in (1, 6)], ["", "2000 AA1"])
+        self.assertEqual(again.new_leads([old[:0]], new[:0]), [])
+
     def test_failed_twice_is_skipped(self):
         state = {}
         lab = "[idle] false-alarm test (scrambled times) decam_a_c28_mba key=scramble:decam_a_c28_mba"

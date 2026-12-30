@@ -9,6 +9,7 @@
   link                          link candidates of different nights
   decam-recover                 forced search for a run's candidates on other nights / in other filters
   mpc-check                     JPL sb_ident + MPC near-duplicate check (automatic after real searches)
+  decam-again                   repeat old DECam searches with today's search and list what is new (hunt/again.py)
   decam-multinight              PROTOTYPE: several cached nights of one CCD searched together (distant objects)
   views                         pictures of what a search saw (difference images, signal map, per-candidate GIFs)
   status-page                   public status page: progress only, from allow-listed fields
@@ -1661,6 +1662,7 @@ def main(argv=None):
     ex.add_argument("--out", default="/data/site")
     ex.set_defaults(func=lambda a: __import__("hunt.export", fromlist=["export"]).export(a.out))
 
+    __import__("hunt.again", fromlist=["add_parser"]).add_parser(sub)
     __import__("hunt.multinight", fromlist=["add_parser"]).add_parser(sub, _search_opts)
 
     sp = sub.add_parser("status-page", help="write the public status page now (site/status.html + status.json); "

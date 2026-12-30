@@ -34,7 +34,7 @@ TOKEN = os.environ.get("DASHBOARD_TOKEN") or os.environ.get("JUPYTER_TOKEN") or 
 ALLOWED_CMDS = {"orbit", "run", "revet", "plan", "batch", "ades", "decam-pointings", "decam-run", "decam-plan",
                 "decam-batch", "link", "decam-recover", "mpc-check", "flags", "export-site", "ades-link",
                 "cfht-index", "cfht-sequences", "decam-followup", "decam-autofollow", "followup-next", "followup-queue", "followup-recheck", "cfht-run", "colour-image", "photcal",
-                "autopilot", "decam-multinight", "views", "decam-night"}
+                "autopilot", "decam-multinight", "views", "decam-night", "decam-again"}
 # Job kinds (BOINC-style, user 2026-12-14): what a job may wait on. "download" = may fetch images from an archive
 # (slow: NOIRLab is tape-backed), "network" = small lookups only (JPL/MPC/catalogues), "local" = data on disk only.
 JOB_KINDS = {
@@ -43,7 +43,7 @@ JOB_KINDS = {
                  "photcal", "ades", "ades-link"},
     "network": {"mpc-check", "revet", "autopilot", "followup-recheck"},
     "local": {"orbit", "link", "flags", "export-site", "cfht-sequences", "followup-queue",
-              "decam-multinight", "views"},       # cached images only (it refuses to download)
+              "decam-multinight", "views", "decam-again"},       # cached images only (it refuses to download)
 }
 
 

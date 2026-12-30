@@ -121,6 +121,9 @@ to operate the project and the rules that are not in the README. Private/infra n
   ignores links with an archived run): on 2026-12-15 prototype runs got linked and sent 11 'object on several nights'
   pings. An idle task that finishes without writing a run (fast search on a night with only long exposures) is
   marked done and not queued again (it looped 34 times that night).
+- **Old searches are repeated** (user, 2026-12-30; `hunt/again.py`, `decam-again`, docs/autopilot.md): once each, with today's
+  search, cached images only, by the idle work and ONLY when there are no new nights (state.json `no_new_nights`). Repeats
+  are `<run>_again`, ARCHIVED; old runs are never touched. New leads: /data/reruns/. Stack reuse: the user said no.
 - **What the search saw** (2026-12-14, `hunt/views.py`, OFF by default, user's wish): `--views` on decam-run/cfht-run/run/
   revet, or `views <run>` afterwards (DECam, cached images only, GPU lock, ~30 s + stack load) -> runs/<run>/views/:
   difference images, signal map (best score over the trial velocities per start spot, 8x8 binned on asteroid

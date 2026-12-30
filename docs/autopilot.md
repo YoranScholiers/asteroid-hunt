@@ -44,6 +44,21 @@ image list are cached. Rules: one at a time; only when no other job waits, a lan
 at most `idle_per_day` (config, default 48) a day; `idle_work: false` turns it off; a task that fails twice is
 skipped. Labels start with `[autopilot] [idle]`; the autopilot's hourly tick does not count idle jobs as busy.
 
+### Repeating the old searches (`decam-again`, hunt/again.py)
+
+Since 2026-12-30 a search also finds bright slow objects it used to hide, and objects that come onto the detector after the
+first image. Every older single-night DECam search is repeated once with today's search, from the images on disk only.
+It starts when no test is due and there are no new nights to search: the day's limit is used, the archive is out, or the
+plan is empty (`again.no_new_nights`, set by the hourly tick). Slow-object searches go first. One job does up to 5 searches
+and stops earlier when another job starts waiting. `reruns: false` in the config turns it off; a search that fails twice is
+skipped.
+
+The old search keeps its lead numbers, marks and follow-up. The repeat is written next to it as `<run>_again`, ARCHIVED.
+Compared by place at the same moment, only leads that no old search of those images had are kept: per search in
+`/data/reruns/<run>.json` (also: known asteroids gained and lost, old leads not seen again), all together in
+`/data/reruns/new_leads.ecsv` (private: it holds positions). The 40 strongest per search are compared with JPL and the MPC
+(`checked`). `near_known` names a known asteroid within 30": such a lead is often a piece of its smear. New leads are not linked or followed up automatically; the daily summary counts them.
+
 ### Prototype search kinds (validated on cached images first)
 
 Before the tests above, the idle list runs two new search kinds on every cached night. Their runs are written

@@ -902,9 +902,12 @@ def _tick(log, dry):
         _save(STATE, state)
         return
     from . import budget
+    from .again import note_new_nights     # old searches are repeated while there are no new nights
     pause = budget.pause_until(state)      # by hand, or after an archive outage in any job on any computer
     if pause and now < datetime.fromisoformat(pause):
         log(f"paused until {pause}")
+        if state.get("pause_until", "") < now.isoformat():   # the archive is out; the user's own pause also stops the repeats
+            note_new_nights(state, "the archive is out")
         _save(STATE, state)
         return
     st = os.statvfs(str(DATA))
@@ -939,11 +942,13 @@ def _tick(log, dry):
     budget = cfg["nights_per_day"] - used
     if budget <= 0:
         log(f"daily budget used ({used} nights today)")
+        note_new_nights(state, "today's nights are used")
         _save(STATE, state)
         return
     camps = rank(cfg, exclude=_skip(cfg, state))
     if not camps:
         log("nothing left in the plan")
+        note_new_nights(state, "nothing left in the plan")
         _save(STATE, state)
         return
     t = write_plan(camps)
@@ -963,6 +968,7 @@ def _tick(log, dry):
             break
     if not top:
         log(f"{budget} place(s) left today, too few for the next field: it waits for tomorrow")
+        note_new_nights(state, "today's nights are used")
         _save(STATE, state)
         return
     first = camps[0]
@@ -988,6 +994,7 @@ def _tick(log, dry):
             submit("decam-batch", [str(PLAN), "--top", str(top), "--ccds", str(cfg["ccds"])], label)
     if not dry:
         queued[today] = used + n
+        note_new_nights(state, "")
     state["nights_queued"] = dict(sorted(state["nights_queued"].items())[-30:])
     log(f"queued decam-batch --top {top}: {label}")
     _save(STATE, state)
