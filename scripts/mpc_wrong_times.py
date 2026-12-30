@@ -15,7 +15,6 @@ from pathlib import Path
 
 import numpy as np
 from astropy.table import Table
-from astropy.time import Time
 
 from hunt import mpc
 
@@ -28,7 +27,7 @@ def wrong(run):
     f = next(iter(sorted((run / "cands").glob("*_astrometry.csv"))), None)
     if f is None:
         return None
-    images = Time([e["date"].rstrip("Z") for e in json.loads((run / "exposures.json").read_text())]).mjd
+    images = mpc.image_times(run)
     t = np.asarray(Table.read(f)["mjd"], float)
     return float(np.mean(np.min(np.abs(t[:, None] - images[None]), axis=1) * 86400 > 60)) if len(images) and len(t) else None
 
@@ -52,7 +51,7 @@ def main(apply=False, runs=RUNS):
         n += 1
         if not (d / "ARCHIVED").exists():
             leads += len(new)
-            positions += sum(len(mpc.image_positions(d, Table.read(d / "cands" / f"{i:04d}_astrometry.csv"))) for i in new)
+            positions += sum(len(mpc.image_positions(d, Table.read(d / "cands" / f"{i:04d}_astrometry.csv"))[0]) for i in new)
         if apply:
             shutil.copy2(d / "mpc_check.ecsv", d / "mpc_check.ecsv.bak-times")
             mpc._replace(m, d / "mpc_check.ecsv")

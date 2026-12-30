@@ -1060,6 +1060,24 @@ def remember(sights, label, mem):
     tmp.replace(ALERTED)
 
 
+def _discovery_checked(run, info):
+    """Leads whose own (first) night has an answer from JPL and the MPC, and nothing like them in it."""
+    checks = info.get("mpc_check") or {}
+    discovery_checked = set()
+    checked_later = {int(i) for p in info.get("mpc_check_partial") or [] for i in p["ids"]}      # hunt/idcheck.py
+    if (checks.get("jpl_ok") and checks.get("cnd_ok")) or checked_later:
+        candidates = Table.read(RUNS / run / "candidates.ecsv")
+        discovery_checked = {int(r["id"]) for r in candidates if _name(r, "mpc_dup") == "0"
+                             and not _name(r, "jpl_possible")}
+        if not (checks.get("jpl_ok") and checks.get("cnd_ok")):
+            discovery_checked &= checked_later
+        table = RUNS / run / "mpc_check.ecsv"
+        if table.exists():                  # an answer to a question about the wrong moment is none (mpc.answered)
+            from .mpc import answered
+            discovery_checked &= answered(Table.read(table))
+    return discovery_checked
+
+
 def summary(run, t, new):
     """What the follow-up showed, for the notifications: new pairs (fully checked or not), leads found again that
     turned out to be identified (validation), controls, and leads that got no follow-up image.
@@ -1077,15 +1095,7 @@ def summary(run, t, new):
     rates = lead_rates(run)
     info = json.loads((RUNS / run / "run.json").read_text())
     night0, filt0 = info.get("night"), disc_filter(run)
-    checks = info.get("mpc_check") or {}
-    discovery_checked = set()
-    checked_later = {int(i) for p in info.get("mpc_check_partial") or [] for i in p["ids"]}      # hunt/idcheck.py
-    if (checks.get("jpl_ok") and checks.get("cnd_ok")) or checked_later:
-        candidates = Table.read(RUNS / run / "candidates.ecsv")
-        discovery_checked = {int(r["id"]) for r in candidates if _name(r, "mpc_dup") == "0"
-                             and not _name(r, "jpl_possible")}
-        if not (checks.get("jpl_ok") and checks.get("cnd_ok")):
-            discovery_checked &= checked_later
+    discovery_checked = _discovery_checked(run, info)
     complete_of = {cid: cid in discovery_checked and fully_checked(t, cid, nights, rates.get(cid), filt0)
                    for cid, nights in new.items()}
     # fully checked leads first: one object with two leads, one checked and one not, gets one (urgent) alert

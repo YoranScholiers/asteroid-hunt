@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 from astropy.table import Table
+from astropy.time import Time
 
 from helpers import TempCase
 from hunt import mpc as M, provenance as P
@@ -107,16 +108,15 @@ class ChosenIds(TempCase):
     def test_grouped_images_are_asked_at_the_time_of_an_image(self):
         """2026-12-30: four images per epoch, 3 min apart: the mean time is 90 s from every image, so the MPC (60 s) could
         never say 'reported'. Such old answers count as not given."""
-        from astropy.time import Time
         images = 51545.0 + np.arange(12) * 180 / 86400
         (self.run / "exposures.json").write_text(json.dumps([dict(date=Time(m, format="mjd").isot + "Z") for m in images]))
         epochs = images.reshape(3, 4).mean(axis=1)
         for i in range(1, N + 1):
             Table(dict(mjd=epochs, ra=(359.999 + (epochs - epochs[1]) * 10) % 360, dec=[0.] * 3)).write(
                 self.run / "cands" / f"{i:04d}_astrometry.csv", format="ascii.csv", overwrite=True)
-        got = M.image_positions(self.run, Table.read(self.run / "cands" / "0001_astrometry.csv"))
-        self.assertTrue(np.allclose([g[0] for g in got], images[::2], atol=1e-7))
-        self.assertTrue(np.allclose([(g[1] - 359.999 + 180) % 360 - 180 for g in got], (images[::2] - epochs[1]) * 10, atol=1e-5))
+        got, right = M.image_positions(self.run, Table.read(self.run / "cands" / "0001_astrometry.csv"))
+        self.assertTrue(right and np.allclose([g[0] for g in got], images, atol=1e-7))
+        self.assertTrue(np.allclose([(g[1] - 359.999 + 180) % 360 - 180 for g in got], (images - epochs[1]) * 10, atol=1e-5))
         asked = []
         real = M.obs80
         with patch.object(M, "obs80", side_effect=lambda d, m, *a: asked.append(m) or real(d, m, *a)):
@@ -130,9 +130,43 @@ class ChosenIds(TempCase):
         self.check(ids=[5])
         c, m, _ = self.state()
         self.assertEqual(len(M.unanswered(c, m)), N - 1)
+        from hunt import followup as F                                  # and no alert may say "every check answered"
+        self.patch(F, "RUNS", self.tmp)
+        self.assertEqual(F._discovery_checked(self.run.name, self.state()[2]), {5})
         # one image per epoch: asked at the epochs, as before
         Table(dict(mjd=images[:5], ra=[1.] * 5, dec=[0.] * 5)).write(self.run / "cands" / "0002_astrometry.csv", overwrite=True)
-        self.assertEqual(len(M.image_positions(self.run, Table.read(self.run / "cands" / "0002_astrometry.csv"))), 5)
+        self.assertEqual(len(M.image_positions(self.run, Table.read(self.run / "cands" / "0002_astrometry.csv"))[0]), 5)
+
+    def test_every_image_is_within_reach_of_a_question(self):
+        track = lambda t: Table(dict(mjd=t, ra=[1.] * len(t), dec=[0.] * len(t)))                       # noqa: E731
+        for step, name, exptime, questions in ((90, "c4d_1", 60, 6), (30, "c4d_1", 20, 3), (400, "c4d_1", 300, 12), (400, "2360038p", 300, 12)):
+            mid = 51545.0 + np.arange(12) * step / 86400
+            start = mid - (0 if name.startswith("c4d") else exptime / 2 / 86400)                       # CFHT lists the start
+            (self.run / "exposures.json").write_text(json.dumps(
+                [dict(name=name, exptime=exptime, date=Time(m, format="mjd").isot) for m in start]))
+            got, right = M.image_positions(self.run, track(mid.reshape(6, 2).mean(axis=1)))
+            asked = np.array([g[0] for g in got])
+            self.assertEqual((len(asked), right), (questions, True))
+            self.assertLess(np.max(np.min(np.abs(mid[:, None] - asked[None]), axis=1)) * 86400, 60)
+            self.assertEqual([g[0] for g in M.image_positions(self.run, track(mid))[0]], list(mid))     # one image per epoch
+        (self.run / "exposures.json").write_text("half a fi")
+        self.assertFalse(M.image_positions(self.run, track(mid))[1])
+        self.check()
+        self.assertFalse(self.state()[1].meta["image_times"])
+
+    def test_whole_check_keeps_answers_that_came_in_meanwhile(self):
+        a, b = self.lookups()
+        busy = []
+
+        def jpl(*x, **k):
+            if not busy:
+                busy.append(1)
+                M.check_run(self.run, ids=[205], log=lambda *x: None)
+            return [], {}
+        with b, patch.object(M, "sb_ident", side_effect=jpl):
+            M.check_run(self.run, log=lambda *x: None)
+        c, m, _ = self.state()
+        self.assertEqual((len(m), 205 in M.unanswered(c, m), 206 in M.unanswered(c, m)), (201, False, True))
 
     def test_whole_check_never_puts_an_old_list_back(self):
         """The run is searched again while JPL is thinking (Astra-style review, 2026-12-30)."""
