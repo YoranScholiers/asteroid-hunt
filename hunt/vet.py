@@ -242,15 +242,25 @@ def classify(c, lh_min, min_obs, near_mask_max=0.25, far_snr_min=None):
 
 # A track rejected ONLY for too few images with data and/or for running beside masked pixels gets a second look: a clear dot
 # (shape) that is strong enough passes after all. Chosen 2026-12-31 on saved searches (scripts/cuts_ab.py); off by default.
+# First test (50 fields, 2026-12-31): 25 extra false alarms, all on the cloudy, stripy 2019-07-05, none of them with dark sky all
+# around and above zero in 4 of 5 images; 98% of the extra fakes are. Hence the last two limits.
 SECOND_LH, SECOND_PSF, SECOND_OBS = 12.0, 0.7, (6, 0.3)      # signal, shape, images with data: at least 6 and 30%
+SECOND_POS, SECOND_BESIDE = 0.8, 0.18
 
 
 def second_look(c, n_epochs, lh_min=10.0):
     """After classify: c["second"] = passes only thanks to the second look; then c["pass"] is set too."""
     few = c["nobs"] >= max(SECOND_OBS[0], int(np.ceil(SECOND_OBS[1] * n_epochs)))
     c["second"] = bool(not c["pass"] and few and c["lh"] >= max(lh_min, SECOND_LH) and c["psf_corr"] >= SECOND_PSF
-                       and c["frac_pos"] >= 0.6 and 0.3 < c["mean_med_ratio"] < 3.0 and c["split_ok"])
+                       and c["frac_pos"] >= SECOND_POS and 0.3 < c["mean_med_ratio"] < 3.0 and c["split_ok"])
     c["pass"] = c["pass"] or c["second"]
+    return c
+
+
+def second_dot(c):
+    """After dot_check: a second look needs really dark sky around the dot; can't tell (NaN) = no."""
+    if c.get("second") and not c["beside"] <= SECOND_BESIDE:
+        c["second"] = c["pass"] = False
     return c
 
 

@@ -272,6 +272,7 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
             V.second_look(c, T, opts.lh_min)
         if c["pass"]:               # always measured (column `beside`), a cut only with --dot-check
             n_dot += not V.dot_check(st, c, cut=dot_cut)["dot_ok"]
+            V.second_dot(c)
         extra = not (c["pass"] or k < opts.max_report)
         if not extra or spare > 0:                # only keep stamps for what can end up in the report
             c["_st"], c["_mean"], c["_med"] = stp, mean, med

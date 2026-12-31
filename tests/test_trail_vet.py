@@ -86,10 +86,13 @@ class TestDotCheck(unittest.TestCase):
             return c["pass"], c["second"]
         self.assertEqual(look(), (True, True))                          # few images and beside a mask, but a clear dot
         self.assertEqual(look(nobs=30, near_mask=0.), (True, False))    # needed no second look
-        for k in (dict(lh=11.9), dict(psf_corr=0.69), dict(nobs=9), dict(frac_pos=0.5), dict(mean_med_ratio=4.), dict(lh_a=1.)):
+        for k in (dict(lh=11.9), dict(psf_corr=0.69), dict(nobs=9), dict(frac_pos=0.79), dict(mean_med_ratio=4.), dict(lh_a=1.)):
             self.assertEqual(look(**k), (False, False), k)
         c = vet.second_look(vet.classify(dict(ok, nobs=5), 10.0, 4, far_snr_min=5.0), 8)
         self.assertFalse(c["pass"])                                     # never on fewer than 6 images
+        for beside, second, want in ((0.1, True, True), (0.3, True, False), (np.nan, True, False), (0.3, False, True)):
+            c = vet.second_dot({"pass": True, "second": second, "beside": beside})
+            self.assertEqual(c["pass"], want)
 
     def test_seen_counts_only_images_with_data(self):
         t = np.arange(6) / 50

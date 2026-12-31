@@ -5,7 +5,7 @@
 Only the junk checks differ, so ONE search shows both ways: tracks that pass only thanks to the second look have second = 1.
 Per field: search + false-alarm test (shuffled image times) + depth test (300 fakes planted in the raw images), with today's
 search. By default fields that never had a false-alarm test: the limits were chosen on those that did. Cached images only;
-searches are written ARCHIVED (<run>_ab-second*).
+searches are written ARCHIVED (<run>_ab-second2*).
 """
 import argparse
 import json
@@ -21,9 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cloud_ab import RUNS, _bases, wait_for_memory   # noqa: E402
 from hunt import idle   # noqa: E402
+from hunt.newnights import _is_known   # noqa: E402
 
-OPTIONS = {"second": ["--keep-movers", "--mid-start", "--second-look"]}
-WAY = "_ab-second"
+OPTIONS = {"second2": ["--keep-movers", "--mid-start", "--second-look"]}
+WAY = "_ab-second2"      # "second" = the first test, without the limits on the sky around the dot (2026-12-31)
 
 
 def place(i):
@@ -35,7 +36,7 @@ def pick(slow, fast):
     for f in RUNS.glob("*_scrambled/run.json"):
         try:
             i = json.loads(f.read_text())
-            if WAY not in f.parent.name:
+            if "_ab-second" not in f.parent.name:
                 used.add(place(i))
         except (ValueError, KeyError, TypeError):
             pass
@@ -97,7 +98,7 @@ def counts(d):
     first = np.array((t["lh"] >= 10) & (t["nobs"] >= info["min_obs"]) & (t["psf_corr"] >= 0.5) & (t["frac_pos"] >= 0.6)
                      & (t["mean_med"] > 0.3) & (t["mean_med"] < 3) & half & mask & dot)
     name = np.array(t["known"], str)
-    names = set(name) - {"", "--"}
+    names = {n for n in set(name) if _is_known(n)}       # an empty column reads back as 0
     a = {n for n in names if (first & (name == n)).any()}
     b = {n for n in names if (second & dot & (name == n)).any()} - a
     lead = np.isin(np.array(t["status"], str), ["PASS", "UNCHECKED", "REPORTED"])
