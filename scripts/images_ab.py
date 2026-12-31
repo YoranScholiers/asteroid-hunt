@@ -19,11 +19,23 @@ from astropy.table import Table
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cloud_ab import RUNS, free_gb   # noqa: E402
-from hunt import idle   # noqa: E402
+from hunt import decam, idle   # noqa: E402
 from hunt.newnights import _is_known   # noqa: E402
 
-WAYS = {"n40": ["--max-exposures", "40"], "all": ["--max-exposures", "0", "--max-epochs-decam", "400"]}
+WAYS = ("n40", "all")
+LISTS = Path("/data/validation/images_ab")
 KINDS = {"": ("", []), "_scramble": ("_scramble_scrambled", ["--scramble"]), "_inj": ("_inj_inj300", ["--inject", "300"])}
+
+
+def image_list(b, way):
+    """File with the images of one way: all usable ones of the night, or 40 of them spread over it as a normal fast pass takes them."""
+    ex = decam.usable(json.loads((RUNS / b / "exposures.json").read_text()), 60, log=lambda m: None)
+    if way == "n40" and len(ex) > 40:
+        ex = [ex[i] for i in np.linspace(0, len(ex) - 1, 40).astype(int)]
+    LISTS.mkdir(parents=True, exist_ok=True)
+    f = LISTS / f"{b}_{way}.json"
+    f.write_text(json.dumps(ex))
+    return f
 
 
 def run(names, need):
@@ -31,14 +43,14 @@ def run(names, need):
         i = json.loads((RUNS / b / "run.json").read_text())
         m = float(i["maglim_median"])
         base = ["--night", str(i["night"]), "--ra", str(i["ra"]), "--dec", str(i["dec"]), "--ccd", str(i["ccdnum"]),
-                "--exposures", str(RUNS / b / "exposures.json"), "--vmin-arcsec-h", "6", "--vmax-arcsec-h", "60", "--coarse-bin", "4",
+                "--max-epochs-decam", "400", "--vmin-arcsec-h", "6", "--vmax-arcsec-h", "60", "--coarse-bin", "4",
                 "--keep-movers", "--mid-start", "--offline", "--no-mpc-check", "--prototype", "--seed", "1"]
         for suf, (final, extra) in KINDS.items():
-            for way, opts in WAYS.items():
+            for way in WAYS:
                 stem = f"{b}_mba_ab-{way}"
                 if idle._done(RUNS, stem + final):
                     continue
-                a = base + opts + extra + ["--name", stem + suf]
+                a = base + ["--exposures", str(image_list(b, way))] + extra + ["--name", stem + suf]
                 if "--inject" in extra:
                     a += ["--inject-mag", f"{m - 0.8:.1f}", f"{m + 1.5:.1f}", "--inject-raw", "--inject-anywhere"]
                 while free_gb() < need:
@@ -65,12 +77,12 @@ def one(b, way):
 
 
 def half_depth(mag, ok):
-    """Magnitude where half of the fakes still pass (logistic fit)."""
+    """Magnitude where 50% of the fakes still pass (logistic fit; the bright end is below 100%, so not simply its middle)."""
     from scipy.optimize import curve_fit
     try:
         p, _ = curve_fit(lambda x, a, m, w: a / (1 + np.exp((x - m) / w)), mag, ok.astype(float), p0=(0.9, np.median(mag), 0.2),
                          bounds=([0.1, mag.min() - 1, 0.02], [1, mag.max() + 1, 1]))
-        return float(p[1])
+        return float(p[1] + p[2] * np.log(2 * p[0] - 1)) if p[0] > 0.5 else np.nan
     except RuntimeError:
         return np.nan
 

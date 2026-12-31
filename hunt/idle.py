@@ -38,7 +38,7 @@ FAST_RANGE = (40, 150)              # "/h, fast-mover search (overlaps the 6-60"
 # meant for the standard search)
 COPIED = ("vmin_arcsec_h", "vmax_arcsec_h", "max_exposures", "max_epochs_decam", "coarse_bin")
 STANDARD = dict(tol=2.0, tol_coarse=3.0, lh_coarse=6.0, n_refine=3000, lh_min=10.0, lh_report=6.0, max_report=400,
-                near_mask_max=None, min_obs_frac=0.5, max_seeing=3.5, max_epochs=0)
+                near_mask_max=None, min_obs_frac=0.5, max_seeing=3.5, max_epochs=0, second_look=False)
 
 
 def _same_method(s):

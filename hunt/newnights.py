@@ -30,6 +30,8 @@ def _is_known(x):
 
 def _strong(r, lh_min):
     """Would this track be a lead if it were unknown? The cuts of vet.classify that can be redone from the table."""
+    if "passed" in r.colnames:              # searches since 2026-12-31 say it themselves
+        return bool(r["passed"])
     from .vet import SPLIT_FRAC, SPLIT_NSIG
     half = all(float(r[f"lh_half{k}"]) >= min(float(r[f"exp_half{k}"]) - SPLIT_NSIG, SPLIT_FRAC * float(r[f"exp_half{k}"]))
                for k in (1, 2))

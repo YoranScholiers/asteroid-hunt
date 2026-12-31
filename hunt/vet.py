@@ -810,7 +810,8 @@ def write_outputs(outdir, stack, cands, meta_info, log=print, max_plots=60):
                          # first and last epoch with data under the track: it can enter late, leave early or be masked
                          mjd_first=round(float(stack.times[c["seen"][0]]), 6) if c.get("seen") else np.nan,
                          mjd_last=round(float(stack.times[c["seen"][1]]), 6) if c.get("seen") else np.nan,
-                         mean_med=round(c["mean_med_ratio"], 3), second=int(c.get("second", False)), beside=round(float(c.get("beside", np.nan)), 2)))
+                         mean_med=round(c["mean_med_ratio"], 3), passed=int(bool(c["pass"])), second=int(bool(c["pass"] and c.get("second"))),
+                         beside=round(float(c.get("beside", np.nan)), 2)))
         # per-epoch astrometry (pixel-level; good to ~1")
         Table(dict(mjd=stack.times, ra=sky.ra.deg, dec=sky.dec.deg,
                    x=c["track"][:, 0], y=c["track"][:, 1])).write(outdir / "cands" / f"{c['id']:04d}_astrometry.csv",

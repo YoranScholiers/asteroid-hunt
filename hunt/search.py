@@ -161,11 +161,12 @@ class PsiPhi:
         if half is None:
             half = str(device).startswith("cuda") and \
                 stack.sci.size * 8 > self.HALF_ABOVE * torch.cuda.get_device_properties(device).total_memory
-        self.dtype = torch.float16 if half else torch.float32
+        self.dtype, self.seconds = torch.float16 if half else torch.float32, 0.0
         self.T, self.H, self.W = stack.sci.shape
         self.zt = torch.tensor(stack.zt, dtype=torch.float32, device=device)
 
     def _make(self):
+        t0 = time.time()
         stack, device, (T, H, W) = self._stack, self.device, (self.T, self.H, self.W)
         self.psi = torch.empty((T, H, W), dtype=self.dtype, device=device)
         self.phi = torch.empty((T, H, W), dtype=self.dtype, device=device)
@@ -186,7 +187,7 @@ class PsiPhi:
             nodata = torch.from_numpy(~np.isfinite(stack.sci[t])).to(device)
             self.phi[t][nodata] = 0
             self.psi[t][nodata] = 0
-        self._stack = None
+        self._stack, self.seconds = None, time.time() - t0
 
     def curves(self, gx, gy):
         """gx, gy: (..., T) float pixel positions -> psi, phi (..., T); out-of-bounds -> 0."""

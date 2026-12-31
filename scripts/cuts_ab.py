@@ -90,6 +90,7 @@ def counts(d):
         return np.zeros(5, int)
     from hunt.vet import BESIDE_MAX
     info = json.loads((d / "run.json").read_text())
+    alias = np.array(t["alias_of"]) > 0             # a named piece of a stronger track is no find of its own
     second = np.array(t["second"]) == 1
     # a known object's row says KNOWN, not whether it passed: the normal checks again, from the table
     half = np.all([(t[f"lh_half{k}"] >= t[f"exp_half{k}"] - 3) | (t[f"lh_half{k}"] >= 0.3 * t[f"exp_half{k}"]) for k in (1, 2)], 0)
@@ -97,10 +98,11 @@ def counts(d):
     dot = ~(np.nan_to_num(np.array(t["beside"], float), nan=0) > BESIDE_MAX)
     first = np.array((t["lh"] >= 10) & (t["nobs"] >= info["min_obs"]) & (t["psf_corr"] >= 0.5) & (t["frac_pos"] >= 0.6)
                      & (t["mean_med"] > 0.3) & (t["mean_med"] < 3) & half & mask & dot)
+    first &= ~alias
     name = np.array(t["known"], str)
     names = {n for n in set(name) if _is_known(n)}       # an empty column reads back as 0
     a = {n for n in names if (first & (name == n)).any()}
-    b = {n for n in names if (second & dot & (name == n)).any()} - a
+    b = {n for n in names if (second & dot & ~alias & (name == n)).any()} - a
     lead = np.isin(np.array(t["status"], str), ["PASS", "UNCHECKED", "REPORTED"])
     return np.array([len(names), len(a), len(b), (lead & ~second).sum(), (lead & second).sum()])
 

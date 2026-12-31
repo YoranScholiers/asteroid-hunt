@@ -205,9 +205,7 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
             truth = inj.inject(st, opts.inject, mode, dist_range=(opts.dmin, opts.dmax), **_fake_opts(opts))
         log(f"injected {len(truth)} synthetic objects, mag {opts.inject_mag[0]}..{opts.inject_mag[1]}")
 
-    t = time.time()
     pp = S.PsiPhi(st)
-    timing["psiphi"] = time.time() - t
 
     cb = int(getattr(opts, "coarse_bin", 2) or 2)
     step = opts.tol_coarse * cb / 2 / baseline  # native px/day: tol_coarse/2 binned px of trail over the baseline
@@ -241,7 +239,9 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
                             **{f"ref{k}": r for k, (r, _, _) in enumerate(results)},
                             **{f"shifts{k}": sh for k, (_, sh, _) in enumerate(results)},
                             **{f"dist{k}": np.nan if d is None else d for k, (_, _, d) in enumerate(results)})
-    timing["search"] = time.time() - t
+    timing["psiphi"] = pp.seconds                   # made inside the search, after its coarse part
+    timing["search"] = time.time() - t - pp.seconds
+    st.info["refine_bits"] = 16 if "16" in str(pp.dtype) else 32
 
     t = time.time()
     cands = V.merge(results, st.zt)
