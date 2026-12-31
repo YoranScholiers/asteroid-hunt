@@ -268,6 +268,8 @@ def process_stack(st, mode, name, outdir, log, opts, reuse, T0, timing, ident, j
         m, stp, mean, med = V.metrics(st, c)
         c.update(m)
         V.classify(c, opts.lh_min, min_obs, near_mask_max=near_mask_max, far_snr_min=far_snr_min)
+        if getattr(opts, "second_look", False):
+            V.second_look(c, T, opts.lh_min)
         if c["pass"]:               # always measured (column `beside`), a cut only with --dot-check
             n_dot += not V.dot_check(st, c, cut=dot_cut)["dot_ok"]
         extra = not (c["pass"] or k < opts.max_report)
@@ -1403,6 +1405,9 @@ def _search_opts(p):
     g.add_argument("--dot-check", action=argparse.BooleanOptionalAction, default=None,
                    help="reject leads without dark sky around them: stripes, edges, uneven sky (default: on for "
                         "single-night DECam searches since 2026-12-27, off for the others, where it is not tested)")
+    g.add_argument("--second-look", action=argparse.BooleanOptionalAction, default=False,
+                   help="a clear, strong dot may pass with fewer images than normal or beside masked pixels (being A/B "
+                        "tested, off by default)")
     g.add_argument("--max-epochs", type=int, default=0)
     g.add_argument("--inject", type=int, default=0, help="inject N synthetic objects (recovery test)")
     g.add_argument("--inject-mag", type=float, nargs=2, default=[18.5, 22.5])

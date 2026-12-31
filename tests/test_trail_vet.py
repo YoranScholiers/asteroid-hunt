@@ -77,6 +77,20 @@ class TestDotCheck(unittest.TestCase):
         c = vet.dot_check(stack, {"track": np.full((6, 2), -500.0), "pass": True}, cut=True)
         self.assertTrue(c["pass"])                              # nothing to see: no objection
 
+    def test_second_look(self):
+        ok = dict(lh=20., nobs=10, psf_corr=0.9, frac_pos=0.9, mean_med_ratio=1.0, near_mask=0.9, far_epochs=2, far_snr=1., far_ratio=1.,
+                  lh_a=14., lh_b=14., exp_a=14., exp_b=14.)
+
+        def look(**k):
+            c = vet.second_look(vet.classify(dict(ok, **k), 10.0, 16, far_snr_min=5.0), 32)
+            return c["pass"], c["second"]
+        self.assertEqual(look(), (True, True))                          # few images and beside a mask, but a clear dot
+        self.assertEqual(look(nobs=30, near_mask=0.), (True, False))    # needed no second look
+        for k in (dict(lh=11.9), dict(psf_corr=0.69), dict(nobs=9), dict(frac_pos=0.5), dict(mean_med_ratio=4.), dict(lh_a=1.)):
+            self.assertEqual(look(**k), (False, False), k)
+        c = vet.second_look(vet.classify(dict(ok, nobs=5), 10.0, 4, far_snr_min=5.0), 8)
+        self.assertFalse(c["pass"])                                     # never on fewer than 6 images
+
     def test_seen_counts_only_images_with_data(self):
         t = np.arange(6) / 50
         sci = np.ones((6, 80, 80), np.float32)

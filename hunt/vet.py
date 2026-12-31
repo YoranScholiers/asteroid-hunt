@@ -240,6 +240,20 @@ def classify(c, lh_min, min_obs, near_mask_max=0.25, far_snr_min=None):
     return c
 
 
+# A track rejected ONLY for too few images with data and/or for running beside masked pixels gets a second look: a clear dot
+# (shape) that is strong enough passes after all. Chosen 2026-12-31 on saved searches (scripts/cuts_ab.py); off by default.
+SECOND_LH, SECOND_PSF, SECOND_OBS = 12.0, 0.7, (6, 0.3)      # signal, shape, images with data: at least 6 and 30%
+
+
+def second_look(c, n_epochs, lh_min=10.0):
+    """After classify: c["second"] = passes only thanks to the second look; then c["pass"] is set too."""
+    few = c["nobs"] >= max(SECOND_OBS[0], int(np.ceil(SECOND_OBS[1] * n_epochs)))
+    c["second"] = bool(not c["pass"] and few and c["lh"] >= max(lh_min, SECOND_LH) and c["psf_corr"] >= SECOND_PSF
+                       and c["frac_pos"] >= 0.6 and 0.3 < c["mean_med_ratio"] < 3.0 and c["split_ok"])
+    c["pass"] = c["pass"] or c["second"]
+    return c
+
+
 def sky_positions(stack, c):
     return stack.wcs.pixel_to_world(c["track"][:, 0], c["track"][:, 1])
 
@@ -786,7 +800,7 @@ def write_outputs(outdir, stack, cands, meta_info, log=print, max_plots=60):
                          # first and last epoch with data under the track: it can enter late, leave early or be masked
                          mjd_first=round(float(stack.times[c["seen"][0]]), 6) if c.get("seen") else np.nan,
                          mjd_last=round(float(stack.times[c["seen"][1]]), 6) if c.get("seen") else np.nan,
-                         mean_med=round(c["mean_med_ratio"], 3), beside=round(float(c.get("beside", np.nan)), 2)))
+                         mean_med=round(c["mean_med_ratio"], 3), second=int(c.get("second", False)), beside=round(float(c.get("beside", np.nan)), 2)))
         # per-epoch astrometry (pixel-level; good to ~1")
         Table(dict(mjd=stack.times, ra=sky.ra.deg, dec=sky.dec.deg,
                    x=c["track"][:, 0], y=c["track"][:, 1])).write(outdir / "cands" / f"{c['id']:04d}_astrometry.csv",
