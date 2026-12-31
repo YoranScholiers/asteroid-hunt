@@ -31,6 +31,7 @@ COLUMNS = ("lh", "nobs", "rate_arcsec_h", "psf_corr", "trail_px", "frac_pos", "n
 STEPS = (12, 14, 18)         # lh steps with a cut of their own; scores of different steps can't be compared
 
 log = logging.getLogger(__name__)
+SURE = 0.5                   # second look: a junk mark is doubted from this score on
 _lock = threading.Lock()
 _model = dict(stamp=None, v=None)
 _seen = {}                   # (run, id) -> (state of the files, score, likely junk?); score None = no opinion
@@ -129,20 +130,24 @@ def likely_junk(items):
     return {k for k, (_, junk) in said.items() if junk}, error
 
 
-def second_look(leads, items):
+def second_look(leads, items, weak=False):
     """The marked `leads` (dicts with run, id, mark, named) whose mark something contradicts (user, 2026-12-31), the
     strongest contradiction first: a junk mark on what turned out to be a known asteroid, a junk mark on what the checker
     calls real, a keep mark on what it calls junk. Each gets `score`. The checker learned from earlier marks, so it may
-    agree with a wrong mark: a mark that is not in this list is not proven right. Returns (leads, error or None)."""
+    agree with a wrong mark: a mark that is not in this list is not proven right.
+    "Not junk" is a weak hint (the cuts are far below 0.5: on the real marks half of the doubted junk marks scored under 0.15),
+    so junk marks below SURE are only counted, unless weak=True. Returns (leads, how many were only counted, error or None)."""
     said, error = opinions(items)
-    out = []
+    out, hints = [], 0
     for x in leads:
         x["score"], junk = said.get((x["run"], x["id"]), (None, False))
         against = x["score"] is not None and junk == (x["mark"] == "keep")
-        if x["named"] or against:
+        if against and not (x["named"] or weak or x["mark"] == "keep" or x["score"] >= SURE):
+            hints += 1
+        elif x["named"] or against:
             out.append(x)
     out.sort(key=lambda x: (not x["named"], -(x["score"] or 0) if x["mark"] == "artefact" else (x["score"] or 0) - 1))
-    return out, error
+    return out, hints, error
 
 
 def sort(leads, items):

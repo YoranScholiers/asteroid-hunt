@@ -224,12 +224,15 @@ class TestReviewPage(unittest.TestCase):
                     mock.patch.object(S, "scores", lambda F, X: np.array([real[f[0]] for f in F])), \
                     mock.patch.object(S, "stacks", lambda png: np.zeros((7, 25, 25))), \
                     mock.patch.object(S, "_load", lambda: (None, None, [None, 0.5, 0.5, 0.5])):
-                look = lambda: DB.eye_review(pile="second")
+                look = lambda **k: DB.eye_review(pile="second", **k)
                 q = look()
                 # a named asteroid first; 2 and 5 agree with the checker; it has no opinion on 6
                 self.assertEqual([(x["id"], x["mark"], x["named"], x["score"]) for x in q["leads"]],
                                  [(3, "artefact", "2015 CK86", 0.3), (4, "keep", "", 0.05), (1, "artefact", "", 0.9)])
-                self.assertEqual((q["total"], q["marks"]), (3, 6))
+                self.assertEqual((q["total"], q["marks"], q["hints"]), (3, 6, 0))
+                with mock.patch.object(S, "SURE", 0.95):                                 # 1 is only a weak hint then
+                    self.assertEqual(([x["id"] for x in look()["leads"]], look()["hints"]), ([3, 4], 1))
+                    self.assertEqual(([x["id"] for x in look(weak=True)["leads"]], look(weak=True)["hints"]), ([3, 4, 1], 0))
                 self.assertFalse({"ra_mid", "dec_mid"} & set(q["leads"][0]))
                 DB.save_note("r1", 1, "artefact", "streak", again=True)                  # still junk: settled
                 self.assertEqual([x["id"] for x in look()["leads"]], [3, 4])

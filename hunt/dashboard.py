@@ -394,7 +394,7 @@ def helpers_cached(max_age=60):
     return v
 
 
-def eye_review(limit=200, pile=""):
+def eye_review(limit=200, pile="", weak=False):
     """Leads still to look at by eye (user, 2026-12-16; dashboard Review page): unknown leads (PASS/UNCHECKED, no known
     match) of non-archived runs (no test searches, user, 2026-12-22) that have a picture and no label yet; newest night first, strongest first. Positions
     are not sent (the page only shows the picture and a few numbers). What the checker calls likely junk comes last
@@ -403,7 +403,7 @@ def eye_review(limit=200, pile=""):
     it still counts for the site, the follow-up and the links, and never as an example of real or junk.
     pile "second": junk and keep marks that the checker or an asteroid's name contradicts (user, 2026-12-31,
     leadsort.second_look), until they are marked again there. Marks from before the run's last search are left out: that
-    search may have renumbered its leads."""
+    search may have renumbered its leads. weak: also the junk marks that the checker only doubts a little."""
     from . import leadsort
     from .tablecache import table
     todo, n, n_unsure, items = [], 0, 0, []
@@ -455,8 +455,8 @@ def eye_review(limit=200, pile=""):
     todo.sort(key=lambda x: (x["night"], x["lh"]), reverse=True)
     if pile == "second":
         marks = n
-        todo, error = leadsort.second_look(todo, items)
-        return clean(dict(total=len(todo), marks=marks, order=dict(error=error), leads=todo[:limit]))
+        todo, hints, error = leadsort.second_look(todo, items, weak)
+        return clean(dict(total=len(todo), marks=marks, hints=hints, order=dict(error=error), leads=todo[:limit]))
     order = None if pile else leadsort.sort(todo, items)
     return clean(dict(total=n, unsure=n_unsure, order=order, leads=todo[:limit]))
 
@@ -1013,7 +1013,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/run/"):
             return self._send(200, run_detail(urllib.parse.unquote(path[len("/api/run/"):])))
         if path == "/api/review":
-            return self._send(200, eye_review(pile=(qs.get("pile") or [""])[0]))
+            return self._send(200, eye_review(pile=(qs.get("pile") or [""])[0], weak="weak" in qs))
         if path == "/api/review/picture.png":
             from .reviewpic import picture
             p = safe_path(f"runs/{qs['run'][0]}/cands/{int(qs['id'][0]):04d}.png")

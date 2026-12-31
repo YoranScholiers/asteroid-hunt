@@ -242,7 +242,8 @@ to operate the project and the rules that are not in the README. Private/infra n
   requirements-worker.lock). Missing or unreadable after a library update: normal order, and the page says so.
   Marks made since then are not independent of the checker (its opinion is shown): never score it on them.
 - **Second look at the marks** (user, 2026-12-31; `leadsort.second_look`, Review page `?pile=second`): J and K marks that the
-  checker contradicts, or J marks on what now has an asteroid's name, strongest first. Changes nothing by itself; marked again =
+  checker contradicts, or J marks on what now has an asteroid's name, strongest first; J marks scored below 0.5
+  (`leadsort.SURE`) only behind a link. Changes nothing by itself; marked again =
   `again: true` in notes.json, not offered again. Marks from before the run's last search are left out. The checker learned from
   earlier marks, so a mark that is not in the list is not proven right; `again` marks saw its score: never score or train on them.
 - **Phone alerts for two-night leads** (user, 2026-12-16): one ntfy push per lead (`followup._lead_alert`): plain title,

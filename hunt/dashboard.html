@@ -762,9 +762,9 @@ pages.review = async (app) => {
   // Look at leads one by one (user, 2026-12-16). J = junk (hidden from the site and the follow-up, data kept),
   // K = keep (looked at, fine), T = can't tell (saved, own pile), S = skip for now (not saved), U = undo the last mark.
   // Second look (user, 2026-12-31): marks that the checker or an asteroid's name contradicts; marking again settles it.
-  const pile = (location.hash.match(/pile=(unsure|second)/) || ["", ""])[1], second = pile === "second";
+  const pile = (location.hash.match(/pile=(unsure|second)/) || ["", ""])[1], second = pile === "second", weak = second && location.hash.includes("weak=1");
   if (second) app.innerHTML = `<div class="panel"><p>Comparing your marks with the checker. The first time this can take a minute.</p></div>`;
-  const q = await api("/api/review" + (pile ? "?pile=" + pile : ""));
+  const q = await api("/api/review" + (pile ? "?pile=" + pile + (weak ? "&weak=1" : "") : ""));
   const WORD = {artefact: "junk", keep: "keep"};
   const file = (run, f) => `/files/${["runs", run, f].map(encodeURIComponent).join("/")}`;
   const o = q.order || {};
@@ -775,6 +775,7 @@ pages.review = async (app) => {
       <p class="small">${pile ? `<a href="#/review">Back to the review list</a>` : `<a href="#/review?pile=unsure">Your "can't tell" pile (${q.unsure})</a> · <a href="#/review?pile=second">Second look: marks that may be wrong</a>`}</p>
       ${second ? `<p class="small mute">${q.total} of your ${q.marks} junk and keep marks may be wrong${q.total > q.leads.length ? ` (showing the first ${q.leads.length})` : ""}, the most doubtful first:
       you said junk and it now has an asteroid's name or the checker says real, or you said keep and the checker says junk.
+      ${q.hints ? `<a href="#/review?pile=second&weak=1">Also show ${q.hints} junk marks the checker doubts only a little</a>.` : ""}
       ${o.error ? "<b>The checker isn't working, so only marks on named asteroids are shown.</b>" : "The checker is sometimes wrong and learned from earlier marks, so judge by the picture."}
       Your mark stays as it is until you press a key. <b>J</b> junk, <b>K</b> keep (the same key as before = you were right, and it doesn't come back here),
       <b>T</b> can't tell, <b>S</b> skip for now, <b>U</b> undo. ${done.length} looked at again this visit.</p>` : `<p class="small mute">${q.total} ${pile ? `leads marked "can't tell"` : "unknown leads not looked at yet"}${q.total > q.leads.length ? ` (showing the first ${q.leads.length}: newest night, strongest first)` : ""}.
