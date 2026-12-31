@@ -352,7 +352,8 @@ def run_detail(name):
 _notes_lock = threading.Lock()
 
 
-def save_note(name, cid, label, text):
+def save_note(name, cid, label, text, again=False):
+    """again: the mark was looked at a second time (Review page, Second look), so it is not offered there once more."""
     d = safe_path(f"runs/{name}")
     if not d.is_dir():
         raise FileNotFoundError(name)
@@ -366,7 +367,7 @@ def save_note(name, cid, label, text):
         if not label and not text:
             n.pop(str(cid), None)
         else:
-            n[str(cid)] = dict(label=label, text=str(text)[:2000], time=time.time())
+            n[str(cid)] = dict(label=label, text=str(text)[:2000], time=time.time(), **(dict(again=True) if again else {}))
         write_json(d / "notes.json", n)
     return n
 
@@ -399,7 +400,10 @@ def eye_review(limit=200, pile=""):
     are not sent (the page only shows the picture and a few numbers). What the checker calls likely junk comes last
     (user, 2026-12-29, hunt/leadsort.py): all of it stays in the list.
     pile "unsure": the leads marked "can't tell" instead (user, 2026-12-22). That mark only takes a lead off the list:
-    it still counts for the site, the follow-up and the links, and never as an example of real or junk."""
+    it still counts for the site, the follow-up and the links, and never as an example of real or junk.
+    pile "second": junk and keep marks that the checker or an asteroid's name contradicts (user, 2026-12-31,
+    leadsort.second_look), until they are marked again there. Marks from before the run's last search are left out: that
+    search may have renumbered its leads."""
     from . import leadsort
     from .tablecache import table
     todo, n, n_unsure, items = [], 0, 0, []
@@ -419,26 +423,40 @@ def eye_review(limit=200, pile=""):
         labelled = {k for k, v in nts.items() if isinstance(v, dict) and v.get("label")}
         known = (lambda r: str(r["known"]).strip() not in ("", "--", "None", "0", "0.0", "nan")) \
             if "known" in t.colnames else (lambda r: False)
+        searched = float(info.get("finished") or f.stat().st_mtime)
         for r in t:
             cid = int(r["id"])
-            if str(r["status"]) not in ("PASS", "UNCHECKED") or known(r):
+            note = nts.get(str(cid)) if isinstance(nts.get(str(cid)), dict) else {}
+            mark, named = note.get("label"), known(r)
+            unsure = mark == "unsure"
+            if pile == "second":
+                if mark not in ("artefact", "keep") or note.get("again") or float(note.get("time") or 0) < searched:
+                    continue
+                named = named and mark == "artefact"          # a keep mark on a known asteroid: nothing wrong
+                if not named and (str(r["status"]) not in ("PASS", "UNCHECKED") or known(r)):
+                    continue
+            elif str(r["status"]) not in ("PASS", "UNCHECKED") or named or not (unsure or str(cid) not in labelled):
                 continue
-            unsure = (nts.get(str(cid)) or {}).get("label") == "unsure"
-            if not (unsure or str(cid) not in labelled) or not (d / "cands" / f"{cid:04d}.png").exists():
+            if not (d / "cands" / f"{cid:04d}.png").exists():
                 continue
             n_unsure += unsure
-            if unsure != (pile == "unsure"):
+            if pile != "second" and unsure != (pile == "unsure"):
                 continue
             n += 1
-            if not pile and leadsort.applies(info, t.colnames):
+            if pile != "unsure" and leadsort.applies(info, t.colnames):
                 items.append((d.name, cid, d / "cands" / f"{cid:04d}.png", f.stat().st_mtime_ns,
                               leadsort.numbers(r, t.colnames, info)))
             todo.append(dict(run=d.name, id=cid, night=str(info.get("night", "")), ccd=info.get("ccdnum"),
                              mode=info.get("mode"), lh=float(r["lh"]),
                              mag=float(r["mag"]) if "mag" in t.colnames else None,
                              rate=float(r["rate_arcsec_h"]) if "rate_arcsec_h" in t.colnames else None,
-                             text=str((nts.get(str(cid)) or {}).get("text") or "")))    # kept when marking
+                             text=str(note.get("text") or ""),                          # kept when marking
+                             **(dict(mark=mark, named=str(r["known"]) if named else "") if pile == "second" else {})))
     todo.sort(key=lambda x: (x["night"], x["lh"]), reverse=True)
+    if pile == "second":
+        marks = n
+        todo, error = leadsort.second_look(todo, items)
+        return clean(dict(total=len(todo), marks=marks, order=dict(error=error), leads=todo[:limit]))
     order = None if pile else leadsort.sort(todo, items)
     return clean(dict(total=n, unsure=n_unsure, order=order, leads=todo[:limit]))
 
@@ -1103,7 +1121,8 @@ class Handler(BaseHTTPRequestHandler):
                                                              body.get("reason", "")))
             if path.startswith("/api/run/") and path.endswith("/note"):
                 name = urllib.parse.unquote(path[len("/api/run/"):-len("/note")])
-                return self._send(200, save_note(name, int(body["id"]), body.get("label", ""), body.get("text", "")))
+                return self._send(200, save_note(name, int(body["id"]), body.get("label", ""), body.get("text", ""),
+                                                 again=body.get("again") is True))
         except (ValueError, KeyError) as e:
             return self._err(400, str(e))
         except FileNotFoundError as e:

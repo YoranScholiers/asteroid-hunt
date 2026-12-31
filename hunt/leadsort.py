@@ -33,7 +33,7 @@ STEPS = (12, 14, 18)         # lh steps with a cut of their own; scores of diffe
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
 _model = dict(stamp=None, v=None)
-_seen = {}                   # (run, id) -> (state of the files, likely junk?)
+_seen = {}                   # (run, id) -> (state of the files, score, likely junk?); score None = no opinion
 
 
 def applies(info, names):
@@ -86,17 +86,17 @@ def scores(F, X):
     return (trees.predict_proba(np.asarray(F, float))[:, 1] + np.mean(im, axis=0)) / 2
 
 
-def is_junk(score, lh):
-    """Below the cut of its lh step. No cut or no score = no opinion = not junk."""
+def _opinion(score, lh):
+    """(score, junk?): junk = below the cut of its lh step. No cut or no score = no opinion = (None, False)."""
     cut = _load()[2][int(np.digitize(lh, STEPS))]
-    return cut is not None and math.isfinite(score) and bool(score < cut)
+    return (score, bool(score < cut)) if cut is not None and math.isfinite(score) else (None, False)
 
 
-def likely_junk(items):
-    """items: [(run, id, png, state, numbers)], state = anything that changes when the lead does. Returns (set of
-    (run, id) called junk, error or None). Answers are kept in memory, so only new leads cost time (~8 ms each)."""
+def opinions(items):
+    """items: [(run, id, png, state, numbers)], state = anything that changes when the lead does. Returns ({(run, id):
+    (score or None, junk?)}, error or None). Answers are kept in memory, so only new leads cost time (~8 ms each)."""
     if not items:
-        return set(), None
+        return {}, None
     with _lock:
         try:
             _load()
@@ -109,18 +109,40 @@ def likely_junk(items):
                     x = stacks(png)
                 except Exception as e:                             # an unreadable picture: no opinion on this one
                     log.warning("review order: %s #%s: %r", run, cid, e)
-                    _seen[run, cid] = (state, False)
+                    _seen[run, cid] = (state, None, False)
                     continue
                 todo.append((run, cid, state))
                 F.append(num)
                 X.append(x)
             if todo:
                 for (run, cid, state), num, s in zip(todo, F, scores(F, np.stack(X))):
-                    _seen[run, cid] = (state, is_junk(float(s), num[0]))
-            return {(i[0], i[1]) for i in items if _seen[i[0], i[1]][1]}, None
+                    _seen[run, cid] = (state, *_opinion(float(s), num[0]))
+            return {(i[0], i[1]): _seen[i[0], i[1]][1:] for i in items}, None
         except Exception as e:
             log.warning("review order: checker not usable: %r", e)
-            return set(), ("not installed" if isinstance(e, FileNotFoundError) else type(e).__name__)
+            return {}, ("not installed" if isinstance(e, FileNotFoundError) else type(e).__name__)
+
+
+def likely_junk(items):
+    """(set of (run, id) called junk, error or None)."""
+    said, error = opinions(items)
+    return {k for k, (_, junk) in said.items() if junk}, error
+
+
+def second_look(leads, items):
+    """The marked `leads` (dicts with run, id, mark, named) whose mark something contradicts (user, 2026-12-31), the
+    strongest contradiction first: a junk mark on what turned out to be a known asteroid, a junk mark on what the checker
+    calls real, a keep mark on what it calls junk. Each gets `score`. The checker learned from earlier marks, so it may
+    agree with a wrong mark: a mark that is not in this list is not proven right. Returns (leads, error or None)."""
+    said, error = opinions(items)
+    out = []
+    for x in leads:
+        x["score"], junk = said.get((x["run"], x["id"]), (None, False))
+        against = x["score"] is not None and junk == (x["mark"] == "keep")
+        if x["named"] or against:
+            out.append(x)
+    out.sort(key=lambda x: (not x["named"], -(x["score"] or 0) if x["mark"] == "artefact" else (x["score"] or 0) - 1))
+    return out, error
 
 
 def sort(leads, items):

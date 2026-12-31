@@ -761,21 +761,29 @@ pages.reports = async (app) => {
 pages.review = async (app) => {
   // Look at leads one by one (user, 2026-12-16). J = junk (hidden from the site and the follow-up, data kept),
   // K = keep (looked at, fine), T = can't tell (saved, own pile), S = skip for now (not saved), U = undo the last mark.
-  const pile = location.hash.includes("pile=unsure") ? "unsure" : "";
-  const q = await api("/api/review" + (pile ? "?pile=unsure" : ""));
+  // Second look (user, 2026-12-31): marks that the checker or an asteroid's name contradicts; marking again settles it.
+  const pile = (location.hash.match(/pile=(unsure|second)/) || ["", ""])[1], second = pile === "second";
+  if (second) app.innerHTML = `<div class="panel"><p>Comparing your marks with the checker. The first time this can take a minute.</p></div>`;
+  const q = await api("/api/review" + (pile ? "?pile=" + pile : ""));
+  const WORD = {artefact: "junk", keep: "keep"};
   const file = (run, f) => `/files/${["runs", run, f].map(encodeURIComponent).join("/")}`;
   const o = q.order || {};
   let i = 0, done = [], msg = "";
   const draw = () => {
     const c = q.leads[i];
-    app.innerHTML = `<div class="panel"><h2>${pile ? "Leads you couldn't tell" : "Review leads"}</h2>
-      <p class="small">${pile ? `<a href="#/review">Back to the review list</a>` : `<a href="#/review?pile=unsure">Your "can't tell" pile (${q.unsure})</a>`}</p>
-      <p class="small mute">${q.total} ${pile ? `leads marked "can't tell"` : "unknown leads not looked at yet"}${q.total > q.leads.length ? ` (showing the first ${q.leads.length}: newest night, strongest first)` : ""}.
+    app.innerHTML = `<div class="panel"><h2>${second ? "Second look at your marks" : pile ? "Leads you couldn't tell" : "Review leads"}</h2>
+      <p class="small">${pile ? `<a href="#/review">Back to the review list</a>` : `<a href="#/review?pile=unsure">Your "can't tell" pile (${q.unsure})</a> · <a href="#/review?pile=second">Second look: marks that may be wrong</a>`}</p>
+      ${second ? `<p class="small mute">${q.total} of your ${q.marks} junk and keep marks may be wrong${q.total > q.leads.length ? ` (showing the first ${q.leads.length})` : ""}, the most doubtful first:
+      you said junk and it now has an asteroid's name or the checker says real, or you said keep and the checker says junk.
+      ${o.error ? "<b>The checker isn't working, so only marks on named asteroids are shown.</b>" : "The checker is sometimes wrong and learned from earlier marks, so judge by the picture."}
+      Your mark stays as it is until you press a key. <b>J</b> junk, <b>K</b> keep (the same key as before = you were right, and it doesn't come back here),
+      <b>T</b> can't tell, <b>S</b> skip for now, <b>U</b> undo. ${done.length} looked at again this visit.</p>` : `<p class="small mute">${q.total} ${pile ? `leads marked "can't tell"` : "unknown leads not looked at yet"}${q.total > q.leads.length ? ` (showing the first ${q.leads.length}: newest night, strongest first)` : ""}.
       ${o.error ? "The checker that puts likely junk last isn't working, so the list has its normal order." : o.junk ? `${o.junk} of them look like junk to the checker and come last. It is sometimes wrong, also about bright asteroids, so judge by the picture.` : ""}
       Keys: <b>J</b> junk (leaves the public site and the follow-up; nothing is deleted, and if it later links up with
-      another night you are told), <b>K</b> keep, <b>T</b> can't tell (goes to its own pile and doesn't come back here; nothing else changes), <b>S</b> skip for now (comes back), <b>U</b> undo the last one. ${done.length} marked this visit.</p>
+      another night you are told), <b>K</b> keep, <b>T</b> can't tell (goes to its own pile and doesn't come back here; nothing else changes), <b>S</b> skip for now (comes back), <b>U</b> undo the last one. ${done.length} marked this visit.</p>`}
       ${c ? `<p><b>${esc(c.night)}</b> · CCD ${esc(c.ccd)} · ${esc(c.mode || "")} · lead <a href="#/run/${encodeURIComponent(c.run)}?c=${c.id}">#${c.id}</a> ·
-        score ${fmt(c.lh,1)} · mag ${fmt(c.mag,1)} · ${fmt(c.rate,1)} ″/h · ${i + 1} of ${q.leads.length}${c.junk ? ` · <span class="mute">checker: likely junk</span>` : ""}</p>
+        ${second ? "strength" : "score"} ${fmt(c.lh,1)} · mag ${fmt(c.mag,1)} · ${fmt(c.rate,1)} ″/h · ${i + 1} of ${q.leads.length}${c.junk ? ` · <span class="mute">checker: likely junk</span>` : ""}</p>
+        ${second ? `<p>You said <b>${WORD[c.mark]}</b>. ${c.named ? `It now has a name: <b>${esc(c.named)}</b>. ` : ""}${c.score == null ? "" : `Checker's score: <b>${fmt(c.score,2)}</b> (0 = junk, 1 = real).`}</p>` : ""}
         <img src="/api/review/picture.png?run=${encodeURIComponent(c.run)}&id=${c.id}" alt="average, median and four quarters of the night" style="max-width:100%"
           onerror="this.replaceWith('No large picture for this lead; see the single images below.')">
         <p class="small mute">All images are lined up on the lead's own motion, so a real one stays in the centre (orange marks). <b>Real:</b> a small
@@ -794,18 +802,18 @@ pages.review = async (app) => {
     if ($("#rs")) $("#rs").onclick = () => { i++; msg = ""; draw(); };
     if ($("#ru")) $("#ru").onclick = undo;
   };
-  const save = (c, label) => api(`/api/run/${encodeURIComponent(c.run)}/note`, {id: c.id, label, text: c.text || ""});
+  const save = (c, label, again) => api(`/api/run/${encodeURIComponent(c.run)}/note`, {id: c.id, label, text: c.text || "", again: !!again});
   const mark = async (label) => {
     const c = q.leads[i];
     if (!c) return;
-    try { await save(c, label); done.push(i); i++; msg = {artefact: "marked junk", keep: "kept", unsure: "moved to your can't-tell pile"}[label]; }
+    try { await save(c, label, second); done.push(i); i++; msg = {artefact: "marked junk", keep: "kept", unsure: "moved to your can't-tell pile"}[label]; }
     catch (e) { msg = e.message; }
     draw();
   };
   const undo = async () => {
     if (!done.length) return;
     const k = done.pop(), c = q.leads[k];
-    try { await save(c, pile); i = k; msg = "undone"; } catch (e) { msg = e.message; }
+    try { await save(c, second ? c.mark : pile); i = k; msg = "undone"; } catch (e) { msg = e.message; }
     draw();
   };
   const key = e => {
