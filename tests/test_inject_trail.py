@@ -98,6 +98,24 @@ class TestLateArrivals(unittest.TestCase):
             got[mid] = [r for r in ref if r[4] > 15 and abs(r[0] + 16) < 3 and abs(r[1] - 60) < 3 and abs(r[2] - 400) < 15]
         self.assertEqual((len(got[False]), len(got[True])), (0, 1))
 
+    def test_sixteen_bits_give_the_same_signal(self):
+        """Many images: psi and phi are kept in 16 bits to fit on the graphics card."""
+        import torch
+        from hunt import search as S
+        st = self.stack()
+        st.var[3] *= 1e6                        # one image in very different units, and one very bright star
+        st.sci[3] *= 1e3
+        st.sci[5, 60, 80] = 1e5
+        st.sci[7, :, :50] = np.nan
+        g = torch.arange(0, 160.0).repeat(120, 1)[..., None].expand(-1, -1, 20)
+        y = torch.arange(0, 120.0)[:, None, None].expand(-1, 160, 20)
+        full, half = (S.PsiPhi(st, "cpu", half=h).curves(g, y) for h in (False, True))
+        self.assertEqual(half[0].dtype, torch.float32)
+        sn = lambda p: (p[0].sum(-1) / p[1].sum(-1).sqrt())                      # noqa: E731
+        self.assertLess(float((sn(full) - sn(half)).abs().max() / sn(full).abs().max()), 1e-3)
+        ok = sn(full).abs() < 50
+        self.assertLess(float((sn(full) - sn(half)).abs()[ok].max()), 0.01)
+
     def test_fakes_anywhere(self):
         first = {}
         for on in (False, True):

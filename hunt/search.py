@@ -150,29 +150,48 @@ def nms_tracks(tracks, score, radius, frac, device=None, chunk=1024, max_keep=No
 
 # ------------------------------------------------------------------ refine (native, GPU)
 class PsiPhi:
-    """psi = (sci/var) * PSF, phi = (1/var) * PSF^2 on the native geocentric grid, kept on the GPU."""
+    """psi = (sci/var) * PSF, phi = (1/var) * PSF^2 on the native geocentric grid, kept on the GPU.
+    Made at the first use, after the coarse search: they need 67 MB per DECam image, and with ~100 images the two don't fit
+    on a 10 GB card together. When they would fill more than half of the card they are kept in 16 instead of 32 bits
+    (rounding 0.05%, far below the noise), each image scaled to its own typical size."""
+    HALF_ABOVE = 0.5
 
-    def __init__(self, stack, device=DEVICE):
-        self.device = device
-        T, H, W = stack.sci.shape
-        self.psi = torch.empty((T, H, W), dtype=torch.float32, device=device)
-        self.phi = torch.empty((T, H, W), dtype=torch.float32, device=device)
+    def __init__(self, stack, device=DEVICE, half=None):
+        self.device, self._stack, self.psi = device, stack, None
+        if half is None:
+            half = str(device).startswith("cuda") and \
+                stack.sci.size * 8 > self.HALF_ABOVE * torch.cuda.get_device_properties(device).total_memory
+        self.dtype = torch.float16 if half else torch.float32
+        self.T, self.H, self.W = stack.sci.shape
+        self.zt = torch.tensor(stack.zt, dtype=torch.float32, device=device)
+
+    def _make(self):
+        stack, device, (T, H, W) = self._stack, self.device, (self.T, self.H, self.W)
+        self.psi = torch.empty((T, H, W), dtype=self.dtype, device=device)
+        self.phi = torch.empty((T, H, W), dtype=self.dtype, device=device)
+        self.scale = torch.ones(T, 2, device=device)
         for t in range(T):
             s = torch.from_numpy(np.nan_to_num(stack.sci[t] / stack.var[t])).to(device)
             iv = torch.from_numpy(np.nan_to_num(1.0 / stack.var[t])).to(device)
             k = torch.from_numpy(stack.psf[t][::-1, ::-1].copy()).float().to(device)
             p = k.shape[0] // 2
-            self.psi[t] = torch.nn.functional.conv2d(s[None, None], k[None, None], padding=p)[0, 0]
-            self.phi[t] = torch.nn.functional.conv2d(iv[None, None], (k * k)[None, None], padding=p)[0, 0]
+            psi = torch.nn.functional.conv2d(s[None, None], k[None, None], padding=p)[0, 0]
+            phi = torch.nn.functional.conv2d(iv[None, None], (k * k)[None, None], padding=p)[0, 0]
+            if self.dtype == torch.float16:             # psi / sqrt(phi) is the signal to noise: ~1 after this, room up to 65504
+                m = phi[phi > 0].median() if (phi > 0).any() else torch.ones((), device=device)
+                self.scale[t, 0], self.scale[t, 1] = m.sqrt(), m
+                psi, phi = (psi / m.sqrt()).clamp(-65000, 65000), (phi / m).clamp(max=65000)
+            self.psi[t], self.phi[t] = psi, phi
             # no data -> phi 0 so it is ignored
             nodata = torch.from_numpy(~np.isfinite(stack.sci[t])).to(device)
             self.phi[t][nodata] = 0
             self.psi[t][nodata] = 0
-        self.zt = torch.tensor(stack.zt, dtype=torch.float32, device=device)
-        self.T, self.H, self.W = T, H, W
+        self._stack = None
 
     def curves(self, gx, gy):
         """gx, gy: (..., T) float pixel positions -> psi, phi (..., T); out-of-bounds -> 0."""
+        if self.psi is None:
+            self._make()
         ix = torch.round(gx).long()
         iy = torch.round(gy).long()
         ok = (ix >= 0) & (ix < self.W) & (iy >= 0) & (iy < self.H)
@@ -181,6 +200,8 @@ class PsiPhi:
         tt = torch.arange(self.T, device=self.device).expand_as(ix)
         psi = self.psi[tt, iy, ix] * ok
         phi = self.phi[tt, iy, ix] * ok
+        if self.dtype == torch.float16:
+            psi, phi = psi.float() * self.scale[:, 0], phi.float() * self.scale[:, 1]
         return psi, phi
 
 
