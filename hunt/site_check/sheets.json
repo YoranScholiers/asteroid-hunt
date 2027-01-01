@@ -1,0 +1,7 @@
+[
+ {"file": "faint", "title": "A faint asteroid.", "text": "A small dot that stays in the centre, in the whole night and in every quarter. This one is known."},
+ {"file": "streak", "title": "A fast asteroid.", "text": "It moves during each exposure, so the dot is stretched into a short streak. Also a known one."},
+ {"file": "edge", "title": "Junk: a stripe.", "text": "Uneven light along the edge of the detector on a cloudy night. It is a band, not a dot."},
+ {"file": "wrongspeed", "title": "A copy with the wrong speed.", "text": "A real, known asteroid, but this path is slightly off. It slides past instead of staying in the centre."},
+ {"file": "line", "title": "Junk: a line.", "text": "Nothing for most of the night, then a bright line in the last quarter, such as the trail of a satellite."}
+]

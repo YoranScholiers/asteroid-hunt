@@ -63,6 +63,14 @@ def added(sheet, meta, psf, guess=1.0):
     return float(num / np.sqrt(den)) if den > 0 else 0.0
 
 
+def typical(sheet, meta, psf):
+    """The image nearest the middle whose asteroid is as bright as in most images: not one with a lucky bright spot."""
+    im = sheet.reshape(-1, meta["h"], meta["w"])
+    v = [added(im[k], dict(meta, rel=[meta["rel"][k]], sigma=[meta["sigma"][k]]), psf) for k in range(len(im))]
+    near = np.argsort(np.abs(np.array(v) - np.median(v)))[:max(1, len(im) // 5)]
+    return int(min(near, key=lambda k: abs(k - len(im) // 2)))
+
+
 def grey(a, lo, hi):
     """Dark = light, as on old photographic plates; no data = pale blue-grey."""
     v = np.clip((np.nan_to_num(a, nan=lo) - lo) / (hi - lo), 0, 1)
@@ -117,8 +125,8 @@ def demo(run, cid, out, size=220):
     grey(clean, -2 * c, 6 * c).save(out / "after.png", optimize=True)
     Image.fromarray(sheet, "L").save(out / "strips.png", optimize=True)
     meta.update(name=str(row["known"]).strip("() "), night=str(info["night"]), speed=round(float(row["rate_arcsec_h"]), 1),
-                mag=round(float(row["mag"]), 1), psf=round(psf, 3), exptime=float(info.get("exptime") or 0),
-                one=len(track) // 2, scale=round(min(22.0, 215 / max(float(row["lh"]), 1)), 1),
+                mag=round(float(row["mag"]), 1), psf=round(psf, 3), exptime=float(np.median([e.get("exptime") or np.nan for e in ex])),
+                one=typical(sheet, meta, psf), scale=round(min(22.0, 215 / max(float(row["lh"]), 1)), 1),
                 mark=[round(float(track[k][0] - ix + size // 2), 1), round(float(track[k][1] - iy + size // 2), 1)], box=size,
                 program=sorted({str(e.get("proposal")) for e in ex}))
     (out / "demo.json").write_text(json.dumps(meta))
