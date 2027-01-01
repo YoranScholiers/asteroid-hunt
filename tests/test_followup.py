@@ -156,3 +156,10 @@ class TestExistingDraft(unittest.TestCase):
             (Path(d) / "trk9_2019-08-31.psv").write_text("permID |trkSub |obsTime |ra |dec\n|trk9 |"
                                                         "2019-09-01T03:00:00Z |348.7 |-6.0\n")
             self.assertEqual(F.existing_draft(["decam_x_c28#5"]), "trk9")
+            # a draft of two nights that shares only one sighting with a link is another combination: not "the same object"
+            (Path(d) / "trk9_2019-08-31.psv").write_text("permID |trkSub |obsTime |ra |dec\n|trk9 |2019-09-01T03:00:00Z |348.7 |"
+                                                        "-6.0\n|trk9 |2019-09-02T03:00:00Z |348.5 |-6.0\n")
+            where = {5: (58727.125, 348.7), 6: (58728.125, 348.4), 7: (58728.125, 348.5)}
+            with mock.patch.object(F, "sightings", lambda run, cid, t: ([dict(mjd=where[cid][0], ra=where[cid][1], dec=-6.0)], (0.0, 0.0))):
+                self.assertIsNone(F.existing_draft(["decam_x_c28#5", "decam_y_c28#6"]))
+                self.assertEqual(F.existing_draft(["decam_x_c28#5", "decam_y_c28#7"]), "trk9")

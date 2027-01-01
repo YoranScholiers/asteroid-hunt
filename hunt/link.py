@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 from astropy.table import Table, vstack
 
+from .names import asteroid_key
 from .provenance import generation
 
 RUNS = Path("/data/runs")
@@ -124,7 +125,7 @@ def link(cands, min_gap_d=0.5, max_gap_slow_d=10.0, max_gap_fast_d=3.0, fast=6.0
     prim = np.asarray(cands["primary"], bool)
     run = np.asarray(cands["run"])
     _, run_no = np.unique(run, return_inverse=True)
-    known = np.asarray(cands["known"]).astype(str) if "known" in cands.colnames else np.full(len(cands), "")
+    known = np.array([asteroid_key(k) for k in cands["known"]] if "known" in cands.colnames else [""] * len(cands))
     turning = method == "rotation"
     rate_frac = rate_frac or (0.05 if turning else 0.1)
     if turning:
@@ -222,7 +223,7 @@ def _run_link(runs=None, lh_low=8.0, out=None, log=print, orbits=True, **kw):
     groups = chains(len(cands), pairs)
     rows = []
     for g_id, g in enumerate(sorted(groups, key=lambda g: -len({cands['night'][k] for k in g})), 1):
-        names = sorted({cands["known"][k] for k in g if cands["known"][k]})
+        names = sorted({asteroid_key(cands["known"][k]): cands["known"][k] for k in g if cands["known"][k]}.values())
         for k in g:
             c = cands[k]
             rows.append(dict(link=g_id, n_nights=len({cands["night"][m] for m in g}), known=",".join(names),

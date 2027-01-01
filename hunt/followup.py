@@ -1003,9 +1003,10 @@ def seen_before(sights, rate, mem):
 def existing_draft(members):
     """trkSub of an ADES draft already made (or submitted) for the object these link members ('run#id') describe,
     by position (same night, moved along the lead's motion), else None (user, 2026-12-18: a re-searched field made
-    second drafts of the same objects under new names)."""
+    second drafts of the same objects under new names). Two of the nights must agree (one, when there is only one to
+    compare): a draft that shares a single sighting joined it to something else, which the new link no longer does (2027-01-01)."""
     from .names import parse_member
-    mem = []
+    mem, hits = [], {}
     for f in sorted(ADES_DIR.glob("*.psv")):
         sg = _ades_sightings_file(f)
         if sg:
@@ -1013,9 +1014,12 @@ def existing_draft(members):
     for m in members:
         run, cid = parse_member(m)
         sights, rate = sightings(run, int(cid), None)
-        hit = seen_before(sights, rate, mem)
-        if hit:
-            return hit
+        for k, one in enumerate(mem):
+            if seen_before(sights, rate, [one]):
+                hits.setdefault(k, set()).add(int(sights[0]["mjd"]))
+    for k, nights in hits.items():
+        if len(nights) >= min(2, len(members), len({int(s["mjd"]) for s in mem[k][1]})):
+            return mem[k][0]
     return None
 
 
