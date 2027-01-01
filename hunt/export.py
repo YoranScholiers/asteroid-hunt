@@ -1187,6 +1187,7 @@ pictures. If it is faint, it is lost in the noise of every single picture.</p>
 object's light piles up in one spot and a dot appears out of the noise; wrong guesses only add noise. A graphics card
 tries many thousands of guesses (directions and speeds) for every patch of sky. This is called shift-and-stack; we
 use the KBMOD software.</p>
+<p><a href="check.html"><b>Follow one check step by step</b></a>, with real images you can add up yourself.</p>
 <p>Two speed ranges are searched separately: slow, for objects far beyond Neptune that barely move in a night, and
 fast, for main-belt asteroids between Mars and Jupiter.</p>
 <h2>Checks</h2>
@@ -1610,6 +1611,29 @@ SHELL = ('<main id=app data-page="{p}"><p class=mute>Loading…</p></main>'
          '<noscript><p>This page needs JavaScript to show the results.</p></noscript>')
 
 
+CHECK = Path(__file__).with_name("site_check")       # "How a check works": page.html + real pictures of one known
+                                                      # asteroid (scripts/check_page_images.py), no places on the sky
+
+
+def _check_page():
+    """(page body, {picture name on the site: file}) of "How a check works"."""
+    m = json.loads((CHECK / "demo.json").read_text())
+    sheets = json.loads((CHECK / "sheets.json").read_text())
+    pics = {f"check_{n}.png": CHECK / f"{n}.png" for n in ["strips", "before", "after"] + [s["file"] for s in sheets]}
+    x, y = (100 * (v + 0.5) / m["box"] for v in m["mark"])
+    fill = dict(name=_e(m["name"]), date=_date(m["night"]), n=str(m["n"]), exp=f"{m['exptime']:.0f}", hours=f"{m['hours']:.1f}",
+                one=str(m["one"]), scale=str(m["scale"]),
+                ring=f'<i style="position:absolute;left:{x:.1f}%;top:{y:.1f}%;width:12%;height:12%;margin:-6%;'
+                     'border:2px solid var(--red);border-radius:50%"></i>',
+                meta=json.dumps({k: m[k] for k in ("w", "h", "lo", "step", "max", "rel", "sigma", "psf", "speed")}, separators=(",", ":")),
+                sheets="".join(f'<figure><img src="img/check_{s["file"]}.png" alt="{_e(s["title"])}"><figcaption><b>{_e(s["title"])}</b> '
+                               f'{_e(s["text"])}</figcaption></figure>' for s in sheets))
+    body = (CHECK / "page.html").read_text()
+    for k, v in fill.items():
+        body = body.replace("{" + k + "}", v)
+    return body, pics
+
+
 def export(out="/data/site", log=print):
     """Write the site: data/*.json (the results, without positions of unconfirmed leads) + pages that draw them
     in the browser (app.js) + the static Method and Testing pages. Only changed files are rewritten."""
@@ -1691,6 +1715,8 @@ def export(out="/data/site", log=print):
     notes = "".join(f"<dt>{_e(a)}</dt><dd>{_e(b)}</dd>" for a, b in NOTES.values())
     files["method.html"] = _page("How it works", METHOD.replace("{notes}", notes)
                                  .replace("{credits}", _credits(real + calib)), on="method")
+    body, check_pics = _check_page()
+    files["check.html"] = _page("How a check works", body, on="method")
     files["testing.html"] = _page("Testing", _testing(calib, real), on="testing")
 
     imgs = _used_images(files, imgs)        # pictures of hidden leads are not published
@@ -1701,11 +1727,13 @@ def export(out="/data/site", log=print):
     if bad:      # nothing is written: the copy on the web server keeps the last good version
         raise RuntimeError(f"export-site refused: {len(bad)} leaks, e.g. {bad[:3]}")
     _copy(FONT, out / "font.woff2")
+    for name, src in check_pics.items():
+        _copy(src, out / "img" / name)
     changed = sum(_put(out / p, t) for p, t in files.items())
 
     # remove what earlier exports wrote but this one did not; only inside our marked folder. Hidden files stay
     # (the marker, and the status page's temporary files: status.html/json are written by hunt/status.py)
-    keep = set(files) | {f"img/{x}" for x in imgs} | {"status.html", "status.json", "font.woff2"}
+    keep = set(files) | {f"img/{x}" for x in {*imgs, *check_pics}} | {"status.html", "status.json", "font.woff2"}
     gone = 0
     for p in sorted(out.rglob("*"), reverse=True):          # deepest first
         rel = p.relative_to(out).as_posix()
