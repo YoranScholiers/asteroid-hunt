@@ -37,7 +37,7 @@ class TestAutoLink(unittest.TestCase):
     def test_earth_rotation_does_not_hide_the_next_night(self):
         """2027-01-01: a night's speed includes the Earth's rotation, so a straight line missed 6 of 9 pairs of October 2025."""
         def nights(dv=0.0, names=("", "")):
-            rows = dict(run=["a", "b"], mjd_mid=[60959.20, 60961.23], ra_mid=[20.0, 20.0], dec_mid=[-5.0, -5.0], ra_rate=[-31.0, -31.3 + dv],
+            rows = dict(run=["a", "b"], mjd_mid=[60959.20, 60961.23], ra_mid=[20.0, 20.0], dec_mid=[-5.0, -5.0], ra_rate=[-31.3, -31.0 + dv],
                         dec_rate=[-9.0, -8.9], mag=[23.0, 23.1], primary=[True, True], known=list(names))
             t = Table(rows)
             (P, V), h = link.rotation(t), 2.03 * 24                     # an asteroid at 1.1 AU, as seen from Chile
