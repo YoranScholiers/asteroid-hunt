@@ -16,9 +16,14 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from hunt import link  # noqa: E402
 
-METHODS = {"old": dict(method="straight"), "new 0.10": dict(method="rotation", rot_rate=0.10),
-           "new 0.15": dict(method="rotation", rot_rate=0.15), "new 0.25": dict(method="rotation", rot_rate=0.25),
-           "new 0.40": dict(method="rotation", rot_rate=0.40)}
+R = dict(method="rotation")
+METHODS = {"old": dict(method="straight"),
+           "A": dict(**R, rot_rate=0.25, rot_rate_weak=0.25, score=False, names_differ=True),     # first version
+           "B": dict(**R, rot_rate=0.25, rot_rate_weak=0.25),
+           "C": dict(**R, rot_rate=0.25, rot_rate_weak=0.25, rate_frac=0.05),
+           "D": dict(**R, rot_rate=0.40, rot_rate_weak=0.15, rate_frac=0.05),
+           "E": dict(**R, rot_rate=0.40, rot_rate_weak=0.25, rate_frac=0.05),
+           "F": dict(**R, rot_rate=0.60, rot_rate_weak=0.15, rate_frac=0.05)}
 
 
 def shifted(c, seed):
@@ -56,15 +61,20 @@ def main():
     a.add_argument("--shifts", type=int, default=20)
     a.add_argument("--jobs", type=int, default=6)
     a.add_argument("--show", nargs="*", default=[])
+    a.add_argument("--nights", default="", help="only nights starting with this (2019), or not (^2019)")
     a.add_argument("--out")
     a = a.parse_args()
     c = link.load_candidates()
+    if a.nights:
+        no = a.nights.startswith("^")
+        c = c[[str(x).startswith(a.nights.strip("^")) != no for x in c["night"]]]
     for n in ("mag", "ra_rate", "dec_rate"):
         c[n] = np.asarray(c[n], float)
     print(f"{len(c)} leads, {len(set(c['night']))} nights")
     known, night, t = np.asarray(c["known"]), np.asarray(c["night"]), np.asarray(c["mjd_mid"], float)
     v = np.hypot(c["ra_rate"], c["dec_rate"])
     rot = link.rotation(c)
+    plain = {n: np.asarray(c[n], float) for n in ("mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate")}
     # every asteroid x pair of nights that the rules allow (0.5 to 3 days, slow ones to 10)
     want = {}
     for name in sorted(set(known) - {""}):
@@ -74,6 +84,8 @@ def main():
                 d = t[j] - t[i]
                 if c["run"][i] != c["run"][j] and 0.5 <= d <= (3 if v[i] + v[j] > 12 else 10) and (c["primary"][i] or c["primary"][j]):
                     want.setdefault((name, night[i], night[j]), []).append((int(i), int(j)))
+    p = np.asarray(c["primary"], bool)
+    clear = {k for k, q in want.items() if any(p[i] and p[j] for i, j in q)}        # both nights pass the cuts
     res = dict(leads=len(c), known_wanted=len(want), methods={}, gaps={})
     pairs = {m: link.link(c, **kw) for m, kw in METHODS.items()}
     with ProcessPoolExecutor(a.jobs) as ex:
@@ -88,16 +100,17 @@ def main():
     for m, (ps, have, got) in pairs.items():
         r = res["methods"][m]
         r["lost_vs_old"], r["won_vs_old"] = len(pairs["old"][2] - got), len(got - pairs["old"][2])
-        print(f"{m:9s} known {r['known']}/{len(want)} (lost {r['lost_vs_old']}, won {r['won_vs_old']})  real {r['real']}  chance {r['chance']}")
+        r["clear_known"] = len(got & clear)
+        print(f"{m:4s} known {r['known']}/{len(want)}, clear {len(got & clear)}/{len(clear)} (lost {r['lost_vs_old']}, won {r['won_vs_old']})  real {r['real']}  chance {r['chance']}")
     # how far off is the prediction for the known ones (best pair of each), per gap and speed
     for lo, hi in ((0.5, 1.5), (1.5, 2.5), (2.5, 3.01), (3.01, 10)):
         for slow in (False, True):
             old, new, per_h, d_au = [], [], [], []
             for q in want.values():
-                i, j = min(q, key=lambda x: link.misfit(c, *x, rot)[0])
+                i, j = min(q, key=lambda x: link.misfit(plain, *x, rot)[0][0])
                 d = t[j] - t[i]
                 if lo <= d < hi and (v[i] + v[j] <= 12) == slow:
-                    m, w = link.misfit(c, i, j, rot)
+                    m, w = (float(x[0]) for x in link.misfit(plain, i, j, rot))
                     cd = np.cos(np.radians(c["dec_mid"][i]))
                     old.append(np.hypot(((c["ra_mid"][j] - c["ra_mid"][i] + 180) % 360 - 180) * cd * 3600 - c["ra_rate"][i] * d * 24,
                                         (c["dec_mid"][j] - c["dec_mid"][i]) * 3600 - c["dec_rate"][i] * d * 24))
@@ -108,8 +121,22 @@ def main():
                 p = lambda x: [round(float(z), 2) for z in np.percentile(x, [50, 80, 90, 95])]  # noqa: E731
                 res["gaps"][f"{lo}-{hi} d {'slow' if slow else 'fast'}"] = dict(n=len(new), old=p(old), new=p(new), new_per_hour=p(per_h), inv_dist=p(d_au))
                 print(f"{lo}-{hi} d {'slow' if slow else 'fast'}: n {len(new)}  off by, old {p(old)}  new {p(new)} arcsec (50/80/90/95%); new per hour {p(per_h)}; 1/AU {p(d_au)}")
-    missed = [(k, round(min(link.misfit(c, *x, rot)[0] for x in q), 1)) for k, q in want.items() if k not in pairs["new 0.25"][2]]
-    print("known pairs the new way (0.25) misses:", missed[:25], len(missed))
+    # why the clear known pairs are missed: the first rule that says no, else another lead matched better
+    mag = np.asarray(c["mag"], float)
+    for m in [x for x in METHODS if x not in ("old", "A")]:
+        kw, why = METHODS[m], {}
+        for k in clear - pairs[m][2]:
+            i, j = min((x for x in want[k] if p[x[0]] and p[x[1]]), key=lambda x: link.misfit(plain, *x, rot)[0][0])
+            d, off = t[j] - t[i], float(link.misfit(plain, i, j, rot)[0][0])
+            dv = float(np.hypot(c["ra_rate"][i] - c["ra_rate"][j], c["dec_rate"][i] - c["dec_rate"][j]))
+            word = ("speed" if dv > kw.get("rate_frac", 0.1) * (v[i] + v[j]) / 2 * max(1, d) + 0.5 else
+                    "brightness" if abs(mag[i] - mag[j]) > 1.5 else
+                    "place" if off > 3 + kw["rot_rate"] * d * 24 else "another matched better")
+            why.setdefault(word, []).append(f"{k[0]} {k[1]}/{k[2][5:]} off {off:.1f} dv {dv:.1f}" + (" OLD LINKED IT" if k in pairs["old"][2] else ""))
+        print(f"{m}: clear known pairs missed:", {w: len(x) for w, x in why.items()})
+        if m in ("D", "F"):
+            for w, x in why.items():
+                print("   ", w, x[:15])
     names = [f"{x}#{y}" for x, y in zip(c["run"], c["id"])]
     for s in a.show:
         i = names.index(s)

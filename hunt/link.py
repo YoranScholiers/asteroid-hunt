@@ -88,27 +88,31 @@ def rotation(cands):
 
 
 def misfit(cands, i, j, rot):
-    """(arcsec, 1/distance in 1/AU): how far i and j are from being one object. Between the nights it moves at the mean of
-    the two speeds (exact when its speed changes evenly). Speeds are measured from a turning Earth, which makes up to ~2"/h
-    of difference (40" a day): 1/distance sets how much, and is the one number fitted (0 up to what its speed allows)."""
-    (P, V), h = rot, (float(cands["mjd_mid"][j]) - float(cands["mjd_mid"][i])) * 24
-    de = np.radians(0.5 * (cands["dec_mid"][i] + cands["dec_mid"][j]))
-    move = np.array([((cands["ra_mid"][j] - cands["ra_mid"][i] + 180) % 360 - 180) * np.cos(de),
-                     cands["dec_mid"][j] - cands["dec_mid"][i]]) * 3600
-    v = 0.5 * np.array([cands["ra_rate"][i] + cands["ra_rate"][j], cands["dec_rate"][i] + cands["dec_rate"][j]])
+    """(arcsec, 1/distance in 1/AU) for lead i and each lead of j: how far they are from being one object. Between the
+    nights it moves at the mean of the two speeds (exact when its speed changes evenly). Speeds are measured from a turning
+    Earth, which makes up to ~2"/h of difference (40" a day): 1/distance sets how much, and is the one number fitted
+    (0 up to what its speed allows)."""
+    (P, V), j = rot, np.atleast_1d(j)
+    c = {n: np.asarray(cands[n], float) for n in ("mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate")}
+    h = ((c["mjd_mid"][j] - c["mjd_mid"][i]) * 24)[:, None]
+    move = np.stack([((c["ra_mid"][j] - c["ra_mid"][i] + 180) % 360 - 180)
+                     * np.cos(np.radians(0.5 * (c["dec_mid"][i] + c["dec_mid"][j]))), c["dec_mid"][j] - c["dec_mid"][i]], 1) * 3600
+    v = 0.5 * np.stack([c["ra_rate"][i] + c["ra_rate"][j], c["dec_rate"][i] + c["dec_rate"][j]], 1)
     a, b = move - v * h, P[j] - P[i] - 0.5 * (V[i] + V[j]) * h
-    w = float(np.clip(-(a @ b) / max(b @ b, 1e-9), 0, min(1.5, 0.05 + np.hypot(*v) / 15)))
-    return float(np.hypot(*(a + w * b))), w
+    w = np.clip(-(a * b).sum(1) / np.maximum((b * b).sum(1), 1e-9), 0, np.minimum(1.5, 0.05 + np.hypot(*v.T) / 15))
+    return np.hypot(*(a + w[:, None] * b).T), w
 
 
 def link(cands, min_gap_d=0.5, max_gap_slow_d=10.0, max_gap_fast_d=3.0, fast=6.0, base_tol=5.0,
          lin_frac=0.03, quad_frac=0.01, rate_frac=0.1, rate_abs=0.5, max_dmag=1.5,
-         method="straight", rot_base=3.0, rot_rate=0.25):
+         method="straight", rot_base=3.0, rot_rate=0.4, rot_rate_weak=0.15, names_differ=False, score=True):
     """Pairs (i, j) of candidates on different nights consistent with one object.
     method 'straight': i moves on in a straight line at its own speed;
     tol (arcsec) = base_tol + lin_frac*V*dt + quad_frac*V*dt^2, V in arcsec/day (curvature allowance).
     method 'rotation': the mean speed of both nights, with the Earth's rotation taken out (`misfit`);
-    tol = rot_base + rot_rate (arcsec/h, how well a night's speed is known) * hours."""
+    tol = rot_base + rot_rate (arcsec/h, how well a night's speed is known) * hours, rot_rate_weak when one of the two is
+    below the cuts. Two different asteroid names are never linked, unless names_differ. score: the best match counts speed
+    and brightness too, not only the place."""
     if len(cands) == 0:
         return []
     t = np.asarray(cands["mjd_mid"], float)
@@ -120,45 +124,59 @@ def link(cands, min_gap_d=0.5, max_gap_slow_d=10.0, max_gap_fast_d=3.0, fast=6.0
     mag = np.asarray(cands["mag"], float)
     prim = np.asarray(cands["primary"], bool)
     run = np.asarray(cands["run"])
-    rot = rotation(cands) if method == "rotation" else None
-    fast_cands = {n: np.asarray(cands[n], float) for n in ("mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate")}
+    _, run_no = np.unique(run, return_inverse=True)
+    known = np.asarray(cands["known"]).astype(str) if "known" in cands.colnames else np.full(len(cands), "")
+    turning = method == "rotation"
+    if turning:
+        rot = rotation(cands)
+        plain = {n: np.asarray(cands[n], float) for n in ("mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate")}
+    order = np.argsort(t, kind="stable")
+    ts, longest = t[order], max(max_gap_slow_d, max_gap_fast_d)
     pairs = []
-    for i in range(len(cands)):
-        if not prim[i]:
-            continue
-        dt = t - t[i]
-        vmean = 0.5 * (v + v[i])
+    for i in np.nonzero(prim)[0]:
+        near = order[np.searchsorted(ts, t[i] - longest):np.searchsorted(ts, t[i] + longest, "right")]
+        dt = t[near] - t[i]
+        vmean = 0.5 * (v[near] + v[i])
         max_gap = np.where(vmean > fast, max_gap_fast_d, max_gap_slow_d)
-        ok = (np.abs(dt) >= min_gap_d) & (np.abs(dt) <= max_gap) & (run != run[i])
-        ok &= np.abs(np.nan_to_num(mag - mag[i], nan=0.0)) <= max_dmag
-        ok &= np.hypot(vra - vra[i], vde - vde[i]) <= rate_frac * vmean * np.maximum(1.0, np.abs(dt)) + rate_abs
-        for j in np.nonzero(ok)[0]:
-            if prim[j] and j < i:              # each primary-primary pair once
-                continue
-            h = dt[j] * 24
-            if rot is not None:
-                sep, tol = misfit(fast_cands, i, j, rot)[0], rot_base + rot_rate * abs(h)
-                if sep <= tol:
-                    pairs.append(dict(i=i, j=int(j), dt_d=float(dt[j]), sep_arcsec=float(sep), tol_arcsec=float(tol)))
-                continue
+        dmag = np.abs(np.nan_to_num(mag[near] - mag[i], nan=0.0))
+        drate = np.hypot(vra[near] - vra[i], vde[near] - vde[i])
+        rate_tol = rate_frac * vmean * np.maximum(1.0, np.abs(dt)) + rate_abs
+        ok = (np.abs(dt) >= min_gap_d) & (np.abs(dt) <= max_gap) & (run_no[near] != run_no[i]) & (dmag <= max_dmag) & (drate <= rate_tol)
+        ok &= ~prim[near] | (near > i)          # each primary-primary pair once
+        if turning and not names_differ and known[i]:
+            ok &= (known[near] == "") | (known[near] == known[i])
+        j, dt, vmean = near[ok], dt[ok], vmean[ok]
+        if not len(j):
+            continue
+        h = dt * 24
+        if turning:
+            sep = misfit(plain, i, j, rot)[0]
+            tol = rot_base + np.where(prim[j], rot_rate, rot_rate_weak) * np.abs(h)
+        else:
             # predict i at t_j (small-angle tangent offsets are fine at these separations)
             pra = ra[i] + np.radians(vra[i] * h / 3600) / np.cos(de[i])
             pde = de[i] + np.radians(vde[i] * h / 3600)
             sep = np.degrees(np.arccos(np.clip(np.sin(pde) * np.sin(de[j]) + np.cos(pde) * np.cos(de[j])
                                                * np.cos(pra - ra[j]), -1, 1))) * 3600
-            V = vmean[j] * 24
-            tol = base_tol + lin_frac * V * abs(dt[j]) + quad_frac * V * dt[j] ** 2
-            if sep <= tol:
-                pairs.append(dict(i=i, j=int(j), dt_d=float(dt[j]), sep_arcsec=float(sep), tol_arcsec=float(tol)))
-    return mutual_best(pairs, run)
+            V = vmean * 24
+            tol = base_tol + lin_frac * V * np.abs(dt) + quad_frac * V * dt ** 2
+        bad = sep / tol
+        if turning and score:
+            bad = np.sqrt(bad ** 2 + (drate[ok] / rate_tol[ok]) ** 2 + (dmag[ok] / max_dmag) ** 2)
+        for m in np.nonzero(sep <= tol)[0]:
+            pairs.append(dict(i=int(i), j=int(j[m]), dt_d=float(dt[m]), sep_arcsec=float(sep[m]), tol_arcsec=float(tol[m]), bad=float(bad[m])))
+    pairs = mutual_best(pairs, run)
+    for p in pairs:
+        del p["bad"]
+    return pairs
 
 
 def mutual_best(pairs, run):
     """Main-belt asteroids near opposition all move alike, so several can fit within tolerance. Keep a pair
-    only if each is the other's best match (smallest sep/tol) among the candidates of the other run."""
+    only if each is the other's best match (smallest sep/tol, or 'bad') among the candidates of the other run."""
     best = {}
     for k, p in enumerate(pairs):
-        q = p["sep_arcsec"] / p["tol_arcsec"]
+        q = p.get("bad", p["sep_arcsec"] / p["tol_arcsec"])
         for a, b in ((p["i"], p["j"]), (p["j"], p["i"])):
             key = (a, run[b])
             if key not in best or q < best[key][0]:
