@@ -154,6 +154,36 @@ class TestIdle(unittest.TestCase):
                 st["no_new_nights"]["t"] -= 4 * 3600                    # an old word doesn't count
                 self.assertEqual(self._kick([], state=st)[1], [])
 
+    def test_repeats_from_before_the_clear_dot_rule(self):
+        """User, 2027-01-01: search them again, but only where that rule can matter."""
+        from astropy.table import Table
+        from hunt import again
+        root, out = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        good = dict(id=1, status="low", ra_mid=1.0, dec_mid=0.0, mjd_mid=60000.0, lh=15.0, psf_corr=0.9, nobs=12, frac_pos=0.95, mean_med=1.1)
+        cases = dict(yes={}, rule={}, lead=dict(status="PASS"), weak=dict(lh=11.9), shape=dict(psf_corr=0.69), few=dict(nobs=11),
+                     pos=dict(frac_pos=0.7), flash=dict(mean_med=3.5))
+        for n, change in cases.items():
+            d = make_run(root, f"{n}_again", **(dict(clear_dot=True) if n == "rule" else {}))
+            info = json.loads((d / "run.json").read_text())
+            (d / "run.json").write_text(json.dumps(dict(info, epochs=40)))
+            Table(rows=[dict(good, **change)]).write(d / "candidates.ecsv")
+        with mock.patch.object(again, "RUNS", root), mock.patch.object(again, "OUT", out):
+            for n in [*cases, "gone"]:
+                again._save(n, dict(run=n, done=5.0, tries=2, rules=again.RULES, new=[dict(id=1)]))
+            self.assertEqual(again.redo_clear_dot(log=lambda m: None), ["yes"])
+            r = again.record("yes")
+            self.assertEqual((r.get("done"), r["first_done"], r["tries"], r["new"]), (None, 5.0, 0, [dict(id=1)]))
+            self.assertEqual([again._first(x) for x in (r, dict(r, done=9.0), dict(done=7.0), {})], [0, 5.0, 7.0, 0])
+            self.assertEqual(again.redo_clear_dot(log=lambda m: None), [])
+            info = json.loads((root / "weak_again" / "run.json").read_text())
+            info["settings"]["max_report"] = 1                              # a table that was cut off can't tell
+            (root / "weak_again" / "run.json").write_text(json.dumps(info))
+            self.assertEqual(again.redo_clear_dot(log=lambda m: None), ["weak"])
+        old = dict(mjd=60000.0, ra=359.9999, dec=10.0, ra_rate=30.0, dec_rate=-10.0)
+        h = lambda dx, dy: dict(old, mjd=60000 + 1 / 24, ra=(359.9999 + dx / 3600 / 0.98480775) % 360, dec=10 + dy / 3600)
+        self.assertEqual([again._listed_before(x, [old]) for x in (old, h(30, -10), h(30, 0), h(0, 0))], [True, True, False, False])
+        self.assertFalse(again._listed_before(old, []))
+
     @staticmethod
     def _table(*rows):
         """rows: (status, x arcsec at MJD 60000 + h, h, arcsec/h, name, alias)."""
@@ -292,7 +322,7 @@ class TestIdle(unittest.TestCase):
         again._save("x", dict(done=1.0, rules=0))
         with mock.patch.object(again, "todo", return_value=[]), mock.patch.object(again, "table"):      # the job goes on with other work
             again._save("x", dict(done=1.0, rules=again.RULES, new=[dict(checked=False)]))
-            self.assertEqual(again.run(mock.Mock(recompare=False, runs=[], no_mpc_check=False, batch=5)), 0)
+            self.assertEqual(again.run(mock.Mock(recompare=False, redo_clear_dot=False, runs=[], no_mpc_check=False, batch=5)), 0)
         self.assertEqual((again.record("x")["check_tries"], again.to_check()), (1, []))
         again._save("x", dict(done=1.0, rules=0))
         for _ in range(again.MAX_COMPARES):

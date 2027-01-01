@@ -263,6 +263,21 @@ def recovery(old, new):
                 if len(old) else [])
 
 
+def _first(rec):
+    """When this repeat was finished the first time (0 = it is not finished): a repeat made again keeps its place in the order."""
+    return rec.get("first_done", rec["done"]) if rec.get("done") else 0
+
+
+def _listed_before(x, before):
+    """True if the lead x was on this search's list already before the search was made again."""
+    for b in before:
+        h, cos = (x["mjd"] - b["mjd"]) * 24, np.cos(np.radians(x["dec"]))
+        dx = ((x["ra"] - b["ra"] + 180) % 360 - 180) * cos * 3600 - b["ra_rate"] * h
+        if np.hypot(dx, (x["dec"] - b["dec"]) * 3600 - b["dec_rate"] * h) <= SAME_ARCSEC:
+            return True
+    return False
+
+
 def _siblings(run):
     """The other searches of the same images (other speeds), and their repeats: a lead they have is not new."""
     me = json.loads((RUNS / run / "run.json").read_text())
@@ -274,7 +289,7 @@ def _siblings(run):
                 and i["_dir"].name != run and not s.get("inject") and not s.get("scramble"):
             out.append(i["_dir"])
             # only repeats from before this one: two repeats with the same new lead must not hide it from each other
-            if 0 < record(i["_dir"].name).get("done", 0) < record(run).get("done", time.time()):
+            if 0 < _first(record(i["_dir"].name)) < (_first(record(run)) or time.time()):
                 out.append(RUNS / f"{i['_dir'].name}_again")
     return [d for d in out if (d / "candidates.ecsv").exists()]
 
@@ -380,6 +395,43 @@ def table():
     return t
 
 
+def could_gain(d):
+    """True if the saved search d was made without the clear-dot rule (default since 2027-01-01) and has a rejected track that the
+    rule might let through: all its limits that the table can tell. `beside` (the sky next to the dot) is not in the table."""
+    from .vet import CLEAR_LH, CLEAR_OBS, CLEAR_POS, CLEAR_PSF
+    info = json.loads((d / "run.json").read_text())
+    if (info.get("settings") or {}).get("clear_dot"):
+        return False
+    t = load(d)
+    if len(t) >= int(info["settings"].get("max_report") or 10 ** 9):
+        return True                         # the table was cut off: what is missing can't be told
+    if not len(t):
+        return False
+    epochs = int(info.get("epochs") or 0)
+    few = max(CLEAR_OBS[0], int(np.ceil(CLEAR_OBS[1] * epochs)))
+    mm = _col(t, "mean_med")
+    return bool(((_status(t) == "low") & (_col(t, "lh") >= CLEAR_LH) & (_col(t, "psf_corr") >= CLEAR_PSF - 1e-3) & (_col(t, "nobs") >= few)
+                 & (_col(t, "frac_pos") >= CLEAR_POS - 1e-3) & (mm > 0.299) & (mm < 3.001)).any())
+
+
+def redo_clear_dot(log=print):
+    """Put the finished repeats where the clear-dot rule could matter back on the list (user, 2027-01-01). Their new leads stay
+    listed until the next search replaces them. Running it again changes nothing for repeats already put back or made with the rule."""
+    names = []
+    for n, r in _records().items():
+        try:
+            if not could_gain(RUNS / f"{n}_again"):
+                continue
+        except (OSError, ValueError, KeyError) as e:
+            log(f"{n}: can't tell, left as it is: {e!r}")
+            continue
+        r = dict(r, first_done=_first(r), before=r.get("new") or [], tries=0, check_tries=0)
+        del r["done"]
+        _save(n, r)
+        names.append(n)
+    return names
+
+
 # ------------------------------------------------------------------ the job
 def _others_waiting():
     """A real job is waiting, or the GPU is paused: stop after this search."""
@@ -420,6 +472,10 @@ def run(a):
     if a.recompare:
         print(f"{len(recompare(say, everything=True))} finished repeats compared again; {len(table())} new leads in total")
         return 0
+    if a.redo_clear_dot:
+        names = redo_clear_dot(say)
+        print(f"{len(names)} finished repeats are put back on the list, {len(_records())} stay as they are")
+        return 0
     unsaved = [n for n in to_compare() if not record(n).get("rules")]        # searched, but never compared
     recompare(say)
     if not a.runs and not a.no_mpc_check:
@@ -441,7 +497,7 @@ def run(a):
     if got and not a.runs and not todo(limit=1):
         recompare(say, everything=True)         # the last one: names that other searches got since then count too
     table()
-    fresh = [x for r in got for x in r["new"] if not x["reported"]]
+    fresh = [x for r in got for x in r["new"] if not x["reported"] and not _listed_before(x, r.get("before") or [])]
     n, near = len(fresh), sum(bool(x["near_known"]) for x in fresh)
     if n:
         digest(f"old searches repeated: {n} new lead(s) in {len(got)} search(es)"
@@ -468,6 +524,8 @@ def add_parser(sub):
     p.add_argument("runs", nargs="*", help="runs to repeat (default: the next ones on the list)")
     p.add_argument("--recompare", action="store_true",
                    help="only compare all finished repeats again, from the saved tables (no search, no questions to JPL or the MPC)")
+    p.add_argument("--redo-clear-dot", action="store_true",
+                   help="put finished repeats made without the clear-dot rule back on the list, where that rule could matter (no search)")
     p.add_argument("--batch", type=int, default=BATCH)
     p.add_argument("--no-mpc-check", action="store_true", help="don't compare the new leads with JPL and the MPC")
     p.set_defaults(func=lambda a: sys.exit(run(a)))
