@@ -105,9 +105,9 @@ def tasks(runs_dir=RUNS):
     for i, key in zip(runs, names.field_keys(runs, _key)):
         s = i["settings"]
         if s.get("scramble"):
-            have["scramble"].add(key)
+            have["scramble"].add((key, bool(s.get("clear_dot"))))      # a test counts for searches with the same cuts
         elif s.get("inject"):
-            have["inject"].add(key)
+            have["inject"].add((key, bool(s.get("clear_dot"))))
         elif all(s.get(k, v) == v for k, v in STANDARD.items()) and _has_depth(i):
             k = key
             if k not in real or i["_mtime"] > real[k]["_mtime"]:      # reruns: the newest one
@@ -115,9 +115,9 @@ def tasks(runs_dir=RUNS):
     out = []
     for kind in ("scramble", "inject"):
         for k, i in sorted(real.items(), key=lambda kv: (-(kv[1].get("n_pass") or 0), kv[0])):
-            if k in have[kind]:
-                continue
             s = i["settings"]
+            if (k, bool(s.get("clear_dot"))) in have[kind]:
+                continue
             base = s.get("name") or i["_dir"].name
             name = f"{base}_scramble" if kind == "scramble" else f"{base}_inj"
             args = ["--night", str(i["night"]), "--ra", str(i["ra"]), "--dec", str(i["dec"]),
@@ -216,6 +216,7 @@ def prototype_tasks(runs_dir=RUNS):
             args += ["--proposal", str(_proposal(i))]
         args += ["--vmin-arcsec-h", str(FAST_RANGE[0]), "--vmax-arcsec-h", str(FAST_RANGE[1]),
                  "--max-exposures", str(s.get("max_exposures") or 40), "--coarse-bin", "4",
+                 "--no-clear-dot",             # not tested at these speeds
                  "--offline", "--no-mpc-check", "--prototype", "--seed", "1"]
         lo = round(float(i["maglim_median"]) - 1.0, 1)
         for kind, extra, name, final in (

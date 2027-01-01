@@ -53,6 +53,16 @@ class TestIdle(unittest.TestCase):
         self.assertIn("--scramble", t[0]["args"])
         self.assertNotIn("--inject", t[0]["args"])
 
+    def test_controls_of_the_old_cuts_do_not_count_for_the_new(self):
+        """Astra's review, 2027-01-01: a search with --clear-dot needs its own false-alarm and depth test."""
+        d = make_run(self.root, "decam_new_c28", n_pass=3, clear_dot=True)      # same field and speeds as decam_a_c28
+        os.utime(d / "run.json", (4e9, 4e9))
+        t = {x["key"]: x["args"] for x in self.I.tasks(self.root)}
+        self.assertIn("--clear-dot", t["scramble:decam_new_c28"])
+        self.assertIn("--no-clear-dot", t["scramble:decam_d_c28"])
+        make_run(self.root, "decam_new_c28_scramble_scrambled", scramble=True, clear_dot=True)
+        self.assertNotIn("scramble:decam_new_c28", [x["key"] for x in self.I.tasks(self.root)])
+
     def test_two_fields_on_one_night(self):
         """2026-12-30: the same detector of another field on that night was taken for the same search."""
         far = make_run(self.root, "decam_far_c28_mba", n_pass=3, vmin_arcsec_h=6.0, vmax_arcsec_h=60.0, coarse_bin=4)
