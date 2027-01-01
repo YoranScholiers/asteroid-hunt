@@ -386,7 +386,7 @@ pages.run = async (app, name, params) => {
       {t:"epochs",k:"nobs",num:1}, {t:"rate ″/h",k:"rate_arcsec_h",num:1,d:2}, {t:"dist hyp AU",k:"dist_hyp",num:1},
       {t:"PSF corr",k:"psf_corr",num:1,d:2}, {t:"near mask",k:"near_mask",num:1,d:2},
       {t:"halves (obs / exp)",f:c=>`${fmt(c.lh_half1)}/${fmt(c.lh_half2)} <span class="mute">(${fmt(c.exp_half1)}/${fmt(c.exp_half2)})</span>`},
-      {t:"known",f:c=>esc(c.known||"")}, {t:"note",f:c=>R.notes[c.id]?badge(R.notes[c.id].label||"note"):""}],
+      {t:"known",f:c=>esc(c.known||"")+(c.copy_of!=null?` <span class="mute">copy of #${c.copy_of}</span>`:"")}, {t:"note",f:c=>R.notes[c.id]?badge(R.notes[c.id].label||"note"):""}],
       {click:1, empty: filter==="interesting" ? "No candidates pass all cuts." : "None."});
     bindRows($("#cands"), rows, (c, tr) => { open = open === c.id ? null : c.id; drawCands(); });
     if (open != null) {
@@ -405,7 +405,7 @@ pages.run = async (app, name, params) => {
       <div>${kv([["position (mid)", `${fmt(c.ra_mid,5)}, ${fmt(c.dec_mid,5)}`], ["score", fmt(c.lh)], ["magnitude", fmt(c.mag,2)],
         ["epochs used", fmt(c.nobs)], ["rate", `${fmt(c.rate_arcsec_h,2)} ″/h`], ["distance hypothesis", `${fmt(c.dist_hyp)} AU`],
         ["PSF correlation", fmt(c.psf_corr,2)], ["positive epochs", fmt(c.frac_pos,2)], ["mean/median", fmt(c.mean_med,2)],
-        ["known object", c.known ? `${esc(c.known)}${c.known_sep!=null?` (${fmt(c.known_sep)}″)`:""}` : "none matched"],
+        ["known object", c.known ? `${esc(c.known)}${c.known_sep!=null?` (${fmt(c.known_sep)}″)`:""}${c.copy_of!=null?` · weaker copy of #${c.copy_of}, which follows this asteroid better`:""}` : "none matched"],
         ["JPL catalogue", c.jpl_match ? esc(c.jpl_match) : c.jpl_possible ? `<span class="warnc">possibly ${esc(c.jpl_possible)}</span>` : (c.jpl_match===""?"no match":null)],
         ["MPC published obs.", c.mpc_dup ? `<span class="warnc">${fmt(c.mpc_dup,0)} near-duplicate(s): already reported</span>` : (c.mpc_dup===0?"none (not reported from these exposures)":null)]])}
         <p><a target="_blank" href="${runFile(`cands/${id4}_astrometry.csv`)}">per-epoch positions (CSV) ↗</a></p>
@@ -776,6 +776,7 @@ pages.review = async (app) => {
       ${second ? `<p class="small mute">${q.total} of your ${q.marks} junk and keep marks may be wrong${q.total > q.leads.length ? ` (showing the first ${q.leads.length})` : ""}, the most doubtful first:
       you said junk and it now has an asteroid's name or the checker says real, or you said keep and the checker says junk.
       ${q.hints ? `<a href="#/review?pile=second&weak=1">Also show ${q.hints} junk marks the checker doubts only a little</a>.` : ""}
+      ${(q.copies || []).length ? `Left out, because the same search follows that asteroid better in another lead: ${q.copies.map(x => `<a href="#/run/${encodeURIComponent(x.run)}?c=${x.id}">#${x.id}</a> (${esc(x.night)} CCD ${esc(x.ccd)}, copy of #${x.of}, ${esc(x.named)})`).join(", ")}.` : ""}
       ${o.error ? "<b>The checker isn't working, so only marks on named asteroids are shown.</b>" : "The checker is sometimes wrong and learned from earlier marks, so judge by the picture."}
       Your mark stays as it is until you press a key. <b>J</b> junk, <b>K</b> keep (the same key as before = you were right, and it doesn't come back here),
       <b>T</b> can't tell, <b>S</b> skip for now, <b>U</b> undo. ${done.length} looked at again this visit.</p>` : `<p class="small mute">${q.total} ${pile ? `leads marked "can't tell"` : "unknown leads not looked at yet"}${q.total > q.leads.length ? ` (showing the first ${q.leads.length}: newest night, strongest first)` : ""}.
@@ -789,7 +790,10 @@ pages.review = async (app) => {
           onerror="this.replaceWith('No large picture for this lead; see the single images below.')">
         <p class="small mute">All images are lined up on the lead's own motion, so a real one stays in the centre (orange marks). <b>Real:</b> a small
         round dot in the centre of average and median, with some light there in most quarters. For a faint one the single images look empty:
-        that is normal. <b>Junk:</b> light in one quarter only, a wide soft patch, a smear or streak, a dot off centre.
+        that is normal. A <b>short streak</b> in the centre, in most quarters, can be real too: a fast asteroid moves while the
+        camera is open. On nights with unsteady air, such as 7 August 2013, real ones look <b>wide and soft</b>.
+        <b>Junk:</b> light in one quarter only, a stripe from edge to edge, a wide soft patch off centre or on a night with sharp dots.
+        <b>Can't tell:</b> a bright spot or streak that jumps to another place in each quarter (often something else passing by).
         Dark blue = no usable data.</p>
         <details ${localStorage.getItem("reviewSingles") === "0" ? "" : "open"} id="singles"><summary class="small">Single images (average and median are the first two at the bottom left; white = no data)</summary>
         <img src="${file(c.run, `cands/${String(c.id).padStart(4, "0")}.png`)}" alt="stamps" style="max-width:100%;image-rendering:pixelated"></details>

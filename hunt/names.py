@@ -45,6 +45,30 @@ def split_members(key):
     return out
 
 
+def asteroid_key(name):
+    """One key per known asteroid, however it is written: '(2016 AG370)' and '2016 AG370', '515701 (2014 QD201)' (JPL)
+    and '2014 QD201' (SkyBoT), '433 Eros (A898 PA)' and 'Eros'."""
+    s = str(name).strip()
+    m = re.match(r"^(?:\d+\b)?\s*(.*?)\s*\(([^()]+)\)$", s)
+    return " ".join(((m.group(1) or m.group(2)) if m else s).split()).lower()
+
+
+def copies(rows):
+    """{id: id of the stronger lead} for the leads of ONE search that carry the same asteroid's name as a stronger one.
+    A bright asteroid is also found, weaker, at a nearby trial speed: that track only crosses its path, so the dot slides
+    through the picture (2013-08-06 CCD 34: #46 is a copy of #20, both 2016 AG370; user, 2027-01-01).
+    rows: (id, name, status, lh). Only a lead with status KNOWN can be the stronger one."""
+    best, named = {}, []
+    for cid, name, status, lh in rows:
+        k = asteroid_key(name)
+        if k in ("", "--", "none", "0", "0.0", "nan"):
+            continue
+        named.append((int(cid), k, float(lh)))
+        if str(status) == "KNOWN" and (k not in best or float(lh) > best[k][1]):
+            best[k] = (int(cid), float(lh))
+    return {cid: best[k][0] for cid, k, lh in named if k in best and cid != best[k][0] and lh <= best[k][1]}
+
+
 def safe_filename(s, limit=200):
     """A file-system-safe name: letters, digits and _ . # + - only ('+' is harmless in a file name)."""
     return re.sub(r"[^A-Za-z0-9_.#+-]", "_", str(s))[:limit]

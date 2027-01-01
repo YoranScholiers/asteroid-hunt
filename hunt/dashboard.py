@@ -312,8 +312,11 @@ def run_detail(name):
         raise FileNotFoundError(name)
     info = json.loads((d / "run.json").read_text()) if (d / "run.json").exists() else {}
     cands = read_table(d / "candidates.ecsv")[0] if (d / "candidates.ecsv").exists() else []
+    from .names import copies
+    double = copies((c["id"], c.get("known") or "", c.get("status"), c.get("lh") or 0) for c in cands)
     for c in cands:
         c["png"] = (d / "cands" / f"{c['id']:04d}.png").exists()
+        c["copy_of"] = double.get(c["id"])
     known = read_table(d / "known_objects.ecsv")[0] if (d / "known_objects.ecsv").exists() else []
     inj = read_table(d / "injection.ecsv")[0] if (d / "injection.ecsv").exists() else []
     n_img = 0
@@ -403,10 +406,13 @@ def eye_review(limit=200, pile="", weak=False):
     it still counts for the site, the follow-up and the links, and never as an example of real or junk.
     pile "second": junk and keep marks that the checker or an asteroid's name contradicts (user, 2026-12-31,
     leadsort.second_look), until they are marked again there. Marks from before the run's last search are left out: that
-    search may have renumbered its leads. weak: also the junk marks that the checker only doubts a little."""
+    search may have renumbered its leads. weak: also the junk marks that the checker only doubts a little.
+    A junk mark on a weaker copy of an asteroid that the same search also found better (names.copies) is right: those are
+    only listed in `copies` (user, 2027-01-01)."""
     from . import leadsort
+    from .names import copies
     from .tablecache import table
-    todo, n, n_unsure, items = [], 0, 0, []
+    todo, n, n_unsure, items, doubles = [], 0, 0, [], []
     for d in sorted(RUNS.iterdir(), key=lambda p: p.name):
         f = d / "candidates.ecsv"
         if not f.exists() or (d / "ARCHIVED").exists():
@@ -424,6 +430,7 @@ def eye_review(limit=200, pile="", weak=False):
         known = (lambda r: str(r["known"]).strip() not in ("", "--", "None", "0", "0.0", "nan")) \
             if "known" in t.colnames else (lambda r: False)
         searched = float(info.get("finished") or f.stat().st_mtime)
+        double = copies((r["id"], r["known"], r["status"], r["lh"]) for r in t if known(r)) if pile == "second" else {}
         for r in t:
             cid = int(r["id"])
             note = nts.get(str(cid)) if isinstance(nts.get(str(cid)), dict) else {}
@@ -443,6 +450,10 @@ def eye_review(limit=200, pile="", weak=False):
             if pile != "second" and unsure != (pile == "unsure"):
                 continue
             n += 1
+            if cid in double:
+                doubles.append(dict(run=d.name, id=cid, of=double[cid], night=str(info.get("night", "")),
+                                    ccd=info.get("ccdnum"), named=str(r["known"])))
+                continue
             if pile != "unsure" and leadsort.applies(info, t.colnames):
                 items.append((d.name, cid, d / "cands" / f"{cid:04d}.png", f.stat().st_mtime_ns,
                               leadsort.numbers(r, t.colnames, info)))
@@ -456,7 +467,7 @@ def eye_review(limit=200, pile="", weak=False):
     if pile == "second":
         marks = n
         todo, hints, error = leadsort.second_look(todo, items, weak)
-        return clean(dict(total=len(todo), marks=marks, hints=hints, order=dict(error=error), leads=todo[:limit]))
+        return clean(dict(total=len(todo), marks=marks, hints=hints, copies=doubles, order=dict(error=error), leads=todo[:limit]))
     order = None if pile else leadsort.sort(todo, items)
     return clean(dict(total=n, unsure=n_unsure, order=order, leads=todo[:limit]))
 

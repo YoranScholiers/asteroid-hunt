@@ -246,6 +246,8 @@ to operate the project and the rules that are not in the README. Private/infra n
   (`leadsort.SURE`) only behind a link. Changes nothing by itself; marked again =
   `again: true` in notes.json, not offered again. Marks from before the run's last search are left out. The checker learned from
   earlier marks, so a mark that is not in the list is not proven right; `again` marks saw its score: never score or train on them.
+  A weaker lead with the same asteroid's name as a stronger KNOWN one in the same search (`names.copies`, user, 2027-01-01) is shown as
+  "copy of #N" on the run page and only named, not offered, in the second look. Marks and names are never changed by it.
 - **Phone alerts for two-night leads** (user, 2026-12-16): one ntfy push per lead (`followup._lead_alert`): plain title,
   no run names, text with date/detector/mag/speed, and a tap link (ntfy `Click` header) to the lead's public object
   page, built from config `site_url` (private, in config.json) + the salted run key. No `site_url` = no link.

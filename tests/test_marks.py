@@ -204,11 +204,11 @@ class TestReviewPage(unittest.TestCase):
         from hunt import dashboard as DB, leadsort as S
         with tempfile.TemporaryDirectory() as t:
             root = Path(t).resolve()
-            d = _run(root / "runs", "r1", range(1, 9), junk=[1, 2, 3, 7], keep=[4, 5, 6])      # 8 = not marked
+            d = _run(root / "runs", "r1", range(1, 11), junk=[1, 2, 3, 7, 9, 10], keep=[4, 5, 6])      # 8 = not marked
             tab = Table.read(d / "candidates.ecsv")
-            tab["lh"], tab["psf_corr"] = [21.0, 22.0, 23.0, 24.0, 25.0, 11.0, 27.0, 28.0], [0.9] * 8
-            tab["known"] = ["", "", "2015 CK86", "", "", "", "", ""]
-            tab["status"] = ["PASS", "PASS", "KNOWN"] + ["PASS"] * 5
+            tab["lh"], tab["psf_corr"] = [21.0, 22.0, 23.0, 24.0, 25.0, 11.0, 27.0, 28.0, 13.0, 12.0], [0.9] * 10
+            tab["known"] = ["", "", "2015 CK86", "", "", "", "", "", "(2015 CK86)", "2016 AG370"]   # 9: a weaker copy of 3
+            tab["status"] = ["PASS", "PASS", "KNOWN"] + ["PASS"] * 5 + ["KNOWN", "REJECTED"]
             tab.write(d / "candidates.ecsv", overwrite=True)
             (d / "run.json").write_text(json.dumps(dict(survey="decam", night="2019-07-08", finished=100.0)))
             nts = json.loads((d / "notes.json").read_text())
@@ -216,9 +216,9 @@ class TestReviewPage(unittest.TestCase):
                 v["time"] = 50.0 if k == "7" else 200.0           # 7 was marked before the last search
             (d / "notes.json").write_text(json.dumps(nts))
             (d / "cands").mkdir()
-            for i in range(1, 9):
+            for i in range(1, 11):
                 (d / "cands" / f"{i:04d}.png").write_bytes(b"png")
-            real = {21.0: 0.9, 22.0: 0.2, 23.0: 0.3, 24.0: 0.05, 25.0: 0.8, 11.0: 0.0}
+            real = {12.0: 0.01, 21.0: 0.9, 22.0: 0.2, 23.0: 0.3, 24.0: 0.05, 25.0: 0.8, 11.0: 0.0}
             S._seen.clear()
             with mock.patch.object(DB, "RUNS", root / "runs"), mock.patch.object(DB, "DATA", root), \
                     mock.patch.object(S, "scores", lambda F, X: np.array([real[f[0]] for f in F])), \
@@ -228,19 +228,21 @@ class TestReviewPage(unittest.TestCase):
                 q = look()
                 # a named asteroid first; 2 and 5 agree with the checker; it has no opinion on 6
                 self.assertEqual([(x["id"], x["mark"], x["named"], x["score"]) for x in q["leads"]],
-                                 [(3, "artefact", "2015 CK86", 0.3), (4, "keep", "", 0.05), (1, "artefact", "", 0.9)])
-                self.assertEqual((q["total"], q["marks"], q["hints"]), (3, 6, 0))
+                                 [(3, "artefact", "2015 CK86", 0.3), (10, "artefact", "2016 AG370", 0.01), (4, "keep", "", 0.05), (1, "artefact", "", 0.9)])
+                self.assertEqual((q["total"], q["marks"], q["hints"]), (4, 8, 0))
+                self.assertEqual([(x["id"], x["of"]) for x in q["copies"]], [(9, 3)])
+                self.assertEqual({c["id"]: c["copy_of"] for c in DB.run_detail("r1")["candidates"] if c["copy_of"]}, {9: 3})
                 with mock.patch.object(S, "SURE", 0.95):                                 # 1 is only a weak hint then
-                    self.assertEqual(([x["id"] for x in look()["leads"]], look()["hints"]), ([3, 4], 1))
-                    self.assertEqual(([x["id"] for x in look(weak=True)["leads"]], look(weak=True)["hints"]), ([3, 4, 1], 0))
+                    self.assertEqual(([x["id"] for x in look()["leads"]], look()["hints"]), ([3, 10, 4], 1))
+                    self.assertEqual(([x["id"] for x in look(weak=True)["leads"]], look(weak=True)["hints"]), ([3, 10, 4, 1], 0))
                 self.assertFalse({"ra_mid", "dec_mid"} & set(q["leads"][0]))
                 DB.save_note("r1", 1, "artefact", "streak", again=True)                  # still junk: settled
-                self.assertEqual([x["id"] for x in look()["leads"]], [3, 4])
+                self.assertEqual([x["id"] for x in look()["leads"]], [3, 10, 4])
                 DB.save_note("r1", 1, "artefact", "streak")                              # undone
-                self.assertEqual([x["id"] for x in look()["leads"]], [3, 4, 1])
+                self.assertEqual([x["id"] for x in look()["leads"]], [3, 10, 4, 1])
                 with mock.patch.object(S, "_load", side_effect=ValueError("made by another version")):
                     q = look()
-                self.assertEqual(([x["id"] for x in q["leads"]], q["order"]["error"]), ([3], "ValueError"))
+                self.assertEqual(([x["id"] for x in q["leads"]], q["order"]["error"]), ([3, 10], "ValueError"))
 
 
 class TestHelpersPanel(unittest.TestCase):
