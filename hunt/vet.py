@@ -18,7 +18,7 @@ from astropy.table import Table
 from astropy.time import Time
 
 from . import locks
-from .names import touches
+from .names import is_owner, touches
 from .stack import ZP_COMMON
 
 STAMP_R = 12
@@ -430,7 +430,7 @@ def match_known(stack, cands, known, tmid, ok=True, radius_arcsec=20.0, rate_tol
     """Label candidates that match a known object in position AND motion.
     radius = max(20", 3 x SkyBoT position uncertainty, capped at 10'); motion must agree within
     max(30 %, 1"/h).
-    An uncertain orbit widens the radius, but an asteroid is in one place only: once a passing lead within 20" has the name,
+    An uncertain orbit widens the radius, but an asteroid is in one place only: once a lead is that asteroid (names.is_owner),
     a lead further away gets it only when its track touches that one (a copy, names.touches). Else it stays unknown and is
     checked like any other (2027-01-01: 26 clear dots 60-370" away had the name of an asteroid found elsewhere in the image)."""
     for c in cands:
@@ -452,9 +452,9 @@ def match_known(stack, cands, known, tmid, ok=True, radius_arcsec=20.0, rate_tol
         dv = np.hypot(*(krate - mv[None]).T)
         good = (sep < rad) & (dv < np.maximum(rate_tol * np.hypot(*krate.T), rate_floor))
         found.append((c, sep, dv, good))
-        if good.any() and c.get("pass"):
+        if good.any():
             j = int(np.argmin(np.where(good, sep, np.inf)))
-            if sep[j] < radius_arcsec and c["lh"] > owner.get(j, {"lh": -np.inf})["lh"]:
+            if is_owner(sep[j], c.get("lh", 0), c.get("pass")) and c["lh"] > owner.get(j, {"lh": -np.inf})["lh"]:
                 owner[j] = c
     for c, sep, dv, good in found:
         for j in np.flatnonzero(good & (sep >= radius_arcsec)):

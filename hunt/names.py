@@ -62,6 +62,12 @@ def touches(a, b):
     return len(a) == len(b) and bool(np.nanmin(np.hypot(*(np.asarray(a) - np.asarray(b)).T), initial=np.inf) <= COPY_PX)
 
 
+def is_owner(sep, lh, passed):
+    """Is this lead, `sep` arcsec from where the asteroid should be and moving alike, the asteroid itself? A passing lead within
+    20", or any strong one within 5": a track beside blanked stars fails the cuts but is real (2019-07-02 CCD 36, 2019 NC108)."""
+    return bool(sep < 20.0 and passed or sep < 5.0 and lh >= 12.0)
+
+
 def copies(rows, path, only=None):
     """{id: id of the stronger lead} for the leads of ONE search that follow an asteroid another lead follows better.
     A bright asteroid is also found, weaker, at a nearby trial speed: that track only crosses its path, so the dot slides
