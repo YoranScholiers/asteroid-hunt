@@ -30,13 +30,19 @@ class TestNames(unittest.TestCase):
         self.assertEqual(names.url_part(MULTI), "multi_2019-08-31%2B1n_348.7_-6.0_c28")
 
     def test_copies_of_one_asteroid(self):
+        import numpy as np
         from hunt.names import asteroid_key as k, copies
         self.assertEqual(k("(2016 AG370)"), k("2016 AG370 "))
         self.assertEqual(k("515701 (2014 QD201)"), k("2014 QD201"))
         self.assertEqual(k("433 Eros (A898 PA)"), k("Eros"))
         rows = [(20, "(2016 AG370)", "KNOWN", 35.8), (46, "2016 AG370", "KNOWN", 13.3), (5, "", "PASS", 50.0), (6, "--", "PASS", 9.0),
                 (7, "Eros", "REJECTED", 40.0), (8, "433 Eros (A898 PA)", "KNOWN", 12.0), (9, "2014 QD201", "REJECTED", 9.0)]
-        self.assertEqual(copies(rows), {46: 20})          # 7 is stronger than the good track 8: not called a copy of it
+        line = lambda x, v: np.column_stack([x + v * np.arange(5.0), np.zeros(5)])
+        path = {20: line(0, 10), 46: line(-60, 40), 7: line(0, 1), 8: line(0, 1)}
+        self.assertEqual(copies(rows, path.get), {46: 20})    # crosses it halfway; 7 is stronger than the good track 8
+        self.assertEqual(copies(rows, path.get, only={8}), {})
+        self.assertEqual(copies(rows, {**path, 46: line(500, 10)}.get), {})                # same name, separate object
+        self.assertEqual(copies(rows, {20: path[20]}.get), {})                             # path not kept
 
     def test_junk_members_with_plus(self):
         with tempfile.TemporaryDirectory() as d:

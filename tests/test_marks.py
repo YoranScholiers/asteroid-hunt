@@ -218,6 +218,9 @@ class TestReviewPage(unittest.TestCase):
             (d / "cands").mkdir()
             for i in range(1, 11):
                 (d / "cands" / f"{i:04d}.png").write_bytes(b"png")
+            for i in (3, 9):
+                (d / "cands" / f"{i:04d}_astrometry.csv").write_text("mjd,ra,dec,x,y\n" + "".join(
+                    f"{j},0,0,{100 + j * i},50\n" for j in range(5)))
             real = {12.0: 0.01, 21.0: 0.9, 22.0: 0.2, 23.0: 0.3, 24.0: 0.05, 25.0: 0.8, 11.0: 0.0}
             S._seen.clear()
             with mock.patch.object(DB, "RUNS", root / "runs"), mock.patch.object(DB, "DATA", root), \

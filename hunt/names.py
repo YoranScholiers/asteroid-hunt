@@ -53,20 +53,40 @@ def asteroid_key(name):
     return " ".join(((m.group(1) or m.group(2)) if m else s).split()).lower()
 
 
-def copies(rows):
-    """{id: id of the stronger lead} for the leads of ONE search that carry the same asteroid's name as a stronger one.
+COPY_PX = 10.0        # a copy comes this close to the stronger track at some moment of the night
+
+
+def copies(rows, path, only=None):
+    """{id: id of the stronger lead} for the leads of ONE search that follow an asteroid another lead follows better.
     A bright asteroid is also found, weaker, at a nearby trial speed: that track only crosses its path, so the dot slides
     through the picture (2013-08-06 CCD 34: #46 is a copy of #20, both 2016 AG370; user, 2027-01-01).
-    rows: (id, name, status, lh). Only a lead with status KNOWN can be the stronger one."""
-    best, named = {}, []
+    The same name alone is not enough: with an uncertain orbit the name check accepts leads up to 10' away, so separate
+    objects can carry one name (289 of 6350 leads never came within 40 px of the stronger one).
+    rows: (id, name, status, lh); path(id): (N, 2) pixel positions per image, or None; only: the ids to judge (None = all).
+    Only a lead with status KNOWN can be the stronger one."""
+    import numpy as np
+    groups, out, seen = {}, {}, {}
     for cid, name, status, lh in rows:
         k = asteroid_key(name)
-        if k in ("", "--", "none", "0", "0.0", "nan"):
-            continue
-        named.append((int(cid), k, float(lh)))
-        if str(status) == "KNOWN" and (k not in best or float(lh) > best[k][1]):
-            best[k] = (int(cid), float(lh))
-    return {cid: best[k][0] for cid, k, lh in named if k in best and cid != best[k][0] and lh <= best[k][1]}
+        if k not in ("", "--", "none", "0", "0.0", "nan"):
+            groups.setdefault(k, []).append((float(lh), int(cid), str(status) == "KNOWN"))
+
+    def track(cid):
+        if cid not in seen:
+            seen[cid] = path(cid)
+        return seen[cid]
+    for g in groups.values():
+        g.sort(key=lambda x: (-x[0], x[1]))
+        for i, (_, cid, _) in enumerate(g):
+            if i == 0 or (only is not None and cid not in only):
+                continue
+            mine = track(cid)
+            for _, other, known in g[:i]:                       # the strongest one first
+                p = track(other) if known and mine is not None else None
+                if p is not None and len(p) == len(mine) and np.nanmin(np.hypot(*(p - mine).T), initial=np.inf) <= COPY_PX:
+                    out[cid] = other
+                    break
+    return out
 
 
 def safe_filename(s, limit=200):

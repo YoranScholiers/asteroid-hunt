@@ -306,6 +306,15 @@ def _notes(d):
         return {}
 
 
+def _track(d, cid):
+    """Pixel position of a lead in every image of its search (N, 2), None when it was not kept."""
+    import numpy as np
+    try:
+        return np.loadtxt(d / "cands" / f"{int(cid):04d}_astrometry.csv", delimiter=",", skiprows=1, usecols=(3, 4), ndmin=2)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def run_detail(name):
     d = safe_path(f"runs/{name}")
     if not d.is_dir():
@@ -313,7 +322,8 @@ def run_detail(name):
     info = json.loads((d / "run.json").read_text()) if (d / "run.json").exists() else {}
     cands = read_table(d / "candidates.ecsv")[0] if (d / "candidates.ecsv").exists() else []
     from .names import copies
-    double = copies((c["id"], c.get("known") or "", c.get("status"), c.get("lh") or 0) for c in cands)
+    double = copies([(c["id"], c.get("known") or "", c.get("status"), c.get("lh") or 0) for c in cands],
+                    lambda cid: _track(d, cid))
     for c in cands:
         c["png"] = (d / "cands" / f"{c['id']:04d}.png").exists()
         c["copy_of"] = double.get(c["id"])
@@ -430,7 +440,9 @@ def eye_review(limit=200, pile="", weak=False):
         known = (lambda r: str(r["known"]).strip() not in ("", "--", "None", "0", "0.0", "nan")) \
             if "known" in t.colnames else (lambda r: False)
         searched = float(info.get("finished") or f.stat().st_mtime)
-        double = copies((r["id"], r["known"], r["status"], r["lh"]) for r in t if known(r)) if pile == "second" else {}
+        double = copies([(r["id"], r["known"], r["status"], r["lh"]) for r in t if known(r)], lambda cid, d=d: _track(d, cid),
+                        {int(k) for k, v in nts.items() if isinstance(v, dict) and v.get("label") == "artefact"}) \
+            if pile == "second" else {}
         for r in t:
             cid = int(r["id"])
             note = nts.get(str(cid)) if isinstance(nts.get(str(cid)), dict) else {}
