@@ -52,6 +52,7 @@ class TestAutoLink(unittest.TestCase):
         self.assertLess(p["sep_arcsec"], 3)
         self.assertEqual(len(link.link(nights(names=("2008 AA1", "")))), 1)
         self.assertEqual(len(link.link(nights(names=("2008 AA1", "2009 BB2")))), 0)
+        self.assertEqual(len(link.link(nights(names=("2008 AA1", "222266 (2008 AA1)")))), 1)      # one asteroid, two spellings
         self.assertEqual(len(link.link(nights(dv=6.0))), 0)
 
     def test_new_links_and_members(self):
