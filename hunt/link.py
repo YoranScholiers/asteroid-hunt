@@ -65,10 +65,50 @@ def load_candidates(runs=None, lh_low=8.0, surveys=("decam", "cfht")):      # CF
     return vstack(tabs) if tabs else Table()
 
 
+def rotation(cands):
+    """What the Earth's rotation does to each candidate if it were 1 AU away: shift (arcsec east, north) and speed
+    (arcsec/h). An object at D AU has 1/D of it: seen = from the Earth's centre - shift/D, the same for the speed."""
+    from astropy import units as u
+    from astropy.time import Time
+
+    from . import cfht, decam
+    P, V = np.zeros((len(cands), 2)), np.zeros((len(cands), 2))
+    is_cfht = np.array([str(r).startswith("cfht") for r in cands["run"]])
+    for where, rows in ((lambda: decam.CTIO, ~is_cfht), (cfht._location, is_cfht)):
+        if not rows.any():
+            continue
+        loc = where()
+        p, v = loc.get_gcrs_posvel(Time(np.asarray(cands["mjd_mid"], float)[rows], format="mjd"))
+        ra, de = (np.radians(np.asarray(cands[c], float)[rows]) for c in ("ra_mid", "dec_mid"))
+        for out, xyz in ((P, p.xyz.to_value(u.au)), (V, v.xyz.to_value(u.au / u.h))):
+            out[rows, 0] = xyz[1] * np.cos(ra) - xyz[0] * np.sin(ra)
+            out[rows, 1] = xyz[2] * np.cos(de) - np.sin(de) * (xyz[0] * np.cos(ra) + xyz[1] * np.sin(ra))
+    k = np.degrees(1) * 3600
+    return P * k, V * k
+
+
+def misfit(cands, i, j, rot):
+    """(arcsec, 1/distance in 1/AU): how far i and j are from being one object. Between the nights it moves at the mean of
+    the two speeds (exact when its speed changes evenly). Speeds are measured from a turning Earth, which makes up to ~2"/h
+    of difference (40" a day): 1/distance sets how much, and is the one number fitted (0 up to what its speed allows)."""
+    (P, V), h = rot, (float(cands["mjd_mid"][j]) - float(cands["mjd_mid"][i])) * 24
+    de = np.radians(0.5 * (cands["dec_mid"][i] + cands["dec_mid"][j]))
+    move = np.array([((cands["ra_mid"][j] - cands["ra_mid"][i] + 180) % 360 - 180) * np.cos(de),
+                     cands["dec_mid"][j] - cands["dec_mid"][i]]) * 3600
+    v = 0.5 * np.array([cands["ra_rate"][i] + cands["ra_rate"][j], cands["dec_rate"][i] + cands["dec_rate"][j]])
+    a, b = move - v * h, P[j] - P[i] - 0.5 * (V[i] + V[j]) * h
+    w = float(np.clip(-(a @ b) / max(b @ b, 1e-9), 0, min(1.5, 0.05 + np.hypot(*v) / 15)))
+    return float(np.hypot(*(a + w * b))), w
+
+
 def link(cands, min_gap_d=0.5, max_gap_slow_d=10.0, max_gap_fast_d=3.0, fast=6.0, base_tol=5.0,
-         lin_frac=0.03, quad_frac=0.01, rate_frac=0.1, rate_abs=0.5, max_dmag=1.5):
-    """Pairs (i, j) of candidates on different nights consistent with one object moving linearly.
-    tol (arcsec) = base_tol + lin_frac*V*dt + quad_frac*V*dt^2, V in arcsec/day (curvature allowance)."""
+         lin_frac=0.03, quad_frac=0.01, rate_frac=0.1, rate_abs=0.5, max_dmag=1.5,
+         method="straight", rot_base=3.0, rot_rate=0.25):
+    """Pairs (i, j) of candidates on different nights consistent with one object.
+    method 'straight': i moves on in a straight line at its own speed;
+    tol (arcsec) = base_tol + lin_frac*V*dt + quad_frac*V*dt^2, V in arcsec/day (curvature allowance).
+    method 'rotation': the mean speed of both nights, with the Earth's rotation taken out (`misfit`);
+    tol = rot_base + rot_rate (arcsec/h, how well a night's speed is known) * hours."""
     if len(cands) == 0:
         return []
     t = np.asarray(cands["mjd_mid"], float)
@@ -80,6 +120,8 @@ def link(cands, min_gap_d=0.5, max_gap_slow_d=10.0, max_gap_fast_d=3.0, fast=6.0
     mag = np.asarray(cands["mag"], float)
     prim = np.asarray(cands["primary"], bool)
     run = np.asarray(cands["run"])
+    rot = rotation(cands) if method == "rotation" else None
+    fast_cands = {n: np.asarray(cands[n], float) for n in ("mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate")}
     pairs = []
     for i in range(len(cands)):
         if not prim[i]:
@@ -94,6 +136,11 @@ def link(cands, min_gap_d=0.5, max_gap_slow_d=10.0, max_gap_fast_d=3.0, fast=6.0
             if prim[j] and j < i:              # each primary-primary pair once
                 continue
             h = dt[j] * 24
+            if rot is not None:
+                sep, tol = misfit(fast_cands, i, j, rot)[0], rot_base + rot_rate * abs(h)
+                if sep <= tol:
+                    pairs.append(dict(i=i, j=int(j), dt_d=float(dt[j]), sep_arcsec=float(sep), tol_arcsec=float(tol)))
+                continue
             # predict i at t_j (small-angle tangent offsets are fine at these separations)
             pra = ra[i] + np.radians(vra[i] * h / 3600) / np.cos(de[i])
             pde = de[i] + np.radians(vde[i] * h / 3600)
