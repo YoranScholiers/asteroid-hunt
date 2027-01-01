@@ -1631,6 +1631,8 @@ def _check_page():
     body = (CHECK / "page.html").read_text()
     for k, v in fill.items():
         body = body.replace("{" + k + "}", v)
+    for name, src in pics.items():          # the web cache keeps a picture (or its "not found") for a day: new content, new address
+        body = body.replace(f"img/{name}", f"img/{name}?v={hashlib.sha1(src.read_bytes()).hexdigest()[:8]}")
     return body, pics
 
 
