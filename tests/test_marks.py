@@ -199,6 +199,49 @@ class TestReviewPage(unittest.TestCase):
                 self.assertEqual((q["order"]["error"], q["total"]), ("ValueError", 5))
             self.assertEqual({f: f.read_bytes() for f in root.rglob("*") if f.is_file()}, before)
 
+    def test_second_look_offers_contradicted_marks_until_marked_again(self):
+        import numpy as np
+        from hunt import dashboard as DB, leadsort as S
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t).resolve()
+            d = _run(root / "runs", "r1", range(1, 9), junk=[1, 2, 3, 7], keep=[4, 5, 6])      # 8 = not marked
+            tab = Table.read(d / "candidates.ecsv")
+            tab["lh"], tab["psf_corr"] = [21.0, 22.0, 23.0, 24.0, 25.0, 11.0, 27.0, 28.0], [0.9] * 8
+            tab["known"] = ["", "", "2015 CK86", "", "", "", "", ""]
+            tab["status"] = ["PASS", "PASS", "KNOWN"] + ["PASS"] * 5
+            tab.write(d / "candidates.ecsv", overwrite=True)
+            (d / "run.json").write_text(json.dumps(dict(survey="decam", night="2019-07-08", finished=100.0)))
+            nts = json.loads((d / "notes.json").read_text())
+            for k, v in nts.items():
+                v["time"] = 50.0 if k == "7" else 200.0           # 7 was marked before the last search
+            (d / "notes.json").write_text(json.dumps(nts))
+            (d / "cands").mkdir()
+            for i in range(1, 9):
+                (d / "cands" / f"{i:04d}.png").write_bytes(b"png")
+            real = {21.0: 0.9, 22.0: 0.2, 23.0: 0.3, 24.0: 0.05, 25.0: 0.8, 11.0: 0.0}
+            S._seen.clear()
+            with mock.patch.object(DB, "RUNS", root / "runs"), mock.patch.object(DB, "DATA", root), \
+                    mock.patch.object(S, "scores", lambda F, X: np.array([real[f[0]] for f in F])), \
+                    mock.patch.object(S, "stacks", lambda png: np.zeros((7, 25, 25))), \
+                    mock.patch.object(S, "_load", lambda: (None, None, [None, 0.5, 0.5, 0.5])):
+                look = lambda **k: DB.eye_review(pile="second", **k)
+                q = look()
+                # a named asteroid first; 2 and 5 agree with the checker; it has no opinion on 6
+                self.assertEqual([(x["id"], x["mark"], x["named"], x["score"]) for x in q["leads"]],
+                                 [(3, "artefact", "2015 CK86", 0.3), (4, "keep", "", 0.05), (1, "artefact", "", 0.9)])
+                self.assertEqual((q["total"], q["marks"], q["hints"]), (3, 6, 0))
+                with mock.patch.object(S, "SURE", 0.95):                                 # 1 is only a weak hint then
+                    self.assertEqual(([x["id"] for x in look()["leads"]], look()["hints"]), ([3, 4], 1))
+                    self.assertEqual(([x["id"] for x in look(weak=True)["leads"]], look(weak=True)["hints"]), ([3, 4, 1], 0))
+                self.assertFalse({"ra_mid", "dec_mid"} & set(q["leads"][0]))
+                DB.save_note("r1", 1, "artefact", "streak", again=True)                  # still junk: settled
+                self.assertEqual([x["id"] for x in look()["leads"]], [3, 4])
+                DB.save_note("r1", 1, "artefact", "streak")                              # undone
+                self.assertEqual([x["id"] for x in look()["leads"]], [3, 4, 1])
+                with mock.patch.object(S, "_load", side_effect=ValueError("made by another version")):
+                    q = look()
+                self.assertEqual(([x["id"] for x in q["leads"]], q["order"]["error"]), ([3], "ValueError"))
+
 
 class TestHelpersPanel(unittest.TestCase):
     def test_helpers_summary_has_no_secrets(self):
