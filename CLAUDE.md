@@ -360,6 +360,11 @@ to operate the project and the rules that are not in the README. Private/infra n
 - **Fair tests:** SkyBoT's `posunc` says nothing about a bad orbit (0.001" for 2005 GW210, whose place JPL can't tell at all).
   An asteroid that was missed is looked up in Horizons (`vet.orbit_uncertainty`, kept): 3-sigma error > 60" = not counted as missed.
   known_objects.ecsv: `orbit_poor`, and `usable` = share of its path that had data (low = hidden by a mask or a gap).
+- **Linking two nights** (`link.link` method 'rotation', 2027-01-01; 'straight' = the old way): a night's speed includes the Earth's
+  rotation (up to ~2"/h), so the old straight line was ~25" off after 1 day and ~90" after 2, against ~2" now (median of known
+  asteroids): mean speed of both nights, 1/distance fitted (`link.misfit`). Settings chosen on 2019, checked on the other nights
+  (`scripts/link_ab.py`, 20 shifts): known pairs linked 2019 84 -> 99 of 133, others 110 -> 133 of 153; chance links 109 -> 26 and 54 -> 17;
+  9 pairs the old way had are lost (badly measured speeds). Different names are never linked.
 - **Completeness, recounted 2026-12-30** (all non-archived single-night DECam searches; tables in
   /data/validation/completeness_recalc/). Faster than 6"/h: 859 expected - 8 (JPL error > 60") - 5 (JPL gives no error, no light at the
   predicted place) = 846 fair, 824 found (97.4%). Slower: 44 - 12 (Neptune and moons, no longer counted) - 2 (JPL error) = 30 fair,

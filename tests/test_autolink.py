@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 from astropy.table import Table
 
 from hunt import autopilot, link
@@ -32,6 +33,26 @@ class TestAutoLink(unittest.TestCase):
                 self.assertEqual(runs, {"decam_a_c28"})
                 # asked for by name: still loaded (manual use)
                 self.assertEqual(set(link.load_candidates(["decam_a_c28_fast"])["run"]), {"decam_a_c28_fast"})
+
+    def test_earth_rotation_does_not_hide_the_next_night(self):
+        """2027-01-01: a night's speed includes the Earth's rotation, so a straight line missed 6 of 9 pairs of October 2025."""
+        def nights(dv=0.0, names=("", "")):
+            rows = dict(run=["a", "b"], mjd_mid=[60959.20, 60961.23], ra_mid=[20.0, 20.0], dec_mid=[-5.0, -5.0], ra_rate=[-31.0, -31.3 + dv],
+                        dec_rate=[-9.0, -8.9], mag=[23.0, 23.1], primary=[True, True], known=list(names))
+            t = Table(rows)
+            (P, V), h = link.rotation(t), 2.03 * 24                     # an asteroid at 1.1 AU, as seen from Chile
+            x = -31.15 * h - (P[1] - P[0])[0] / 1.1, -8.95 * h - (P[1] - P[0])[1] / 1.1
+            t["ra_mid"][1] += x[0] / 3600 / np.cos(np.radians(5.0))
+            t["dec_mid"][1] += x[1] / 3600
+            t["ra_rate"] -= V[:, 0] / 1.1
+            t["dec_rate"] -= V[:, 1] / 1.1
+            return t
+        self.assertEqual(len(link.link(nights(), method="straight")), 0)
+        p, = link.link(nights())
+        self.assertLess(p["sep_arcsec"], 3)
+        self.assertEqual(len(link.link(nights(names=("2008 AA1", "")))), 1)
+        self.assertEqual(len(link.link(nights(names=("2008 AA1", "2009 BB2")))), 0)
+        self.assertEqual(len(link.link(nights(dv=6.0))), 0)
 
     def test_new_links_and_members(self):
         with tempfile.TemporaryDirectory() as t:

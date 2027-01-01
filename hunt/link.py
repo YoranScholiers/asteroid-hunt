@@ -1,9 +1,8 @@
 """Link candidates of different nights: the same object seen in two (or more) single-night runs.
 
-A single night gives position + rate; extrapolating linearly to another night is good to a few arcsec
-over 1-2 days for TNOs, and degrades with the rate and the time gap (the apparent motion curves as the
-Earth moves). Tolerances grow accordingly, and fast movers are only linked over short gaps where chance
-coincidences stay rare. A link is a strong sign that a candidate is real. Every object seen on >= 2 nights then gets a
+A single night gives position + rate. The mean rate of two nights, with the Earth's rotation taken out (`misfit`), says how
+far an object moves between them to ~2 arcsec a day; the tolerance leaves room for badly measured rates. Fast movers are
+only linked over short gaps where chance coincidences stay rare. A link is a strong sign that a candidate is real. Every object seen on >= 2 nights then gets a
 preliminary Find_Orb orbit automatically (hunt/orbit.py: link_orbits).
 """
 import json
@@ -104,15 +103,15 @@ def misfit(cands, i, j, rot):
 
 
 def link(cands, min_gap_d=0.5, max_gap_slow_d=10.0, max_gap_fast_d=3.0, fast=6.0, base_tol=5.0,
-         lin_frac=0.03, quad_frac=0.01, rate_frac=0.1, rate_abs=0.5, max_dmag=1.5,
-         method="straight", rot_base=3.0, rot_rate=0.4, rot_rate_weak=0.15, names_differ=False, score=True):
+         lin_frac=0.03, quad_frac=0.01, rate_frac=None, rate_abs=0.5, max_dmag=1.5,
+         method="rotation", rot_base=3.0, rot_rate=0.6, rot_rate_weak=0.15, names_differ=False, score=True):
     """Pairs (i, j) of candidates on different nights consistent with one object.
-    method 'straight': i moves on in a straight line at its own speed;
+    method 'straight' (until 2027-01-01): i moves on in a straight line at its own speed;
     tol (arcsec) = base_tol + lin_frac*V*dt + quad_frac*V*dt^2, V in arcsec/day (curvature allowance).
-    method 'rotation': the mean speed of both nights, with the Earth's rotation taken out (`misfit`);
+    method 'rotation' (default): the mean speed of both nights, with the Earth's rotation taken out (`misfit`);
     tol = rot_base + rot_rate (arcsec/h, how well a night's speed is known) * hours, rot_rate_weak when one of the two is
     below the cuts. Two different asteroid names are never linked, unless names_differ. score: the best match counts speed
-    and brightness too, not only the place."""
+    and brightness too, not only the place. rate_frac: 0.05 (straight: 0.1). Tests: scripts/link_ab.py."""
     if len(cands) == 0:
         return []
     t = np.asarray(cands["mjd_mid"], float)
@@ -127,6 +126,7 @@ def link(cands, min_gap_d=0.5, max_gap_slow_d=10.0, max_gap_fast_d=3.0, fast=6.0
     _, run_no = np.unique(run, return_inverse=True)
     known = np.asarray(cands["known"]).astype(str) if "known" in cands.colnames else np.full(len(cands), "")
     turning = method == "rotation"
+    rate_frac = rate_frac or (0.05 if turning else 0.1)
     if turning:
         rot = rotation(cands)
         plain = {n: np.asarray(cands[n], float) for n in ("mjd_mid", "ra_mid", "dec_mid", "ra_rate", "dec_rate")}
@@ -239,6 +239,7 @@ def _run_link(runs=None, lh_low=8.0, out=None, log=print, orbits=True, **kw):
         from . import orbit
         t = orbit.link_orbits(t, log=log)
     t.meta["pairs"] = pairs
+    t.meta["method"] = kw.get("method", "rotation")
     t.write(out, overwrite=True)
     n_new = len([g for g in groups if not any(cands["known"][k] for k in g)])
     log(f"{len(pairs)} pairs -> {len(groups)} linked objects ({n_new} without a known-object match) -> {out}")
