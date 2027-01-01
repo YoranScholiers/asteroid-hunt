@@ -214,7 +214,8 @@ to operate the project and the rules that are not in the README. Private/infra n
   32 older searches repaired 2026-12-28 (user said yes): `scripts/repair_names.py list|look|apply` removed 3130 wrong names
   (dot check first; lead numbers and marks unchanged): 281 leads came back. Old names: run.json `names_repaired`,
   old files `*.bak-names`. With SkyBoT itself a large posunc
-  still widens the radius to at most 10' (that uncertainty is real).
+  still widens the radius to at most 10' (that uncertainty is real), but since 2027-01-01 (user) not for a lead whose track never touches
+  a passing lead within 20" that has the name already: an asteroid is in one place. Old searches: `repair_names.py ... --elsewhere`.
 - **Junk marks + quieter site** (user, 2026-12-16): the public site shows only leads seen on two or more nights or
   identified (`export.SHOWN`), plus leads named in finds.json; the rest is one "Not shown: N ..." line (site.json
   `hidden`), without object pages or pictures. The dashboard "junk" button (label 'artefact' in runs/<run>/notes.json,
