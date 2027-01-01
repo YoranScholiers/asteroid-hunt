@@ -135,7 +135,8 @@ class TestVet(unittest.TestCase):
             V.match_known(st, ls, t, 60000.0)
             return [c.get("known") for c in ls]
         self.assertEqual(named((line(3.0), 50.0, True), (line(200.0), 90.0, True)), ["Eros", None])
-        self.assertEqual(named((line(3.0), 50.0, False), (line(200.0), 90.0, True)), ["Eros", "Eros"])    # nothing real near it
+        self.assertEqual(named((line(3.0), 50.0, False), (line(200.0), 90.0, True)), ["Eros", None])      # fails the cuts, but is it
+        self.assertEqual(named((line(3.0), 9.0, False), (line(200.0), 90.0, True)), ["Eros", "Eros"])     # nothing real near it
         self.assertEqual(named((line(3.0), 50.0, True), (line(25.0), 9.0, True)), ["Eros", None])
         self.assertEqual(named((line(18.0), 50.0, True), (line(25.0), 9.0, True)), ["Eros", "Eros"])      # a copy beside it
 

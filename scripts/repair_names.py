@@ -76,8 +76,8 @@ def elsewhere(d, info, t):
     out = []
     for i in far:
         k = names.asteroid_key(t["known"][i])
-        own = [j for j in named if float(t["known_sep"][j]) <= FAR and names.asteroid_key(t["known"][j]) == k
-               and would_pass(t[j], info)]
+        own = [j for j in named if names.asteroid_key(t["known"][j]) == k
+               and names.is_owner(float(t["known_sep"][j]), float(t["lh"][j]), would_pass(t[j], info))]
         if own:
             best = max(own, key=lambda j: float(t["lh"][j]))
             try:
@@ -93,10 +93,10 @@ def affected():
     out = []
     for f in sorted(RUNS.glob("decam_*/candidates.ecsv")):
         d = f.parent
-        log = d / "log.txt"
         if (d / "ARCHIVED").exists() or not (d / "run.json").exists():
             continue
-        if not ELSEWHERE and (not log.exists() or "SkyBoT fallback" not in log.read_text()):
+        # a revet writes its own log (2026-12-28: two searches of October 2025 were missed for that)
+        if not ELSEWHERE and not any("SkyBoT fallback" in g.read_text() for g in (d / "log.txt", d / "revet_log.txt") if g.exists()):
             continue
         info = json.loads((d / "run.json").read_text())
         s = info.get("settings") or {}
