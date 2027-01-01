@@ -47,7 +47,7 @@ def run(names, need):
                 "--keep-movers", "--mid-start", "--offline", "--no-mpc-check", "--prototype", "--seed", "1"]
         for suf, (final, extra) in KINDS.items():
             for way in WAYS:
-                stem = f"{b}_mba_ab-{way}"
+                stem = f"{b}_mba_ab-{way}{o.tag}"
                 if idle._done(RUNS, stem + final):
                     continue
                 a = base + ["--exposures", str(image_list(b, way))] + extra + ["--name", stem + suf]
@@ -66,12 +66,13 @@ def run(names, need):
 
 def one(b, way):
     """Results of one way on one field, or None while it is not complete."""
-    d = [RUNS / f"{b}_mba_ab-{way}{final}" for final, _ in KINDS.values()]
+    d = [RUNS / f"{b}_mba_ab-{way}{o.tag}{final}" for final, _ in KINDS.values()]
     if not all((x / "candidates.ecsv").exists() and (x / "run.json").exists() for x in d):
         return None
     info = json.loads((d[0] / "run.json").read_text())
     t, inj = Table.read(d[0] / "candidates.ecsv"), Table.read(d[2] / "injection.ecsv")
-    names = {str(r["known"]) for r in t if _is_known(r["known"])} if len(t) else set()
+    # only tracks that pass: a rejected track that merely lies near a known object is not a find (2027-01-01)
+    names = {str(r["known"]) for r in t if _is_known(r["known"]) and r["passed"]} if len(t) else set()
     return dict(images=info["epochs"], known=names, leads=info["n_pass"], false=json.loads((d[1] / "run.json").read_text())["n_pass"],
                 mag=np.array(inj["mag"], float), ok=np.array(inj["passed"], bool), s=info["timing_s"]["total"], limit=info["maglim_median"])
 
@@ -88,7 +89,7 @@ def half_depth(mag, ok):
 
 
 def table(names):
-    stems = names or sorted({d.name.split("_mba_ab-all")[0] for d in RUNS.glob("*_mba_ab-all")})
+    stems = names or sorted({d.name.split("_mba_ab-all")[0] for d in RUNS.glob(f"*_mba_ab-all{o.tag}")})
     rows = []
     for b in stems:
         x, y = one(b, "n40"), one(b, "all")
@@ -107,6 +108,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("what", choices=("run", "table"))
     p.add_argument("runs", nargs="*")
+    p.add_argument("--tag", default="", help="letters added to the names, e.g. cd = second round, with the clear-dot rule")
     p.add_argument("--min-free-gb", type=float, default=14.0)
     o = p.parse_args()
     run(o.runs, o.min_free_gb) if o.what == "run" else table(o.runs)
