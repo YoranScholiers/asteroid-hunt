@@ -56,6 +56,12 @@ def asteroid_key(name):
 COPY_PX = 10.0        # a copy comes this close to the stronger track at some moment of the night
 
 
+def touches(a, b):
+    """Do two tracks ((N, 2) pixel positions in the same images) come within COPY_PX of each other at some moment?"""
+    import numpy as np
+    return len(a) == len(b) and bool(np.nanmin(np.hypot(*(np.asarray(a) - np.asarray(b)).T), initial=np.inf) <= COPY_PX)
+
+
 def copies(rows, path, only=None):
     """{id: id of the stronger lead} for the leads of ONE search that follow an asteroid another lead follows better.
     A bright asteroid is also found, weaker, at a nearby trial speed: that track only crosses its path, so the dot slides
@@ -64,7 +70,6 @@ def copies(rows, path, only=None):
     objects can carry one name (289 of 6350 leads never came within 40 px of the stronger one).
     rows: (id, name, status, lh); path(id): (N, 2) pixel positions per image, or None; only: the ids to judge (None = all).
     Only a lead with status KNOWN can be the stronger one."""
-    import numpy as np
     groups, out, seen = {}, {}, {}
     for cid, name, status, lh in rows:
         k = asteroid_key(name)
@@ -83,7 +88,7 @@ def copies(rows, path, only=None):
             mine = track(cid)
             for _, other, known in g[:i]:                       # the strongest one first
                 p = track(other) if known and mine is not None else None
-                if p is not None and len(p) == len(mine) and np.nanmin(np.hypot(*(p - mine).T), initial=np.inf) <= COPY_PX:
+                if p is not None and touches(p, mine):
                     out[cid] = other
                     break
     return out

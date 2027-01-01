@@ -126,6 +126,18 @@ class TestVet(unittest.TestCase):
         leads = [dict(track=np.column_stack([-20.0 * h, -5.0 * h + off])) for off in (3.0, 200.0)]
         V.match_known(st, leads, t, 60000.0)
         self.assertEqual([c.get("known") for c in leads], ["Eros", None])
+        # an uncertain orbit: the name may go to a dot 200" away, but not when the asteroid itself was found (2027-01-01)
+        t["posunc"] = [100.0] * u.arcsec
+        line = lambda off, v=-5.0: np.column_stack([-20.0 * h, v * h + off])
+
+        def named(*ls):
+            ls = [dict(track=tr, lh=lh, **{"pass": ok}) for tr, lh, ok in ls]
+            V.match_known(st, ls, t, 60000.0)
+            return [c.get("known") for c in ls]
+        self.assertEqual(named((line(3.0), 50.0, True), (line(200.0), 90.0, True)), ["Eros", None])
+        self.assertEqual(named((line(3.0), 50.0, False), (line(200.0), 90.0, True)), ["Eros", "Eros"])    # nothing real near it
+        self.assertEqual(named((line(3.0), 50.0, True), (line(25.0), 9.0, True)), ["Eros", None])
+        self.assertEqual(named((line(18.0), 50.0, True), (line(25.0), 9.0, True)), ["Eros", "Eros"])      # a copy beside it
 
     def test_skybot_down_tries_three_times_then_asks_jpl_at_once(self):
         """2026-12-29: it also waited 90 s after the last failed try, with the GPU held (32 of 200 searches)."""

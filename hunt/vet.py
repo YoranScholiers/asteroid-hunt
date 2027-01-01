@@ -18,6 +18,7 @@ from astropy.table import Table
 from astropy.time import Time
 
 from . import locks
+from .names import touches
 from .stack import ZP_COMMON
 
 STAMP_R = 12
@@ -428,7 +429,10 @@ def _cand_motion(stack, c, imid):
 def match_known(stack, cands, known, tmid, ok=True, radius_arcsec=20.0, rate_tol=0.3, rate_floor=1.0):
     """Label candidates that match a known object in position AND motion.
     radius = max(20", 3 x SkyBoT position uncertainty, capped at 10'); motion must agree within
-    max(30 %, 1"/h)."""
+    max(30 %, 1"/h).
+    An uncertain orbit widens the radius, but an asteroid is in one place only: once a passing lead within 20" has the name,
+    a lead further away gets it only when its track touches that one (a copy, names.touches). Else it stays unknown and is
+    checked like any other (2027-01-01: 26 clear dots 60-370" away had the name of an asteroid found elsewhere in the image)."""
     for c in cands:
         c["checked"] = ok
     if not ok or known is None or len(known) == 0:
@@ -439,6 +443,7 @@ def match_known(stack, cands, known, tmid, ok=True, radius_arcsec=20.0, rate_tol
     unc = known["posunc"].to(u.arcsec).value if "posunc" in known.colnames else np.zeros(len(known))
     rad = np.clip(np.maximum(radius_arcsec, 3 * np.nan_to_num(unc)), radius_arcsec, 600)
     # SkyBoT positions are for tmid; candidate position interpolated to tmid
+    found, owner = [], {}
     for c in cands:
         p = stack.wcs.pixel_to_world(np.interp(tmid, stack.times, c["track"][:, 0]),
                                      np.interp(tmid, stack.times, c["track"][:, 1]))
@@ -446,6 +451,15 @@ def match_known(stack, cands, known, tmid, ok=True, radius_arcsec=20.0, rate_tol
         mv = _cand_motion(stack, c, imid)
         dv = np.hypot(*(krate - mv[None]).T)
         good = (sep < rad) & (dv < np.maximum(rate_tol * np.hypot(*krate.T), rate_floor))
+        found.append((c, sep, dv, good))
+        if good.any() and c.get("pass"):
+            j = int(np.argmin(np.where(good, sep, np.inf)))
+            if sep[j] < radius_arcsec and c["lh"] > owner.get(j, {"lh": -np.inf})["lh"]:
+                owner[j] = c
+    for c, sep, dv, good in found:
+        for j in np.flatnonzero(good & (sep >= radius_arcsec)):
+            if j in owner and not touches(c["track"], owner[j]["track"]):
+                good[j] = False
         if good.any():
             j = int(np.argmin(np.where(good, sep, np.inf)))
             c["known"] = str(known["Name"][j])

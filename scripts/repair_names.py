@@ -5,6 +5,10 @@
     python scripts/repair_names.py apply OUT [--check]      # write the new labels (backups *.bak-names); --check = then
                                                             # ask JPL + the MPC about the leads that stay (mpc-check --ids)
 
+    ... --elsewhere                                         # instead: names from an uncertain orbit (any search) on a lead
+                                                            # > 20" away, while a passing lead within 20" has that name
+                                                            # and the two tracks never touch (vet.match_known, 2027-01-01)
+
 A wrong name (known_sep > 20") goes away and the lead gets the status it would have had without it: KNOWN under JPL's
 name when JPL's precise position agrees (<= 15"), REPORTED, DUP, low (fails a cut, the dot check included) or PASS.
 Lead numbers, marks (notes.json), scores and follow-up records stay as they are. Never touches ARCHIVED searches.
@@ -22,10 +26,11 @@ import numpy as np
 from astropy.table import Table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hunt import sanity, vet                 # noqa: E402
+from hunt import names, sanity, vet          # noqa: E402
 
 RUNS = Path("/data/runs")
 FAR = 20.0
+ELSEWHERE = False
 
 
 def txt(v):
@@ -35,12 +40,18 @@ def txt(v):
 
 def new_status(r, info, beside=np.nan):
     """(status, known name) of one wrongly named row."""
-    if txt(r["jpl_match"]) if "jpl_match" in r.colnames else "":
-        return "KNOWN", txt(r["jpl_match"])
+    jpl = txt(r["jpl_match"]) if "jpl_match" in r.colnames else ""
+    if jpl:
+        return "KNOWN", jpl
     if "mpc_dup" in r.colnames and int(r["mpc_dup"]) > 0:
         return "REPORTED", ""
     if int(r["alias_of"]) > 0:
         return "DUP", ""
+    return ("PASS" if would_pass(r, info, beside) else "low"), ""
+
+
+def would_pass(r, info, beside=np.nan):
+    """Does the track of this row pass the cuts of its own search?"""
     s = info["settings"]
     c = dict(lh=r["lh"], nobs=r["nobs"], psf_corr=r["psf_corr"], frac_pos=r["frac_pos"], mean_med_ratio=r["mean_med"],
              near_mask=r["near_mask"], far_epochs=r["far_epochs"], far_snr=r["far_snr"], far_ratio=r["far_ratio"],
@@ -50,7 +61,31 @@ def new_status(r, info, beside=np.nan):
     if s.get("clear_dot"):
         c["beside"] = beside if np.isfinite(beside) else float(r["beside"])
         vet.clear_sky(vet.clear_dot(c, info["epochs"], s["lh_min"]))
-    return ("PASS" if c["pass"] and not beside > vet.BESIDE_MAX else "low"), ""
+    return bool(c["pass"]) and not beside > vet.BESIDE_MAX
+
+
+def track(d, cid):
+    a = Table.read(d / "cands" / f"{int(cid):04d}_astrometry.csv")
+    return np.column_stack([a["x"], a["y"]])
+
+
+def elsewhere(d, info, t):
+    """Rows named after an asteroid that another lead of this search, where it was predicted, already is."""
+    named = [i for i, r in enumerate(t) if r["status"] == "KNOWN" and txt(r["known"])]
+    far = [i for i in named if float(t["known_sep"][i]) > FAR]
+    out = []
+    for i in far:
+        k = names.asteroid_key(t["known"][i])
+        own = [j for j in named if float(t["known_sep"][j]) <= FAR and names.asteroid_key(t["known"][j]) == k
+               and would_pass(t[j], info)]
+        if own:
+            best = max(own, key=lambda j: float(t["lh"][j]))
+            try:
+                if not names.touches(track(d, t["id"][i]), track(d, t["id"][best])):
+                    out.append(i)
+            except OSError:                                            # track not kept: leave the name
+                pass
+    return out
 
 
 def affected():
@@ -59,14 +94,19 @@ def affected():
     for f in sorted(RUNS.glob("decam_*/candidates.ecsv")):
         d = f.parent
         log = d / "log.txt"
-        if (d / "ARCHIVED").exists() or not log.exists() or "SkyBoT fallback" not in log.read_text():
+        if (d / "ARCHIVED").exists() or not (d / "run.json").exists():
+            continue
+        if not ELSEWHERE and (not log.exists() or "SkyBoT fallback" not in log.read_text()):
             continue
         info = json.loads((d / "run.json").read_text())
         s = info.get("settings") or {}
         t = Table.read(f)
         if s.get("inject") or s.get("scramble") or "known_sep" not in t.colnames:
             continue
-        rows = [i for i, r in enumerate(t) if r["status"] == "KNOWN" and float(r["known_sep"]) > FAR]
+        if ELSEWHERE:
+            rows = elsewhere(d, info, t)
+        else:
+            rows = [i for i, r in enumerate(t) if r["status"] == "KNOWN" and float(r["known_sep"]) > FAR]
         if rows:
             out.append((d, info, t, rows))
     return out
@@ -139,9 +179,9 @@ def apply(out, check):
             if not (d / "cands" / g.name).exists():
                 shutil.copyfile(g, d / "cands" / g.name)
         t.write(d / "candidates.ecsv", overwrite=True)
-        names = {txt(k) for k, s in zip(t["known"], t["status"]) if s == "KNOWN"} - {""}
-        info["known_recovered"] = sorted(names)
-        info["known_missed"] = [n for n in info.get("known_expected") or [] if n not in names]
+        found = {txt(k) for k, s in zip(t["known"], t["status"]) if s == "KNOWN"} - {""}
+        info["known_recovered"] = sorted(found)
+        info["known_missed"] = [n for n in info.get("known_expected") or [] if n not in found]
         info["n_pass"] = int(sum(s in ("PASS", "UNCHECKED") for s in t["status"]))
         left = [int(t["id"][i]) for i, (s, _) in new.items() if s == "PASS"]
         info["names_repaired"] = dict(time=time.time(), old_names=old, leads=left)
@@ -149,7 +189,7 @@ def apply(out, check):
         kf = d / "known_objects.ecsv"
         if kf.exists():
             k = Table.read(kf)
-            k["found"] = [str(n) in names for n in k["name"]]
+            k["found"] = [str(n) in found for n in k["name"]]
             k.write(kf, overwrite=True)
         sanity.update(d, log=lambda *a: None)
         print(f"{d.name}: {len(rows)} names removed, {len(left)} leads stay", flush=True)
@@ -170,6 +210,8 @@ def show():
         for i in rows:
             s = new_status(t[i], info)[0]
             c[s] = c.get(s, 0) + 1
+            if s == "PASS":
+                c.setdefault("leads", []).append(int(t["id"][i]))
             n[s] = n.get(s, 0) + 1
         print(d.name, c)
     print("total (before the dot check):", n)
@@ -181,5 +223,7 @@ if __name__ == "__main__":
     p.add_argument("what", choices=("list", "look", "apply"))
     p.add_argument("out", nargs="?")
     p.add_argument("--check", action="store_true")
+    p.add_argument("--elsewhere", action="store_true")
     a = p.parse_args()
+    ELSEWHERE = a.elsewhere
     show() if a.what == "list" else look(a.out) if a.what == "look" else apply(a.out, a.check)
