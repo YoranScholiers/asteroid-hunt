@@ -228,6 +228,162 @@ class TestBroken(TempCase):
         self.assertEqual(D.missing_files([self.e], 28), 2)
 
 
+class TestRefused(TempCase):
+    """Night 2016-04-26: one CCD of one image gave HTTP 500 at every try, and that stopped all downloads for four days."""
+    def setUp(self):
+        super().setUp()
+        self.patch_all((D, "CACHE", self.tmp), (D, "_shifts", {}), (D, "_refused", {}), (D, "_failing", set()),
+                       (D, "_errors", {}), (D, "_valid_fits", lambda p: True),
+                       (D, "_file_ccdnum", lambda p: int(p.name.split(".ccd")[1][:2])),
+                       (D, "_state", dict(last=0., fails=0, slow=0, gap=0, requests=0, bytes=0)))
+        import contextlib
+        from hunt import budget
+        self.down = []
+        self.patch_all((budget, "session", lambda *a, **k: contextlib.nullcontext()), (budget, "ensure", self.ensure),
+                       (budget, "wanted", lambda: 1), (budget, "limit", lambda: 1), (budget, "report_outage", self.down.append))
+        self.patch(D.time, "sleep")
+        self.asked, self.bad = [], lambda url: False
+        self.patch(D.requests, "request", self.request)
+        self.ex = [dict(e, image=f"i{k}", mask=f"m{k}") for k, e in enumerate(images("2021-05-08", 6, "VR"))]
+
+    def ensure(self, *a):                                                 # as the real one: nothing goes out during an outage
+        if self.down:
+            raise D.ArchiveDown("outage")
+
+    def request(self, method, url, **kw):
+        url = url.split("/retrieve/")[1]
+        self.asked.append(url)
+        return mock.Mock(status_code=500 if self.bad(url) else 200, content=b"x")
+
+    def fetch(self, ccds=(28, 29, 34)):
+        return D.fetch_ccds(self.ex, ccds, log=lambda m: None)
+
+    def test_one_ccd_is_left_out_and_the_rest_arrives(self):
+        self.bad = lambda u: u == "i2/?hdus=0,29"
+        r = self.fetch()
+        self.assertEqual([x is None for x in r[29]], [False, False, True, False, False, False])
+        self.assertTrue(all(r[28]) and all(r[34]))
+        self.assertEqual((self.down, self.asked.count("i2/?hdus=0,29")), ([], 4))
+        self.assertEqual([D.missing_files(self.ex, c) for c in (28, 29, 34)], [0, 0, 0])
+        self.fetch()                                                      # the same day: not asked again
+        self.assertEqual(self.asked.count("i2/?hdus=0,29"), 4)
+        D._refused.clear()
+        self.ex.append(dict(self.ex[0], image="i9", mask="m9", name="c4d_x_ooi_VR_v1.fits.fz"))
+        t = time.time()
+        for day, asked, missing in ((1, 8, 0), (2, 8, 0), (33, 12, 1)):  # one new day, then 30 days of rest
+            (D._refused.clear(), D._errors.clear())
+            with mock.patch.object(D.time, "time", return_value=t + day * 86400):
+                self.fetch()
+                self.assertEqual((self.asked.count("i2/?hdus=0,29"), D.missing_files(self.ex, 29)), (asked, missing))
+        self.bad = lambda u: False                                        # repaired
+        (D._refused.clear(), D._errors.clear())
+        with mock.patch.object(D.time, "time", return_value=t + 70 * 86400):
+            self.assertTrue(all(self.fetch()[29]))
+        self.assertEqual(D._broken_list(), {})
+
+    def test_whole_file_costs_few_requests(self):
+        for which in ("i0", "i2"):                                        # also when it is the very first one
+            with self.subTest(which):
+                self.asked.clear(), D._refused.clear(), D._errors.clear(), (self.tmp / "broken.json").unlink(missing_ok=True)
+                import shutil
+                shutil.rmtree(self.tmp / "2021-05-08", ignore_errors=True)
+                self.bad = lambda u: u.startswith(which + "/")
+                r = self.fetch((27, 28, 29, 34, 35, 36))
+                self.assertEqual([sum(x is None for x in v) for v in r.values()], [1] * 6)
+                self.assertEqual((sum(u.startswith(which + "/") for u in self.asked), self.down), (D.FILE_ERRORS, []))
+
+    def test_mask_is_not_replaced_by_the_whole_file(self):
+        self.bad = lambda u: u.startswith("m1/?hdus")
+        self.fetch()
+        self.assertNotIn("m1/", self.asked)
+        self.assertEqual(self.down, [])
+
+    def test_outage_is_still_an_outage(self):
+        self.bad = lambda u: True
+        with self.assertRaises(D.ArchiveDown):
+            self.fetch()
+        self.assertEqual((bool(self.down), D._broken_list()), (True, {}))      # and says nothing about the first file
+        self.assertLessEqual(len(self.asked), 9)
+
+    def test_only_bad_file_left_is_no_proof(self):                        # nothing else was asked: could be an outage
+        self.fetch((28,))
+        D._ccd_paths(self.ex[0], 28)[0].unlink()
+        self.bad = lambda u: True
+        self.assertIsNone(self.fetch((28,))[28][0])
+        self.assertEqual((D._broken_list(), self.down), ({}, []))
+
+    def test_outage_during_the_last_file(self):
+        self.bad = lambda u: u.startswith("i5/")
+        self.fetch((28,))
+        self.assertEqual((D._broken_list(), self.down), ({}, []))
+
+    def test_outage_with_several_connections(self):
+        self.patch_all((D.budget, "wanted", lambda: 5), (D.budget, "limit", lambda: 5))
+        self.bad = lambda u: True
+        with self.assertRaises(D.ArchiveDown):
+            self.fetch((27, 28, 29, 34, 35, 36))
+        self.assertLessEqual(len(self.asked), 12)
+        self.assertEqual(D._broken_list(), {})
+
+    def test_refused_mask_rests_too_when_the_image_is_there(self):
+        self.fetch((28,))
+        D._ccd_paths(self.ex[1], 28)[1].unlink()
+        self.ex.append(dict(self.ex[0], image="i9", mask="m9", name="c4d_x_ooi_VR_v1.fits.fz"))
+        self.bad = lambda u: u.startswith("m1/")
+        self.fetch((28,))
+        n = len(self.asked)
+        D._refused.clear(), D._errors.clear()
+        self.fetch((28,))
+        self.assertEqual((len(self.asked), D.missing_files(self.ex, 28)), (n, 0))
+
+    def test_outage_halfway(self):
+        self.bad = lambda u: len(self.asked) > 10
+        with self.assertRaises(D.ArchiveDown):
+            self.fetch()
+        self.assertLessEqual(len(self.asked), 10 + 9)
+        self.assertEqual(D._broken_list(), {})
+
+    def test_many_bad_files_stop_it(self):
+        self.bad = lambda u: u[0] == "i" and u[1] in "135"
+        with self.assertRaises(D.ArchiveDown):
+            self.fetch()
+        self.assertEqual(len(self.down), 1)
+
+
+class TestStall(TempCase):
+    def setUp(self):
+        super().setUp()
+        self.sent = []
+        self.patch(A, "notify", lambda cfg, title, msg, *a, **k: self.sent.append(msg) or True)
+        self.state, self.cfg = dict(no_new_nights=dict(why="the archive is out")), dict(enabled=True)
+
+    def at(self, day, jobs=(), got=()):
+        A.check_stall(self.cfg, self.state, jobs, got, lambda *a: None, now=1e9 + day * 86400)
+        return len(self.sent)
+
+    def test_once_per_stall(self):
+        self.assertEqual([self.at(d) for d in (0, 1, 1.9, 2.1, 3, 9)], [0, 0, 0, 1, 1, 1])
+        self.assertIn("2 days", self.sent[0])
+        self.assertEqual([self.at(10, got=["r"]), self.at(11), self.at(12.1), self.at(13)], [1, 1, 2, 2])
+
+    def test_finished_night_counts_failed_one_does_not(self):
+        self.at(0)
+        job = lambda d, s: dict(cmd="decam-batch", status=s, ended=1e9 + d * 86400)
+        self.assertEqual([self.at(3, [job(2, "done"), job(3, "failed")]), self.at(4.1, [job(4, "failed")])], [0, 1])
+
+    def test_night_job_without_results_does_not_count(self):
+        self.at(0)
+        self.assertEqual(self.at(2.1, [dict(cmd="decam-night", status="done", ended=1e9 + 2 * 86400)]), 1)
+
+    def test_own_pause_or_switched_off(self):
+        from datetime import datetime, timezone
+        self.at(0)
+        self.state["pause_until"] = datetime.fromtimestamp(1e9 + 9 * 86400, timezone.utc).isoformat()
+        self.assertEqual([self.at(3), self.at(8.9), self.at(10), self.at(11)], [0, 0, 0, 1])
+        self.cfg["enabled"] = False
+        self.assertEqual([self.at(12), self.at(20)], [1, 1])
+
+
 class TestOneFilter(unittest.TestCase):
     def test_most_used(self):
         ex = images("a", 3, "r") + images("a", 4, "g")

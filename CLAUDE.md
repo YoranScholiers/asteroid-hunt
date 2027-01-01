@@ -343,7 +343,7 @@ to operate the project and the rules that are not in the README. Private/infra n
   in one filter are never picked but kept in plans/short_nights.json for tests when there is nothing else to do (user);
   nights given to the work server are remembered in state.json `fed` and not picked again; those still to download from
   an earlier day take a place of today, so a day never downloads more than nights_per_day new nights. Images that arrive
-  but can't be read (`decam.is_broken`, cache/broken.json) are left alone for 30 days after 2 tries; only nights that still need archive files count against nights_per_day (2026-12-15, `_needs_download`). `autopilot status` shows the ranking; `autopilot dry` = tick without queueing.
+  but can't be read (`decam.is_broken`, cache/broken.json) are left alone for 30 days after 2 tries; so are images the archive gives only server errors for while other files arrive (`decam.FileRefused`, bug fix 2027-01-01: one such image was taken for an outage and stopped all downloads four days in a row); no new night searched for 2 days = one push per stall (`autopilot.check_stall`); only nights that still need archive files count against nights_per_day (2026-12-15, `_needs_download`). `autopilot status` shows the ranking; `autopilot dry` = tick without queueing.
   ENABLED 2026-12-13. Notifications: host timer `asteroid-notify.timer` runs `autopilot notify` every 5 min
   (finished manual jobs with a short summary, new multi-night objects): no need for Claude to watch jobs. Fields = nights within 4 days in total (one CCD is 9'x18': a TNO at ~3"/h stays on it,
   main-belt asteroids leave within a day, so they link only on consecutive nights).

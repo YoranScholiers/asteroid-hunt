@@ -19,6 +19,7 @@ Being polite to the archive (its server is slow; we don't know what it runs on):
 import contextlib
 import json
 import math
+import re
 import threading
 import time
 import warnings
@@ -111,13 +112,39 @@ def _request(method, url, tries=4, timeout=300, **kw):
         return _request1(method, url, tries, timeout, **kw)
 
 
+class FileRefused(RuntimeError):
+    """The archive works, but gives a server error for this one file (or one CCD of it), again and again."""
+
+
+# One file with a lasting error is not an outage. From 28 to 31 December 2026 one CCD of one image of 2016-04-26 gave HTTP 500 at every
+# try while other files arrived in between; each time that stopped all downloads for a day, and the next day began with the same file.
+MAX_REFUSED = 3             # this many such files in one process: something bigger is wrong after all -> ArchiveDown
+FILE_ERRORS = 6             # so many errors in a row for one file, whatever the CCD: the rest of that file is not asked for
+_failing = set()            # files (or other addresses) of the errors since the last good answer
+_refused = {}               # file -> addresses this process does not ask for again
+_errors = {}                # file -> errors since it last gave something
+
+
+def _file_id(url):
+    m = re.search(r"/retrieve/([^/?]+)", url)
+    return m.group(1) if m else None
+
+
+def _may_ask(url):
+    """Raises FileRefused or ArchiveDown when this address must not be asked for (any more)."""
+    file = _file_id(url)
+    if url in _refused.get(file, ()) or file in _refused and _errors.get(file, 0) >= FILE_ERRORS:
+        raise FileRefused(f"the archive keeps giving an error for file {file}")
+    if _state["fails"] >= FAIL_STOP and len(_failing) != 1:         # one file only: the next file tells if the archive is out
+        raise _down(f"{_state['fails']} consecutive failures; stopping to spare the archive")
+    if _state["slow"] >= SLOW_STOP:
+        raise _down(f"{_state['slow']} requests in a row took over {VERY_SLOW_S:.0f} s; stopping to spare the archive")
+
+
 def _request1(method, url, tries=4, timeout=300, **kw):
+    file, ok0 = _file_id(url), _state.get("ok", 0)
     for attempt in range(tries):
-        if _state["fails"] >= FAIL_STOP:
-            raise _down(f"{_state['fails']} consecutive failures; stopping to spare the archive")
-        if _state["slow"] >= SLOW_STOP:
-            raise _down(f"{_state['slow']} requests in a row took over {VERY_SLOW_S:.0f} s; stopping to spare "
-                        "the archive")
+        _may_ask(url)
         budget.ensure()
         strained = _state["gap"] > MIN_INTERVAL_S
         with _slots, (_single if strained else _nolock):
@@ -125,6 +152,7 @@ def _request1(method, url, tries=4, timeout=300, **kw):
                 wait = _state["last"] + _state["gap"] - time.time()
                 if wait > 0:
                     time.sleep(wait)
+                _may_ask(url)                    # again: other connections may have failed while this one waited
                 _state["last"] = time.time()
             t0 = time.time()
             try:
@@ -136,6 +164,9 @@ def _request1(method, url, tries=4, timeout=300, **kw):
             dt = time.time() - t0
         if r is not None and r.status_code == 200:
             _state["fails"] = 0
+            _state["ok"] = _state.get("ok", 0) + 1
+            _failing.clear()
+            _errors.pop(file, None)
             _state["slow"] = _state["slow"] + 1 if dt > VERY_SLOW_S else 0
             if dt > SLOW_S:     # busy or throttled: a slow answer is the server pacing us, so just go gently
                 _strain(f"{dt:.0f} s for {len(r.content) / 1e6:.1f} MB")
@@ -147,8 +178,15 @@ def _request1(method, url, tries=4, timeout=300, **kw):
         if r is not None and r.status_code in (400, 401, 403):     # our request is wrong/not allowed: no retry
             raise ValueError(f"NOIRLab HTTP {r.status_code}: {r.text[:300]}")
         _state["fails"] += 1
+        _failing.add(file or url)
+        n = _errors[file] = _errors.get(file, 0) + 1
         _strain(f"HTTP {r.status_code}" if r is not None else type(err).__name__)
+        if file and n >= FILE_ERRORS:
+            break
         time.sleep(min(300, 20 * 2 ** attempt))          # 20, 40, 80, 160 s
+    if file and r is not None and len(set(_refused) | {file}) < MAX_REFUSED and (_failing <= {file} or _state.get("ok", 0) > ok0):
+        _refused.setdefault(file, set()).add(url)
+        raise FileRefused(f"the archive keeps giving an error (HTTP {r.status_code}) for file {file}")
     raise _down(f"giving up on {url} ({r.status_code if r is not None else err})")
 
 
@@ -396,8 +434,8 @@ def _ccd_paths(e, ccdnum):
 def missing_files(exposures, ccdnum):
     """How many image/mask files fetch() would still have to download (0 = everything is cached). Images known to be
     broken are not asked for, so they (and their masks) don't count."""
-    return sum((not i.exists()) + (not m.exists()) for i, m in (_ccd_paths(e, ccdnum) for e in exposures)
-               if i.exists() or not is_broken(i))
+    lacks = [(i, (not i.exists()) + (not m.exists())) for i, m in (_ccd_paths(e, ccdnum) for e in exposures)]
+    return sum(n for i, n in lacks if n and not is_broken(i))
 
 
 # Images that arrive complete but cannot be read (2021-05-07, exposure c4d_210508_032750, CCD 29: 4 x 5 MB for nothing).
@@ -414,9 +452,33 @@ def _broken_list():
         return {}
 
 
+REFUSED_H = 20                  # an image the archive gave only server errors for (FileRefused) is left alone this long after the first time
+
+
 def is_broken(img):
-    b = _broken_list().get(img.name)
-    return bool(b) and b["n"] >= BROKEN_AFTER and time.time() - b["last"] < BROKEN_DAYS * 86400
+    b, now = _broken_list().get(img.name), time.time()
+    return bool(b) and (b["n"] >= BROKEN_AFTER and now - b["last"] < BROKEN_DAYS * 86400
+                        or bool(b.get("refused")) and now - b["last"] < REFUSED_H * 3600)
+
+
+def _note_refused(imgs):
+    """One more day on which the archive gave only errors for these images. Called at the end of a fetch in which the archive
+    worked: never after an outage, which says nothing about one image."""
+    if not imgs:
+        return
+    with _broken_mu:
+        d, now = _broken_list(), time.time()
+        for i in imgs:
+            b = d.get(i.name, {})
+            if not (b.get("refused") and now - b["last"] < REFUSED_H * 3600):
+                d[i.name] = dict(n=b.get("n", 0) + 1, last=now, refused=True)
+        _save_broken(d)
+
+
+def _save_broken(d):
+    tmp = CACHE / "broken.json.part"
+    tmp.write_text(json.dumps(d, indent=1))
+    tmp.replace(CACHE / "broken.json")
 
 
 def _note_broken(img, broken):
@@ -428,9 +490,7 @@ def _note_broken(img, broken):
             d[img.name] = dict(n=d.get(img.name, {}).get("n", 0) + 1, last=time.time())
         elif d.pop(img.name, None) is None:
             return
-        tmp = CACHE / "broken.json.part"
-        tmp.write_text(json.dumps(d, indent=1))
-        tmp.replace(CACHE / "broken.json")
+        _save_broken(d)
 
 
 def query_cached(night, proposal=None):
@@ -438,17 +498,18 @@ def query_cached(night, proposal=None):
     return (CACHE / "queries" / f"{night}_{proposal or 'any'}.json").exists()
 
 
-def _fetch_one(e, ccdnum, log):
-    """One exposure's CCD image + mask (cached). (img, mask) or None; ArchiveDown propagates."""
+def _fetch_one(e, ccdnum, log, refused=None):
+    """One exposure's CCD image + mask (cached). (img, mask) or None; ArchiveDown propagates.
+    refused: a list that collects the images the archive gives only errors for, with the number of good answers so far."""
     img, msk = _ccd_paths(e, ccdnum)
-    if not img.exists() and is_broken(img):
-        log(f"  left out {e['name']} CCD {ccdnum}: the archive's file is unreadable (next try after {BROKEN_DAYS} days)")
+    if not (img.exists() and msk.exists()) and is_broken(img):
+        log(f"  left out {e['name']} CCD {ccdnum}: the archive's file is unreadable or not given out (next try later)")
         return None
     try:
         if not msk.name.endswith(".fits.fz"):
             try:
                 _fetch_ccd(e, ccdnum, msk, key="mask")
-            except (ArchiveDown, CcdMissing):
+            except (ArchiveDown, CcdMissing, FileRefused):
                 raise
             except (ValueError, RuntimeError) as ex:    # fall back to the whole mask file
                 log(f"  one-CCD mask of {e['name']} failed ({ex}); fetching the whole mask file")
@@ -458,6 +519,11 @@ def _fetch_one(e, ccdnum, log):
         return img, msk
     except ArchiveDown:
         raise
+    except FileRefused as ex:
+        if refused is not None:
+            refused.append((img, _state.get("ok", 0)))
+        log(f"  left out {e['name']} CCD {ccdnum}: {ex}")
+        return None
     except Exception as ex:
         log(f"  failed {e['name']} CCD {ccdnum}: {ex!r}")
         return None
@@ -480,10 +546,11 @@ def fetch_ccds(exposures, ccds, log=print):
         f"(cached: {2 * len(jobs) - todo}); {budget.wanted()} connections, >= {MIN_INTERVAL_S:.0f} s apart")
     t0 = time.time()
     done = [0]
+    refused = []
 
     def one(job):
         try:
-            return _fetch_one(*job, log)
+            return _fetch_one(*job, log, refused)
         finally:
             done[0] += 1
             if done[0] % (10 * len(ccds)) == 0:
@@ -496,6 +563,8 @@ def fetch_ccds(exposures, ccds, log=print):
             budget.ensure(log)
         with ThreadPoolExecutor(budget.wanted()) as pool:
             res = list(pool.map(one, jobs))          # pool.map keeps the exposure-major order of the requests
+        # only when the archive gave something AFTERWARDS: else it may have gone out. Still in the session: no other process writes
+        _note_refused([i for i, ok in refused if _state.get("ok", 0) > ok])
     log(f"DECam fetch done in {time.time() - t0:.0f} s; archive usage {usage()}")
     out = {c: [] for c in ccds}
     for (e, c), r in zip(jobs, res):

@@ -823,9 +823,36 @@ def _dispatch_links(cfg, state, log):
                f"asteroid-hunt: {len(queued)} objects on several nights", _links_message(queued, True), log, HIGH)
 
 
+STALL_S = 2 * 86400              # no new night searched for this long while there should be: one push
+
+
+def check_stall(cfg, state, jobs, got=(), log=print, now=None):
+    """One push when new nights should be searched but none was for STALL_S; again only after it worked in between (user,
+    2027-01-01: from 28 December on nothing was searched and nobody was told). got = search results that came in just now from the
+    work server; without one, a finished decam-batch counts. That a night's job ended well says nothing: it may have found no images."""
+    now = time.time() if now is None else now
+    pause = state.get("pause_until")
+    why = (state.get("no_new_nights") or {}).get("why") or ""
+    meant = not cfg.get("enabled") or pause and now < datetime.fromisoformat(pause).timestamp()
+    last = max([state.get("new_night_at") or now] + [j.get("ended") or 0 for j in jobs if j.get("cmd") == "decam-batch"
+                                                     and j.get("status") == "done"])
+    if got or meant:                      # the user's own pause is no stall: counting starts afterwards
+        last = now
+    if last != state.get("new_night_at"):
+        state["new_night_at"] = last
+        state.pop("stall_told", None)
+    if now - last < STALL_S or state.get("stall_told"):
+        return
+    state["stall_told"] = notify(
+        cfg, "asteroid-hunt: no new nights searched", f"No new night was searched for {int((now - last) // 86400)} days"
+        + (f" (reason now: {why})" if why else "") + ". You get this message once. The dashboard shows the last failed jobs.",
+        log, NORMAL)
+
+
 def _notify_tick(log):
     cfg = config()
     state = _load(STATE, {})
+    got = []
     try:                                      # results that workers sent to the work server -> /data/runs
         from . import collect as W
         got = W.collect(cfg, log, plan_failed=PLAN.with_suffix(".failed"), tell=lambda m: digest(m, "other", log))
@@ -859,6 +886,7 @@ def _notify_tick(log):
         from . import newnights
         for what, step in (("finished jobs", lambda: notify_jobs(cfg, state, jobs, log)),
                            ("retries", lambda: run_retries(cfg, state, jobs, log)),
+                           ("new nights still coming", lambda: check_stall(cfg, state, jobs, got, log)),
                            ("count of new nights", lambda: newnights.check(cfg, state, log)),
                            ("daily summary", lambda: send_digest(cfg, state, log)),
                            ("site", lambda: refresh_site(jobs, log))):
