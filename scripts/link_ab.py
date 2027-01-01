@@ -23,7 +23,7 @@ METHODS = {"old": dict(method="straight"),
            "C": dict(**R, rot_rate=0.25, rot_rate_weak=0.25, rate_frac=0.05),
            "D": dict(**R, rot_rate=0.40, rot_rate_weak=0.15, rate_frac=0.05),
            "E": dict(**R, rot_rate=0.40, rot_rate_weak=0.25, rate_frac=0.05),
-           "F": dict(**R, rot_rate=0.60, rot_rate_weak=0.15, rate_frac=0.05)}
+           "F": dict(**R, rot_rate=0.60, rot_rate_weak=0.15, rate_frac=0.05)}     # the default
 
 
 def shifted(c, seed):
@@ -118,9 +118,9 @@ def main():
                     per_h.append(m / d / 24)
                     d_au.append(w)
             if new:
-                p = lambda x: [round(float(z), 2) for z in np.percentile(x, [50, 80, 90, 95])]  # noqa: E731
-                res["gaps"][f"{lo}-{hi} d {'slow' if slow else 'fast'}"] = dict(n=len(new), old=p(old), new=p(new), new_per_hour=p(per_h), inv_dist=p(d_au))
-                print(f"{lo}-{hi} d {'slow' if slow else 'fast'}: n {len(new)}  off by, old {p(old)}  new {p(new)} arcsec (50/80/90/95%); new per hour {p(per_h)}; 1/AU {p(d_au)}")
+                pc = lambda x: [round(float(z), 2) for z in np.percentile(x, [50, 80, 90, 95])]  # noqa: E731
+                res["gaps"][f"{lo}-{hi} d {'slow' if slow else 'fast'}"] = dict(n=len(new), old=pc(old), new=pc(new), new_per_hour=pc(per_h), inv_dist=pc(d_au))
+                print(f"{lo}-{hi} d {'slow' if slow else 'fast'}: n {len(new)}  off by, old {pc(old)}  new {pc(new)} arcsec (50/80/90/95%); new per hour {pc(per_h)}; 1/AU {pc(d_au)}")
     # why the clear known pairs are missed: the first rule that says no, else another lead matched better
     mag = np.asarray(c["mag"], float)
     for m in [x for x in METHODS if x not in ("old", "A")]:
