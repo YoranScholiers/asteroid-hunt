@@ -38,13 +38,14 @@ FAST_RANGE = (40, 150)              # "/h, fast-mover search (overlaps the 6-60"
 # meant for the standard search)
 COPIED = ("vmin_arcsec_h", "vmax_arcsec_h", "max_exposures", "max_epochs_decam", "coarse_bin")
 STANDARD = dict(tol=2.0, tol_coarse=3.0, lh_coarse=6.0, n_refine=3000, lh_min=10.0, lh_report=6.0, max_report=400,
-                near_mask_max=None, min_obs_frac=0.5, max_seeing=3.5, max_epochs=0, second_look=False)
+                near_mask_max=None, min_obs_frac=0.5, max_seeing=3.5, max_epochs=0)
 
 
 def _same_method(s):
     """Options that make a test search the same way as the search it belongs to (its run.json settings)."""
     return ["--keep-movers" if s.get("keep_movers") else "--no-keep-movers",
-            "--mid-start" if s.get("mid_start") else "--no-mid-start"]
+            "--mid-start" if s.get("mid_start") else "--no-mid-start",
+            "--clear-dot" if s.get("clear_dot") else "--no-clear-dot"]
 
 
 WHAT = {"scramble": "false-alarm test (scrambled times)", "inject": "depth test (fake objects)",

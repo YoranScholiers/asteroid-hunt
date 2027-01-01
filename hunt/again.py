@@ -154,7 +154,7 @@ def search_args(run):
     for c in idle.COPIED:
         if s.get(c) is not None:
             a += ["--" + c.replace("_", "-"), str(s[c])]
-    return a + ["--keep-movers", "--mid-start", "--offline", "--no-mpc-check", "--prototype", "--name", f"{run}_again"]
+    return a + ["--keep-movers", "--mid-start", "--clear-dot", "--offline", "--no-mpc-check", "--prototype", "--name", f"{run}_again"]
 
 
 # ------------------------------------------------------------------ what is new

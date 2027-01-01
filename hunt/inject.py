@@ -106,5 +106,5 @@ def evaluate(truth, final, tol_px=3.0):
         rows.append(dict(mag=tr["mag"], dist=tr["dist"] or 0, found=best is not None,
                          offset=best[0] if best else np.nan, lh=best[1]["lh"] if best else np.nan,
                          passed=bool(best[1]["pass"]) if best else False,
-                         second=bool(best[1].get("second")) if best else False))
+                         clear_dot=bool(best[1].get("clear_dot")) if best else False))
     return rows

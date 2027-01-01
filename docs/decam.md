@@ -38,6 +38,7 @@ Everything is one CCD of one night (one *unit*):
    - **mask rule**: tracks that pass near masks in > 25% of epochs must also show the source at S/N ≥ 5 in ≥ 5
      epochs away from masks (DECam masks so much that a fixed limit rejected real objects);
    - **aliases**: a weaker track that runs within 6 px of a much stronger one in ≥ 25% of epochs is marked `DUP`.
+   - **clear dot** (`vet.clear_dot`, default since 2027-01-01, `--no-clear-dot` = off; single DECam nights only): a track rejected only because it has few usable images or runs beside a blanked-out star passes after all when it is a strong, round dot with dark sky around it.
    - **dot check** (`vet.beside_light`, default since 2026-12-27, `--no-dot-check` = off; not for CFHT and multi-night searches, where it is untested): a dot has dark sky around it. The
      light in 12 spots around the lead (3.5 PSF sigmas out, beyond the ends of a streak) is measured like the lead
      itself; the second brightest may have at most half of the lead's light. Column `beside` in `candidates.ecsv` is

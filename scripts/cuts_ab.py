@@ -1,8 +1,9 @@
-"""Test the second look (--second-look: vet.second_look) on finished DECam searches: what it adds, and what it costs.
+"""Test the clear-dot rule (--clear-dot: vet.clear_dot) on finished DECam searches: what it adds, and what it costs.
 
     python scripts/cuts_ab.py pick|run|table [RUN ...] [--slow N] [--fast N]
 
-Only the junk checks differ, so ONE search shows both ways: tracks that pass only thanks to the second look have second = 1.
+Only the junk checks differ, so ONE search shows both ways: tracks that pass only thanks to it have clear_dot = 1 (`second` in the
+first tests).
 Per field: search + false-alarm test (shuffled image times) + depth test (300 fakes planted in the raw images), with today's
 search. By default fields that never had a false-alarm test: the limits were chosen on those that did. Cached images only;
 searches are written ARCHIVED (<run>_ab-second2*).
@@ -23,7 +24,7 @@ from cloud_ab import RUNS, _bases, wait_for_memory   # noqa: E402
 from hunt import idle   # noqa: E402
 from hunt.newnights import _is_known   # noqa: E402
 
-OPTIONS = {"second2": ["--keep-movers", "--mid-start", "--second-look"]}
+OPTIONS = {"second2": ["--keep-movers", "--mid-start", "--clear-dot"]}
 WAY = "_ab-second2"      # "second" = the first test, without the limits on the sky around the dot (2026-12-31)
 
 
@@ -83,15 +84,19 @@ def run(names, need):
             print(r.stdout[-1500:], r.stderr[-1500:], flush=True)
 
 
+def col(t):
+    return "clear_dot" if "clear_dot" in t.colnames else "second"
+
+
 def counts(d):
-    """(known seen, known passing the normal checks, + second look; leads, + second look) of one search."""
+    """(known seen, known passing the normal checks, + clear dot; leads, + clear dot) of one search."""
     t = Table.read(d / "candidates.ecsv")
     if not len(t):
         return np.zeros(5, int)
     from hunt.vet import BESIDE_MAX
     info = json.loads((d / "run.json").read_text())
     alias = np.array(t["alias_of"]) > 0             # a named piece of a stronger track is no find of its own
-    second = np.array(t["second"]) == 1
+    second = np.array(t[col(t)]) == 1
     # a known object's row says KNOWN, not whether it passed: the normal checks again, from the table
     half = np.all([(t[f"lh_half{k}"] >= t[f"exp_half{k}"] - 3) | (t[f"lh_half{k}"] >= 0.3 * t[f"exp_half{k}"]) for k in (1, 2)], 0)
     mask = (t["near_mask"] <= 0.25) | ((t["far_epochs"] >= 5) & (t["far_snr"] >= 5) & (t["far_ratio"] >= 0.5) & (t["far_ratio"] <= 2))
@@ -115,7 +120,7 @@ def table(names):
         if not all((q / "run.json").exists() and (q / "candidates.ecsv").exists() for q in (d, x, j)):
             continue
         real, scr, inj = counts(d), counts(x), Table.read(j / "injection.ecsv")
-        p, s = np.array(inj["passed"], bool), np.array(inj["second"], bool)
+        p, s = np.array(inj["passed"], bool), np.array(inj[col(inj)], bool)
         rows.append(dict(run=b[6:], slow=not b.endswith("_mba"), known=real[0], known_pass=real[1], known_more=real[2], leads=real[3],
                          leads_more=real[4], false=scr[3], false_more=scr[4], fakes=len(inj), fakes_pass=(p & ~s).sum(),
                          fakes_more=(p & s).sum()))

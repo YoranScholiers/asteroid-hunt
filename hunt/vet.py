@@ -240,27 +240,27 @@ def classify(c, lh_min, min_obs, near_mask_max=0.25, far_snr_min=None):
     return c
 
 
-# A track rejected ONLY for too few images with data and/or for running beside masked pixels gets a second look: a clear dot
-# (shape) that is strong enough passes after all. Chosen 2026-12-31 on saved searches (scripts/cuts_ab.py); off by default.
+# A track rejected ONLY for too few images with data and/or for running beside masked pixels may pass after all when it is a
+# clear, strong dot. Chosen and tested 2026-12-31 (scripts/cuts_ab.py); the default for single DECam nights since 2027-01-01 (user's yes).
 # First test (50 fields, 2026-12-31): 25 extra false alarms, all on the cloudy, stripy 2019-07-05, none of them with dark sky all
 # around and above zero in 4 of 5 images; 98% of the extra fakes are. Hence the last two limits.
-SECOND_LH, SECOND_PSF, SECOND_OBS = 12.0, 0.7, (6, 0.3)      # signal, shape, images with data: at least 6 and 30%
-SECOND_POS, SECOND_BESIDE = 0.8, 0.18
+CLEAR_LH, CLEAR_PSF, CLEAR_OBS = 12.0, 0.7, (6, 0.3)      # signal, shape, images with data: at least 6 and 30%
+CLEAR_POS, CLEAR_BESIDE = 0.8, 0.18
 
 
-def second_look(c, n_epochs, lh_min=10.0):
-    """After classify: c["second"] = passes only thanks to the second look; then c["pass"] is set too."""
-    few = c["nobs"] >= max(SECOND_OBS[0], int(np.ceil(SECOND_OBS[1] * n_epochs)))
-    c["second"] = bool(not c["pass"] and few and c["lh"] >= max(lh_min, SECOND_LH) and c["psf_corr"] >= SECOND_PSF
-                       and c["frac_pos"] >= SECOND_POS and 0.3 < c["mean_med_ratio"] < 3.0 and c["split_ok"])
-    c["pass"] = c["pass"] or c["second"]
+def clear_dot(c, n_epochs, lh_min=10.0):
+    """After classify: c["clear_dot"] = passes only thanks to this rule; then c["pass"] is set too."""
+    few = c["nobs"] >= max(CLEAR_OBS[0], int(np.ceil(CLEAR_OBS[1] * n_epochs)))
+    c["clear_dot"] = bool(not c["pass"] and few and c["lh"] >= max(lh_min, CLEAR_LH) and c["psf_corr"] >= CLEAR_PSF
+                       and c["frac_pos"] >= CLEAR_POS and 0.3 < c["mean_med_ratio"] < 3.0 and c["split_ok"])
+    c["pass"] = c["pass"] or c["clear_dot"]
     return c
 
 
-def second_dot(c):
-    """After dot_check: a second look needs really dark sky around the dot; can't tell (NaN) = no."""
-    if c.get("second") and not c["beside"] <= SECOND_BESIDE:
-        c["second"] = c["pass"] = False
+def clear_sky(c):
+    """After dot_check: this rule needs really dark sky around the dot; can't tell (NaN) = no."""
+    if c.get("clear_dot") and not c["beside"] <= CLEAR_BESIDE:
+        c["clear_dot"] = c["pass"] = False
     return c
 
 
@@ -810,7 +810,7 @@ def write_outputs(outdir, stack, cands, meta_info, log=print, max_plots=60):
                          # first and last epoch with data under the track: it can enter late, leave early or be masked
                          mjd_first=round(float(stack.times[c["seen"][0]]), 6) if c.get("seen") else np.nan,
                          mjd_last=round(float(stack.times[c["seen"][1]]), 6) if c.get("seen") else np.nan,
-                         mean_med=round(c["mean_med_ratio"], 3), passed=int(bool(c["pass"])), second=int(bool(c["pass"] and c.get("second"))),
+                         mean_med=round(c["mean_med_ratio"], 3), passed=int(bool(c["pass"])), clear_dot=int(bool(c["pass"] and c.get("clear_dot"))),
                          beside=round(float(c.get("beside", np.nan)), 2)))
         # per-epoch astrometry (pixel-level; good to ~1")
         Table(dict(mjd=stack.times, ra=sky.ra.deg, dec=sky.dec.deg,

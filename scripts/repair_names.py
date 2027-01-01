@@ -47,9 +47,9 @@ def new_status(r, info, beside=np.nan):
              lh_a=r["lh_half1"], lh_b=r["lh_half2"], exp_a=r["exp_half1"], exp_b=r["exp_half2"])
     nm = s.get("near_mask_max")
     vet.classify(c, s["lh_min"], info["min_obs"], near_mask_max=0.25 if nm is None else nm, far_snr_min=5.0)
-    if s.get("second_look"):
+    if s.get("clear_dot"):
         c["beside"] = beside if np.isfinite(beside) else float(r["beside"])
-        vet.second_dot(vet.second_look(c, info["epochs"], s["lh_min"]))
+        vet.clear_sky(vet.clear_dot(c, info["epochs"], s["lh_min"]))
     return ("PASS" if c["pass"] and not beside > vet.BESIDE_MAX else "low"), ""
 
 

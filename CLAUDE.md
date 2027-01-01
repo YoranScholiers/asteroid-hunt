@@ -377,6 +377,16 @@ to operate the project and the rules that are not in the README. Private/infra n
   A/B (`scripts/search_ab.py mid`, 20 searches, 6000 fakes): fakes that come in later 9 -> 78 of 97; fakes that start on the detector
   4244 -> 4262 of 5903 (144 lost, 162 gained: other trial tracks near the limits); false alarms 19 -> 12 (without the cloudy
   2019-07-05: 4 -> 5); known asteroids +1 -1 (both at the limit); search time +2%. All 6 missed asteroids found and named.
+- **Clear dot** (`--clear-dot`, `vet.clear_dot` + `vet.clear_sky`; DEFAULT for new single-night DECam searches since 2027-01-01, user's yes;
+  run.json settings.clear_dot; `--no-clear-dot` = off; not CFHT / multi-night: untested): a track that fails ONLY on too few images or on
+  running beside masks passes after all when it is strong (lh >= 12), round (psf_corr >= 0.7), above zero in 4 of 5 images, seen in at
+  least 30% (and 6) of the images and has dark sky around it (beside <= 0.18). Column `clear_dot` in candidates.ecsv (`second` in the test
+  runs); `passed` = the final verdict, also for known objects. Limits chosen on 622 saved searches, the sky limit after 25 extra
+  false alarms on the cloudy 2019-07-05, then tested on 16 fresh fields (`scripts/cuts_ab.py`): known asteroids 37 -> 47 of 53, fakes 2981 ->
+  3513 of 4800, false alarms 346 -> 348, unknown leads 546 -> 561. Slow objects: fakes up, known ones unchanged (of 46 sightings 14
+  rejected, most at the strength limit). Tracks must still pass the coarse search (half of the images).
+- **More than ~75 images in one fast search**: psi/phi are made after the coarse search and kept in 16 bits when they fill half of the
+  card (`search.PsiPhi`, run.json `refine_bits`); same 22 of 22 passing tracks as in 32 bits, lh within 0.1%. Below that nothing changed.
 - Validation with known objects (2026-12-13, all non-archived, non-calibration runs; local data only, summary in
   /data/validation_known.json): 48 known objects inside the image and searched speed range, 16 runs. Fair tests
   (discovered before the night): 41, found 40. The one miss (2008 VJ104, 2015-06-01) is fainter than its catalogue V:
