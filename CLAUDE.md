@@ -200,6 +200,11 @@ to operate the project and the rules that are not in the README. Private/infra n
   default (user's rule). Known weak spots: real objects near the limit of 10 usable images (2015 KY108, 2019-07-06 c29 #40),
   and the signal left out on 2019-07-07 is ~7%, not 5%. The limits were tuned on these nights: judge it on NEW cloudy
   nights, don't tune further on the same ones. Not tested at distant-object speeds.
+- **Other colour filters of the same night** (`filter-check`, `hunt/filtercheck.py`, user's yes, 2027-01-02; docs/autopilot.md): unknown
+  leads looked for in the other filters of their own night; images on disk always, downloads only for unknown two-night objects, 5 a
+  day (`filter_objects_per_day`). Never a second night, never hides or marks a lead ("not seen" can be too faint). Same-night looks count
+  as seen only within 3" (`followup.SAME_NIGHT_ARCSEC`). Test: `scripts/filter_proof.py` (named asteroids 259 seen / 1 not, empty spots
+  2 / 1311). State: /data/followup/filters.json; `filter-check --list` shows what is left.
 - **Dot check** (`--dot-check`, `vet.dot_check`, 2026-12-27, user reported lead 2019-07-05 c27_mba #47): DEFAULT for new
   single-night DECam searches (user's yes, 2026-12-27; `--no-dot-check` = off; not CFHT / multi-night: untested; older runs keep
   their cuts in a revet, see `cli.dot_check_on`; run.json settings.dot_check = what was used). Rejects leads with light beside them (stripes at detector edges under cloud, uneven sky);

@@ -450,7 +450,7 @@ def kick(cfg, state, jobs, submit, log=print, force=False):
         return "the follow-up queue is empty"
     if not cfg.get("enabled") and not force:
         return "autopilot is off"
-    active = [j for j in jobs if j.get("cmd") == "followup-next" and j["status"] in ("queued", "running")]
+    active = [j for j in jobs if j.get("cmd") in ("followup-next", "filter-check") and j["status"] in ("queued", "running")]
     if active:
         return "a follow-up piece is already queued or running"
     with _locked() as q:

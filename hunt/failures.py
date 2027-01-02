@@ -115,6 +115,8 @@ def retried_by(j):
     label = j.get("label") or ""
     if j.get("cmd") == "followup-next":
         return "the follow-up list"
+    if j.get("cmd") == "filter-check":
+        return "the filter check"
     if "[idle]" in label:
         return "the list of tests"
     if label.startswith("[worker]"):

@@ -40,7 +40,7 @@ API = "http://127.0.0.1:8890/api"
 
 DEFAULTS = dict(enabled=False, nights_per_day=3, max_nights_per_field=3, ccds="28", ntfy_url="", ntfy_token="",
                 min_n=30, max_beta=15.0, min_gal_b=15.0, max_gap_days=4, min_free_gb=50, followups_per_day=6,
-                followup_gap_min=10, followup_items_per_day=48, followup_chain_min=20, idle_work=True, idle_per_day=48,
+                followup_gap_min=10, filter_objects_per_day=5, followup_items_per_day=48, followup_chain_min=20, idle_work=True, idle_per_day=48,
                 idcheck=True, idcheck_gap_min=30, idcheck_per_day=40,       # hunt/idcheck.py
                 tests_first=False)   # user 2026-12-14: tests before follow-up pieces while tests are left (config)
 # max_gap_days 4: with one CCD (9x18 arcmin) a TNO at ~3"/h drifts ~5 arcmin in 4 days and stays on the chip;
@@ -543,7 +543,7 @@ def handle_failure(cfg, state, j, log=print):
     key = json.dumps([j.get("cmd"), j.get("args")])
     tries[key] = tries.get(key, []) + [now]
     n, other = len(tries[key]), F.retried_by(j)
-    follow = j.get("cmd") == "followup-next"         # every piece has the same command: its own list counts the tries
+    follow = j.get("cmd") in ("followup-next", "filter-check")         # every piece has the same command: its own list counts the tries
     if other:
         again, last = f"It is tried again by itself ({other}).", n > 1 and not follow
         if last:
@@ -902,6 +902,11 @@ def _notify_tick(log):
                 fuqueue.kick(cfg, state, jobs, submit, log)
             except Exception as e:
                 log(f"follow-up queue: {e!r}")
+            try:                              # unknown leads in the other colour filters of their night (hunt/filtercheck.py)
+                from . import filtercheck
+                filtercheck.kick(cfg, state, _api("/jobs"), submit, log)
+            except Exception as e:
+                log(f"filter check: {e!r}")
         try:                                  # leads that JPL or the MPC gave no answer about yet (hunt/idcheck.py)
             from . import idcheck
             pause = state.get("pause_until")  # the user's pause; an outage of the image archive doesn't matter here

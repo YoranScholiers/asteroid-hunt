@@ -468,6 +468,20 @@ def spot_taken(night, ccd, ra, dec, mjd, rate, dt_days, known=""):
     return min(near, key=lambda x: x["mag"])
 
 
+# Another filter of the lead's own night: hours apart, so the prediction is good to a fraction of an arcsecond. Measured
+# 2027-01-02 (scripts/filter_proof.py): 259 of 269 'recovered' looks at named asteroids lie within 3", but only 2 of the 11 at
+# empty spots (of 2007 tried) and 34 of 86 at junk-marked leads. Further off it is something else in the search box.
+SAME_NIGHT_ARCSEC = 3.0
+
+
+def off_the_spot(r, cols):
+    """A same-night look whose best spot is too far from the prediction to be the lead itself."""
+    try:
+        return "offset_arcsec" in cols and float(r["offset_arcsec"]) > SAME_NIGHT_ARCSEC
+    except (TypeError, ValueError):
+        return False
+
+
 def has_control(r, cols):
     """A 'recovered' needs its noise control: the same box statistic at random places of the CCD (control_p99).
     In crowded fields every control box used to be thrown away (2022-08-24/27: >30% blanked), and the threshold
@@ -516,6 +530,8 @@ def effective_verdict(r, cols, rate, night0=None, ccd0=None, filt0=None):
     max_gap_mba() days is FAR ('too far apart'): neither found nor not found."""
     if far_row(r, cols):                     # the prediction cannot be trusted over this gap: not a look at all
         return FAR, FAR_WHY, None
+    if str(r["night"]) == night0 and str(r["verdict"]) == "recovered" and off_the_spot(r, cols):
+        return "inconclusive", "not at the predicted place", None
     why, taken = doubt(r, cols, rate, night0, ccd0, filt0)
     if taken:
         return "taken", why, taken
@@ -556,7 +572,7 @@ def link_conflicts(members):
             except Exception:
                 continue
             for r in t:
-                if str(r["night"]) != night or str(r["kind"]) != "lead" or str(r["verdict"]) != "recovered" \
+                if str(r["night"]) != night or night == str(oi.get("night")) or str(r["kind"]) != "lead" or str(r["verdict"]) != "recovered" \
                         or not np.isfinite(r["ra_rec"]) or far_row(r, t.colnames):
                     continue        # only a look that said 'found again' claims the spot ('maybe seen' does not)
                 who = member(d.name, int(r["id"]))
@@ -636,6 +652,10 @@ def mpc_other_night(run, t, log=print, cnd=None):
     f0 = disc_filter(run)
     rows = [k for k, r in enumerate(t) if dup_of(r) == NOT_CHECKED
             and supporting_match(r, rates.get(int(r["id"])), info["night"], f0)[0]]
+    # other filters of the discovery night (filtercheck.py) are only asked about for leads found again on another night
+    again = {int(r["id"]) for r in t if supporting_match(r, rates.get(int(r["id"])), info["night"], f0)[0]
+             and str(r["night"]) != info["night"]}
+    rows = [k for k in rows if str(t["night"][k]) != info["night"] or int(t["id"][k]) in again]
     if not rows:
         return t
     lines, who = [], []
@@ -1131,8 +1151,8 @@ def summary(run, t, new):
             mem.append((own, sights, complete))         # a second lead of the same object here: no second alert
             out["_memory"].append(dict(label=own, sightings=sights, checked=complete, rate=rate))
     for r in t:
-        if r["kind"] != "lead" or int(r["id"]) in new or not np.isfinite(r["ra_rec"]):
-            continue
+        if r["kind"] != "lead" or int(r["id"]) in new or not np.isfinite(r["ra_rec"]) or str(r["night"]) == night0:
+            continue                    # its own night in another filter: no second night, says nothing about identity
         verdict, why, _ = effective_verdict(r, t.colnames, rates.get(int(r["id"])), night0, filt0=filt0)
         if verdict == FAR:              # no real look: says nothing about identity either
             continue
@@ -1149,7 +1169,7 @@ def summary(run, t, new):
     out["identified_again"] = sorted(set(out["identified_again"]))
     out["taken"] = sorted(set(out["taken"]))
     out["controls"] = control_score(t)
-    out["not_followed"] = sorted(leads - {int(i) for i in t["id"][t["kind"] == "lead"]})
+    out["not_followed"] = sorted(leads - {int(r["id"]) for r in t if r["kind"] == "lead" and str(r["night"]) != night0})
     return out
 
 
@@ -1249,7 +1269,7 @@ def _colour_images(run, t, ids, log):
                   and r["verdict"] == "recovered"}
             if {"g", "r", "i"} <= fs:
                 try:
-                    out.append(K.colour_image(run, cid, night=night, table=OUT, log=log)["image"])
+                    out.append(K.colour_image(run, cid, night=night, table=OUT, max_exp=AUTO_EXP, log=log)["image"])
                 except Exception as e:
                     log(f"colour picture #{cid} {night}: {e!r}")
     return out

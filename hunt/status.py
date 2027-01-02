@@ -29,6 +29,7 @@ WHAT = {
     "cfht-run": "Search one night of CFHT images", "run": "Search ZTF images", "batch": "Search ZTF images",
     "decam-recover": "Look for candidates on other nights", "decam-followup": "Look for candidates on other nights",
     "decam-autofollow": "Follow up candidates on other nights", "followup-next": "Follow-up piece",
+    "filter-check": "Look for candidates in other colour filters of the same night",
     "followup-queue": "Update the follow-up list", "followup-recheck": "Check leads again against published observations (MPC)", "mpc-check": "Compare candidates with known objects (JPL, MPC)",
     "revet": "Re-check candidates", "link": "Link detections across nights", "orbit": "Fit an orbit",
     "ades": "Prepare a measurement draft", "ades-link": "Prepare a measurement draft and orbit",

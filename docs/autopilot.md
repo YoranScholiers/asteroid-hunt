@@ -26,6 +26,30 @@ JPL can time out for images more than ten years old. Its documentation advises f
 comets and numbered and unnumbered asteroids of three orbit sizes each, and a part that still times out into three finer
 sizes the next time. Old nights and newer ones take turns. JPL allows one request at a time. Answered parts are kept for a week, so every try gets further.
 
+## Other colour filters of the same night (`filter-check`, hunt/filtercheck.py)
+
+Many nights were taken through several filters. An unknown lead found in one filter is looked for in the images of the others: a
+flaw in one set of images does not come back at the right place in another set, a moving object does. Images that are on disk are
+always used. Missing ones are downloaded only for unknown objects that the searches of two or more nights found, strongest first,
+at most `filter_objects_per_day` (5) objects a day, one piece per job, within the usual archive limits. Results are rows of
+`recovery_followup.ecsv`; the Review page shows them. Where g, r and i all show the lead, a colour picture is made.
+It never counts as a second night.
+
+How much proof it is (`scripts/filter_proof.py`, 2027-01-02; 60 searches, 8 nights, images on disk only):
+
+| tracks | looks | seen | not seen | can't tell | seen in both other filters |
+|---|---|---|---|---|---|
+| named asteroids | 388 | 259 | 1 | 128 | 109 of 109 |
+| unknown, linked with another night | 221 | 145 | 0 | 76 | 53 of 53 |
+| unknown, one night | 2631 | 317 | 412 | 1902 | 124 of 208 |
+| marked junk by hand | 1882 | 34 | 360 | 1488 | 8 of 94 |
+| empty spots | 2647 | 2 | 1311 | 1334 | 0 of 417 |
+
+"Seen" needs a peak above the noise control, a fitting brightness, and a spot within 3" of the prediction (that limit removed 9 of 11
+chance finds at empty spots and kept 259 of 269 named asteroids; no empty spot of the 2023 nights passed at any limit). Most named
+asteroids are brighter than the leads (only 27 looks fainter than magnitude 23 had a result), so "not seen" is a warning, not proof of
+junk. "Can't tell": a star or a gap hides the spot, it lies outside the images, too faint, or no good noise control.
+
 ## Idle work (validation tests on saved images)
 
 `hunt/idle.py`. The GPU is often free while the archive is slow or the day's budget of new nights is used. The

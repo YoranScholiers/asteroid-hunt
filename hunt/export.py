@@ -350,7 +350,7 @@ def _lead_status(night, cid, lh, fol, ident, bad, codes):
     if "weak_candidates" in codes and lh < WEAK_LH:
         return 4, "weak: likely noise", "mute"
     for v in ("inconclusive", "unclear", "taken", "not seen", "too far apart"):
-        fu = next((fu for fu in fl if fu["verdict"] == v), None)
+        fu = next((fu for fu in fl if fu["verdict"] == v and fu["night"] != night), None)
         if fu and v == "too far apart":     # no real look (more than ~1 day for an asteroid): said plainly
             return 3, f"{_day(fu['night'])} too far apart to check", "mute"
         if fu:
@@ -904,11 +904,14 @@ def _object_data(i, r, cid, fol, out, mag, imgs, lead):
                          short=f"{_day(fu['night'])} · {fu['filter']} · {short}",
                          cap=[what] + ([" · ".join(how)] if how else [])))
     # colour pictures: this lead's, and those made from the same object's detection on another night
+    from .colour import is_current
     srcs = [(d, cid)] + list(dict.fromkeys((RUNS / fu["other"][0], int(fu["other"][1])) for fu in fol
                                            if fu.get("other")))
     for sd, sid in srcs:
         for cp in sorted((sd / "recovery").glob(f"colour_{sid:04d}_*_rgb.png")):
             cnight = cp.stem.split("_")[2]
+            if not is_current(sd, sid, cp.with_name(cp.name.replace("_rgb.png", ".png"))):
+                continue
             small = f"{_key(sd.name)}_{cp.name}"
             _copy(cp, out / "img" / small)
             imgs.add(small)

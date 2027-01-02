@@ -1244,13 +1244,10 @@ def cmd_decam_autofollow(a):
         raise SystemExit(f"auto follow-up failed for {failed}")
 
 
-def cmd_followup_next(a):
-    """FIFO follow-up worker: do the oldest item of /data/followup/queue.json (hunt/fuqueue.py)."""
-    from . import fuqueue as Q
-    from .decam import ArchiveDown
+def _stop_now():
+    """For the small follow-up jobs: a function that says whether to stop after the current piece."""
     from . import autopilot as A
     from .gpulock import paused
-    cfg = A.config()
 
     def stop():
         """Pause GPU on this machine, or the autopilot paused/off: stop after the current piece."""
@@ -1263,12 +1260,40 @@ def cmd_followup_next(a):
             return bool(until) and datetime.now(timezone.utc) < datetime.fromisoformat(until)
         except (OSError, ValueError):
             return False
+    return stop
+
+
+def cmd_followup_next(a):
+    """FIFO follow-up worker: do the oldest item of /data/followup/queue.json (hunt/fuqueue.py)."""
+    from . import fuqueue as Q
+    from .decam import ArchiveDown
+    from . import autopilot as A
+    cfg, stop = A.config(), _stop_now()
     try:
         # pieces whose images are already on disk run back to back (followup_chain_min); one that downloads ends the job
         Q.run_chain(minutes=float(cfg.get("followup_chain_min", 20)), log=print, stop=stop)
     except ArchiveDown as e:
         print(f"!! NOIRLab unavailable ({e}); item stays queued", flush=True)
         sys.exit(3)
+
+
+def cmd_filter_check(a):
+    """Unknown leads in the other colour filters of their own night (hunt/filtercheck.py)."""
+    from . import autopilot as A, filtercheck
+    from .decam import ArchiveDown
+    cfg = A.config()
+    if a.list:
+        for p in filtercheck.pieces(filtercheck.load()):
+            print(f"{p['run']} {p['filter']}: {len(p['ids'])} lead(s), {p['files']} file(s) to download"
+                  + (f", for {p['object']}" if p["object"] else ""), flush=True)
+        return
+    try:
+        _, failed = filtercheck.run(a.minutes, a.offline, int(cfg.get("filter_objects_per_day", 5)), stop=_stop_now())
+    except ArchiveDown as e:
+        print(f"!! NOIRLab unavailable ({e}); the piece stays on the list", flush=True)
+        sys.exit(3)
+    if failed:
+        sys.exit(1)
 
 
 def cmd_followup_queue(a):
@@ -1479,6 +1504,11 @@ def main(argv=None):
     af.set_defaults(func=cmd_decam_autofollow)
     fn = sub.add_parser("followup-next", help="FIFO follow-up worker: do the oldest item of the follow-up queue")
     fn.set_defaults(func=cmd_followup_next)
+    fc = sub.add_parser("filter-check", help="look for unknown leads in the other colour filters of the same night")
+    fc.add_argument("--offline", action="store_true", help="only images that are already on disk")
+    fc.add_argument("--minutes", type=float, default=20, help="stop starting new pieces after this long")
+    fc.add_argument("--list", action="store_true", help="only show what is left to do")
+    fc.set_defaults(func=cmd_filter_check)
     fr = sub.add_parser("followup-recheck", help="MPC duplicate check again, at mid-exposure times, for the "
                         "other-night looks of named leads (run#id ...); reads only, never submits")
     fr.add_argument("members", nargs="+", help="run#id of each lead")

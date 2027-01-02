@@ -34,13 +34,13 @@ PORT = int(os.environ.get("DASHBOARD_PORT", "8890"))
 TOKEN = os.environ.get("DASHBOARD_TOKEN") or os.environ.get("JUPYTER_TOKEN") or ""
 ALLOWED_CMDS = {"orbit", "run", "revet", "plan", "batch", "ades", "decam-pointings", "decam-run", "decam-plan",
                 "decam-batch", "link", "decam-recover", "mpc-check", "flags", "export-site", "ades-link",
-                "cfht-index", "cfht-sequences", "decam-followup", "decam-autofollow", "followup-next", "followup-queue", "followup-recheck", "cfht-run", "colour-image", "photcal",
+                "cfht-index", "cfht-sequences", "decam-followup", "decam-autofollow", "followup-next", "followup-queue", "followup-recheck", "filter-check", "cfht-run", "colour-image", "photcal",
                 "autopilot", "decam-multinight", "views", "decam-night", "decam-again"}
 # Job kinds (BOINC-style, user 2026-12-14): what a job may wait on. "download" = may fetch images from an archive
 # (slow: NOIRLab is tape-backed), "network" = small lookups only (JPL/MPC/catalogues), "local" = data on disk only.
 JOB_KINDS = {
     "download": {"run", "batch", "plan", "decam-pointings", "decam-run", "decam-night", "decam-plan", "decam-batch", "decam-recover",
-                 "decam-followup", "decam-autofollow", "followup-next", "cfht-index", "cfht-run", "colour-image",
+                 "decam-followup", "decam-autofollow", "followup-next", "filter-check", "cfht-index", "cfht-run", "colour-image",
                  "photcal", "ades", "ades-link"},
     "network": {"mpc-check", "revet", "autopilot", "followup-recheck"},
     "local": {"orbit", "link", "flags", "export-site", "cfht-sequences", "followup-queue",
@@ -481,7 +481,17 @@ def eye_review(limit=200, pile="", weak=False):
         todo, hints, error = leadsort.second_look(todo, items, weak)
         return clean(dict(total=len(todo), marks=marks, hints=hints, copies=doubles, order=dict(error=error), leads=todo[:limit]))
     order = None if pile else leadsort.sort(todo, items)
-    return clean(dict(total=n, unsure=n_unsure, order=order, leads=todo[:limit]))
+    todo = todo[:limit]
+    from . import filtercheck
+    looks = {}                 # other colour filters of the same night (hunt/filtercheck.py): information only
+    for x in todo:
+        if x["run"] not in looks:
+            try:
+                looks[x["run"]] = filtercheck.words(x["run"])
+            except Exception:                  # a table that is being written right now: shown next time
+                looks[x["run"]] = {}
+        x["filters"] = looks[x["run"]].get(x["id"])
+    return clean(dict(total=n, unsure=n_unsure, order=order, leads=todo))
 
 
 def archive_reason(d):
@@ -930,7 +940,7 @@ def with_about(job):
     what it does in its first log lines, so those are read (2 KB) for that command only."""
     from . import jobwords
     head = ""
-    if job.get("cmd") == "followup-next" and job.get("log") and job.get("status") != "queued":
+    if job.get("cmd") in ("followup-next", "filter-check") and job.get("log") and job.get("status") != "queued":
         try:
             with open(DATA / job["log"], "rb") as f:
                 head = f.read(2048).decode("utf-8", "replace")

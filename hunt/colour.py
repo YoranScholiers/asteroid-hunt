@@ -31,6 +31,22 @@ SUN = {"g-r": 0.39, "r-i": 0.12}
 RGB = ("i", "r", "g")          # red, green, blue
 
 
+def is_current(run, cid, png):
+    """Does a saved colour picture belong to this lead number as it is now? A search done again renumbers its leads, and the
+    picture of another object must not show up with the new one. Pictures from before 2027-01-02 don't say: trusted."""
+    from .provenance import manifest_id, track_id
+    try:
+        made_for = json.loads(Path(png).with_suffix(".json").read_text()).get("track_id")
+    except (OSError, ValueError):
+        return Path(png).exists()
+    if not made_for:
+        return Path(png).exists()
+    from .tablecache import table
+    c = table(run / "candidates.ecsv")
+    c = c[np.asarray(c["id"]) == cid]
+    return bool(len(c)) and Path(png).exists() and track_id(c[0], manifest_id(run)) == made_for
+
+
 def _predict(c, mjd):
     dth = (np.asarray(mjd) - float(c["mjd_mid"])) * 24
     dec = float(c["dec_mid"]) + float(c["dec_rate"]) * dth / 3600
@@ -146,7 +162,7 @@ def colour_image(run, cid, night=None, table="recovery_colours.ecsv", half=30, m
     info = json.loads((run / "run.json").read_text())
     cands = Table.read(run / "candidates.ecsv")
     c = cands[cands["id"] == cid][0]
-    from .provenance import current_rows
+    from .provenance import current_rows, manifest_id, track_id
     t = current_rows(run, Table.read(run / table))
     night = night or info["night"]
     rows = [r for r in t if int(r["id"]) == cid and str(r["night"]) == night and r["verdict"] == "recovered"]
@@ -195,7 +211,7 @@ def colour_image(run, cid, night=None, table="recovery_colours.ecsv", half=30, m
     from PIL import Image          # the colour panel alone (public site: no positions in it)
     Image.fromarray((rgb[::-1] * 255).astype(np.uint8)).resize((240, 240), Image.BICUBIC).save(
         out.with_name(out.stem + "_rgb.png"))
-    res = dict(id=cid, night=night, mags={k: [round(v[0], 2), round(v[1], 2)] for k, v in mags.items()},
+    res = dict(id=cid, track_id=track_id(c, manifest_id(run)), night=night, mags={k: [round(v[0], 2), round(v[1], 2)] for k, v in mags.items()},
                colours=col, description=describe(col, span_h), span_hours=round(span_h, 2), image=str(out), n_exposures=n,
                sun=SUN, calibration="PS1 DR1 stars (hunt/photcal.py)")
     out.with_suffix(".json").write_text(json.dumps(res, indent=1))

@@ -97,6 +97,11 @@ KINDS = {
                  "Looks for our unknown leads in images of other nights, one small piece at a time.",
                  "A lead that is seen again on another night is much more likely to be real.",
                  "Leads that are found again get a closer look by themselves. " + NOTHING),
+    "filters": ("Look in other colour filters",
+                "Looks for our unknown leads in the images taken through other colour filters on the same night.",
+                "A flaw in the images of one filter does not come back in another, so a lead that is seen twice is more "
+                "likely to be real.",
+                "The Review page shows in which colours a lead was seen. Seen in green, red and infrared: a colour picture."),
     "queue": ("Update the follow-up list",
               "Puts a search on the waiting list for follow-up, or shows the list.",
               "So that its leads are looked for on other nights.",
@@ -166,7 +171,7 @@ COMMANDS = {        # the kind of every dashboard command; the searches are told
     "run": "search", "decam-run": "search", "cfht-run": "search", "decam-night": "search", "batch": "search",
     "decam-batch": "search", "decam-multinight": "multi", "decam-again": "again",
     "followup-next": "followup", "decam-recover": "followup", "decam-followup": "followup", "decam-autofollow": "followup",
-    "followup-queue": "queue", "followup-recheck": "recheck", "mpc-check": "known", "link": "link",
+    "followup-queue": "queue", "followup-recheck": "recheck", "filter-check": "filters", "mpc-check": "known", "link": "link",
     "ades-link": "drafts", "ades": "draft", "orbit": "orbit", "revet": "revet", "flags": "flags",
     "colour-image": "colour", "photcal": "bright", "views": "pictures", "export-site": "site", "autopilot": "autopilot",
     "plan": "plan", "decam-plan": "plan", "decam-pointings": "index", "cfht-index": "index", "cfht-sequences": "index",
@@ -336,6 +341,9 @@ def describe(job, log_head=""):
         detail, notes = _where(job), _notes(args)
     elif cmd == "followup-next":
         title, detail = _followup(job, log_head or "")
+    elif cmd == "filter-check":
+        m = re.search(r"^filter check: (\d+) lead\(s\) of (\S+) in filter (\w+)", log_head or "", re.M)
+        detail = f"{m.group(1)} lead(s) from {_run_words(m.group(2))} · first in filter {m.group(3)}" if m else ""
     elif cmd == "mpc-check":
         runs = _values(args)
         if "--next" in args:

@@ -768,6 +768,13 @@ pages.review = async (app) => {
   const WORD = {artefact: "junk", keep: "keep"};
   const file = (run, f) => `/files/${["runs", run, f].map(encodeURIComponent).join("/")}`;
   const o = q.order || {};
+  // the same night through other colour filters (hunt/filtercheck.py): a second, separate look; "not seen" proves nothing
+  const looks = c => !c.filters ? "" : `<div class="card" style="margin:10px 0"><div class="k">Other colour filters, same night</div>
+      ${c.filters.looks.map(l => `<div class="${l.verdict === "seen" ? "okc" : "mute"}">${l.png ? `<a target="_blank" href="${file(c.run, l.png)}">${esc(l.text)}</a>` : esc(l.text)}</div>`).join("")}
+      ${c.filters.picture ? `<a target="_blank" href="${file(c.run, c.filters.picture)}"><img src="${file(c.run, c.filters.picture)}" alt="colour picture: green, red, infrared and combined" style="max-width:100%;margin-top:8px"></a>` : ""}
+      <p class="small mute"><b>Seen</b> is strong extra proof: it happened at 2 of 1,313 empty spots, and for 259 of 260 named asteroids
+        where the images could tell. <b>Not seen</b> is a warning, not proof of junk: those asteroids were brighter than most leads, and colour matters too.
+        <b>Can't tell</b> means nothing.</p></div>`;
   let i = 0, done = [], msg = "";
   const draw = () => {
     const c = q.leads[i];
@@ -795,6 +802,7 @@ pages.review = async (app) => {
         <b>Junk:</b> light in one quarter only, a stripe from edge to edge, a wide soft patch off centre or on a night with sharp dots.
         <b>Can't tell:</b> a bright spot or streak that jumps to another place in each quarter (often something else passing by).
         Dark blue = no usable data.</p>
+        ${looks(c)}
         <details ${localStorage.getItem("reviewSingles") === "0" ? "" : "open"} id="singles"><summary class="small">Single images (average and median are the first two at the bottom left; white = no data)</summary>
         <img src="${file(c.run, `cands/${String(c.id).padStart(4, "0")}.png`)}" alt="stamps" style="max-width:100%;image-rendering:pixelated"></details>
         <div class="row"><button id="rj" class="danger">J · junk</button><button id="rk" class="primary">K · keep</button>
